@@ -81,10 +81,10 @@ test('requirement snapshot is verified before page execution and remains out of 
   await assert.rejects(runtime.runInstalledWorkflow({vault:f.vault,pageId:page.pageId,workflowId:'child',newExecution:true,redact:s=>s}),/snapshot changed/);
   const result=await call(['pages','--vault',f.vault]);assert.doesNotMatch(result.stdout,/PRIVATE_/);assert.equal(result.value.pages[1].requirementFile,'.autooc/requirement.md');
 });
-function service(t,f,{failRegister=false}={}){
+function service(t,f,{failRegister=false,parents=[]}={}){
   const location=runtime.resolveInstalledWorkflowLocation(f.vault);fs.mkdirSync(location.runtimeDirectory,{recursive:true});
   const lease=runtime.acquireExecutionLease(location.runtimeDirectory);let busy=false,fail=failRegister;
-  const pages=runtime.createPageCreationService({lease,location,busy:()=>busy,activeRuns:()=>[],assertOpen:()=>lease.assertOwned(),reserve:()=>()=>{},
+  const pages=runtime.createPageCreationService({lease,location,busy:()=>busy,activeRuns:()=>parents,assertOpen:()=>lease.assertOwned(),reserve:()=>()=>{},
     catalog:async()=>JSON.parse(fs.readFileSync(f.file,'utf8')),
     register:async page=>{if(fail)throw Error('synthetic save failure');const config=JSON.parse(fs.readFileSync(f.file,'utf8'));if(!(config.workPages||[]).some(p=>p.id===page.id)){config.workPages=[...(config.workPages||[]),page];fs.writeFileSync(f.file,JSON.stringify(config));}},
     launch:()=>{throw Error('unused');}});
@@ -174,13 +174,16 @@ test('create and link after confirmed archived removal preserve archive and Main
   const second=await runtime.createStandalonePage(f.vault,{requestId:'linked',name:'Linked',mode:'link',directory:linked});assert.equal(second.status,'created');
   const config=JSON.parse(fs.readFileSync(f.file));assert.deepEqual(config.workPages[0],archive);assert.deepEqual(config.pageTerminalClaims,[claim]);
 });
-test('missing active or unconfirmed archived folders give specific diagnostics before Git creation',async t=>{
+test('missing unrelated folders do not block independent creation or release their directory claim',async t=>{
   const f=fixture(t),missing={id:'missing',name:'Missing active',objective:'',kind:'folder',directory:path.join(f.vault,'missing'),workflowIds:[],taskIds:[]};
   for(const archived of [false,true]){
     f.config.workPages=[{...missing,archived}];f.write();
-    const result=await runtime.createStandalonePage(f.vault,f.request({requestId:archived?'archived':'active'}));
-    assert.equal(result.errorCode,'PAGE_DIRECTORY_UNAVAILABLE');assert.deepEqual(result.diagnostic,{pageId:missing.id,directory:missing.directory});
-    assert.equal(f.git('worktree','list','--porcelain').match(/^worktree /gm).length,1);
+    const result=await runtime.createStandalonePage(f.vault,f.request({requestId:archived?'archived':'active',branch:archived?'feat/archive-new':'feat/active-new'}));
+    assert.equal(result.status,'created');assert.equal(result.created,true);
+    assert.ok(fs.statSync(result.directory).isDirectory());
+    assert.equal(execFileSync('git',['-C',result.directory,'branch','--show-current'],{encoding:'utf8'}).trim(),archived?'feat/archive-new':'feat/active-new');
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.file)).workPages[0],{...missing,archived});
+    assert.equal(f.git('branch','--show-current'),'main');assert.equal(f.git('diff','--cached','--name-only'),'');
   }
 });
 test('explicit CLI recovery registers the original legacy request without repeating Git or launching work',async t=>{
@@ -227,4 +230,85 @@ test('loaded owner recovers through the CLI mailbox while the Main terminal stay
     await p.cliRequestHost.poll();await p.cliRequestHost.drain();if(pollError)throw pollError;
     assert.equal(f.inspect().status,'created');assert.equal(p.settings.workPages.length,1);assert.equal(p.settings.workPages[0].id,failed.pageId);assert.deepEqual(p.settings.pageTerminalClaims,[claim]);
   }finally{clearInterval(timer);p.cliRequestHost?.close();await p.cliRequestHost?.drain();p.releasePluginExecution(false);}
+});
+
+async function uncertainArchive(f) {
+  const directory=path.join(f.installation,'runtime');fs.mkdirSync(directory,{recursive:true});
+  const mod={exports:{}};
+  new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../execution-journal.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
+  const lease=runtime.acquireExecutionLease(directory);let journal;
+  try {journal=await mod.exports.ExecutionJournal.create(lease,'@page:old:workflow:child','a'.repeat(64),'work');await journal.begin('work');} finally {lease.release();}
+  const state=journal.snapshot(),file=path.join(directory,state.runId+'.json');
+  const page={id:'old',name:'Old',objective:'Retain',kind:'worktree',directory:path.join(f.repo,'.autooc/worktrees/old'),repository:f.repo,branch:'feat/old',archived:true,workflowIds:[],taskIds:[]};
+  const row={pageId:'old',sourceId:'child',task:false,runId:state.runId,workflowId:state.workflowId,name:'Retained',phase:state.phase,revision:state.revision,createdAt:state.createdAt,uncertain:true};
+  f.config.workPages=[page];f.config.pageRuns=[row];f.write();
+  return {page,row,file,bytes:fs.readFileSync(file)};
+}
+test('loaded owner CLI creates once beside missing uncertain archive and reports the retained branch owner',async t=>{
+  const f=fixture(t),old=await uncertainArchive(f),bundle={exports:{}};
+  const obsidian=Object.fromEntries(['Plugin','Notice','Modal','Setting','ItemView','PluginSettingTab','WorkspaceLeaf'].map(k=>[k,class{}]));
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8'),{module:bundle,exports:bundle.exports,require:n=>n==='obsidian'?obsidian:require(n),process,Buffer,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{setInterval,clearInterval,clearTimeout}});
+  const p=new bundle.exports.default();p.manifest={id:'auto-oc'};p.app={vault:{adapter:{basePath:f.vault},configDir:'.obsidian'},workspace:{getLeavesOfType:()=>[]}};
+  p.reservePluginExecution();let timer,pollError;
+  try {
+    await p.loadSettings();p.startCliRequests();timer=setInterval(()=>void p.cliRequestHost.poll().catch(error=>pollError=error),10);
+    const input=path.join(f.vault,'input.json');fs.writeFileSync(input,JSON.stringify(f.request()));
+    const submitted=await call(['create-page','--vault',f.vault,'--request',input]);
+    assert.equal(submitted.code,0,submitted.stderr);
+    await p.cliRequestHost.poll();await p.cliRequestHost.drain();if(pollError)throw pollError;
+    const result=f.inspect();assert.equal(result.status,'created');assert.equal(result.pageId,submitted.value.pageId);
+    assert.equal(result.branch,'feat/requirement');assert.ok(fs.statSync(result.directory).isDirectory());
+    assert.equal(execFileSync('git',['-C',result.directory,'branch','--show-current'],{encoding:'utf8'}).trim(),result.branch);
+    assert.equal(result.baseCommit,f.git('rev-parse','main'));
+    const saved=JSON.parse(fs.readFileSync(f.file));assert.deepEqual(saved.workPages[0],old.page);assert.deepEqual(saved.pageRuns,[old.row]);assert.deepEqual(fs.readFileSync(old.file),old.bytes);
+    assert.equal(f.git('branch','--show-current'),'main');assert.equal(f.git('diff','--cached','--name-only'),'');
+    const trees=f.git('worktree','list','--porcelain');
+    fs.writeFileSync(input,JSON.stringify(f.request({requestId:'conflict',branch:'feat/old'})));
+    await call(['create-page','--vault',f.vault,'--request',input]);await p.cliRequestHost.poll();await p.cliRequestHost.drain();
+    const conflict=f.inspect('conflict');assert.equal(conflict.errorCode,'PAGE_BRANCH_IN_USE');
+    assert.deepEqual(conflict.diagnostic,{pageId:old.page.id,directory:old.page.directory});
+    assert.match(conflict.errorMessage,/feat\/old.*Choose a new branch/);
+    assert.equal(f.git('branch','--list','feat/old'),'');assert.equal(f.git('worktree','list','--porcelain'),trees);
+    assert.deepEqual(fs.readFileSync(old.file),old.bytes);assert.deepEqual(JSON.parse(fs.readFileSync(f.file)).pageRuns,[old.row]);
+  } finally {clearInterval(timer);p.cliRequestHost?.close();await p.cliRequestHost?.drain();p.releasePluginExecution(false);}
+});
+
+test('creation-only journal proof preserves global checks and refuses unknown identities and unfinished writes',async t=>{
+  const f=fixture(t),old=await uncertainArchive(f),mod={exports:{}};
+  new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../execution-idle.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
+  const idle=mod.exports,runtimeDirectory=path.dirname(old.file),scope={directory:path.join(f.vault,'independent')};
+  assert.doesNotThrow(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,scope));
+  assert.throws(()=>idle.assertIdleJournals(runtimeDirectory),/uncertain effect/);
+  assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,{directory:old.page.directory}),error=>error.code==='PAGE_DIRECTORY_IN_USE');
+  const changed=JSON.parse(JSON.stringify(f.config));changed.workPages=[];
+  assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,changed,scope),/uncertain effect/);
+  const tmp=path.join(runtimeDirectory,'interrupted.tmp');fs.writeFileSync(tmp,'fixture');
+  assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,scope),/write requires reconciliation/);
+  assert.deepEqual(fs.readFileSync(old.file),old.bytes);
+});
+test('uncertain explicit parent still blocks independent child preparation before any Git effect',async t=>{
+  const f=fixture(t),old=await uncertainArchive(f),s=service(t,f,{parents:[old.row.runId]});
+  await s.pages.submit(f.request());await s.pages.flush();
+  assert.equal(f.inspect().errorCode,'PARENT_NOT_COMPLETED');assert.equal(f.inspect().created,false);
+  assert.equal(f.git('branch','--list','feat/requirement'),'');assert.deepEqual(fs.readFileSync(old.file),old.bytes);
+});
+
+test('a live reserved writer keeps only its folder unavailable while a disjoint standalone request succeeds',async t=>{
+  const f=fixture(t),old=await uncertainArchive(f),busy=path.join(f.vault,'live-writer');fs.mkdirSync(busy);
+  const claim={id:'fixture-writer',pageId:'old',directory:busy,createdAt:new Date().toISOString()};
+  f.config.pageTerminalClaims=[claim];f.write();
+  const child=spawn(process.execPath,['-e',`const fs=require('node:fs');let n=0;function write(){fs.writeFileSync(process.argv[1],String(++n));}write();process.send('ready');setInterval(write,5);`,path.join(busy,'effect.txt')],{windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});
+  const exited=new Promise(resolve=>child.once('exit',resolve));
+  try {
+    await new Promise((resolve,reject)=>{child.once('message',resolve);child.once('error',reject);child.once('exit',()=>reject(Error('writer exited before readiness')));});
+    const first=Number(fs.readFileSync(path.join(busy,'effect.txt'),'utf8')),before=fs.readFileSync(f.file),trees=f.git('worktree','list','--porcelain');
+    const denied=await runtime.createStandalonePage(f.vault,{requestId:'reserved',name:'Conflict',mode:'folder',directory:busy});
+    assert.equal(denied.errorCode,'PAGE_TERMINAL_CONFLICT');assert.deepEqual(denied.diagnostic,{pageId:'old',directory:busy});
+    assert.match(denied.errorMessage,/Page old.*confirm its exit/);
+    assert.deepEqual(fs.readFileSync(f.file),before);assert.equal(f.git('worktree','list','--porcelain'),trees);
+    const independent=await runtime.createStandalonePage(f.vault,f.request());
+    assert.equal(independent.status,'created');assert.ok(fs.statSync(independent.directory).isDirectory());
+    assert.ok(Number(fs.readFileSync(path.join(busy,'effect.txt'),'utf8'))>first,'writer remained active during both operations');
+    const saved=JSON.parse(fs.readFileSync(f.file));assert.deepEqual(saved.pageTerminalClaims,[claim]);assert.deepEqual(saved.workPages[0],old.page);assert.deepEqual(saved.pageRuns,[old.row]);assert.deepEqual(fs.readFileSync(old.file),old.bytes);
+  } finally {child.kill();await exited;}
 });

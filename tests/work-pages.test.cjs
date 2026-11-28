@@ -46,6 +46,45 @@ function fixture(t) {
 }
 const git=(cwd,...args)=>execFileSync('git',['-c','safe.directory='+cwd.replace(/\\/g,'/'),...args],{cwd,encoding:'utf8',windowsHide:true}).trim();
 
+test('creation directory admission ignores disjoint missing Pages but retains their resource claim',t=>{
+  const f=fixture(t),missing=path.join(f.vault,'missing');
+  f.settings.workPages[0]={...f.workPages[0],directory:missing,archived:true};
+  const before=JSON.stringify(f.settings);
+  assert.doesNotThrow(()=>pages.assertPageDirectoryAvailable(f.settings,f.b,'b'));
+  assert.doesNotThrow(()=>pages.assertPageDirectoryAvailable(f.settings,path.join(f.vault,'new','child')));
+  for(const target of [missing,path.join(missing,'child'),f.vault]) {
+    assert.throws(()=>pages.assertPageDirectoryAvailable(f.settings,target,'b'),error=>
+      error.code==='PAGE_DIRECTORY_IN_USE' && error.pageId==='a' && error.message.includes(missing));
+  }
+  assert.equal(JSON.stringify(f.settings),before);
+  // A scope-free health check remains strict; it is not creation admission.
+  assert.throws(()=>pages.assertPageDirectoryAvailable(f.settings),error=>error.code==='PAGE_DIRECTORY_UNAVAILABLE');
+});
+
+test('creation directory admission resolves missing ancestry aliases and fails closed on dangling links',t=>{
+  const f=fixture(t),alias=path.join(f.vault,'alias');
+  fs.symlinkSync(f.a,alias,process.platform==='win32'?'junction':'dir');
+  f.settings.workPages=[{...f.workPages[0],directory:path.join(alias,'missing')}];
+  assert.throws(()=>pages.assertPageDirectoryAvailable(f.settings,path.join(f.a,'missing','child')),error=>error.code==='PAGE_DIRECTORY_IN_USE');
+  assert.doesNotThrow(()=>pages.assertPageDirectoryAvailable(f.settings,path.join(f.b,'new')));
+  const dangling=path.join(f.vault,'dangling');
+  fs.symlinkSync(path.join(f.vault,'absent'),dangling,process.platform==='win32'?'junction':'dir');
+  f.settings.workPages[0].directory=path.join(dangling,'child');
+  assert.throws(()=>pages.assertPageDirectoryAvailable(f.settings,f.b),error=>error.code==='PAGE_DIRECTORY_UNAVAILABLE');
+});
+
+test('concurrent registrations retain independent additions and refuse a newly claimed branch',async t=>{
+  const f=fixture(t),make=(id,directory,branch)=>({id,name:id,objective:'',kind:'worktree',directory,repository:f.vault,branch,workflowIds:[],taskIds:[]});
+  f.settings.workPages=[];
+  await Promise.all([pages.registerWorkPage(f.settings,make('first',f.a,'feat/first'),async()=>{}),pages.registerWorkPage(f.settings,make('second',f.b,'feat/second'),async()=>{})]);
+  assert.deepEqual(f.settings.workPages.map(p=>p.id).sort(),['first','second']);
+  f.settings.workPages=[];
+  const results=await Promise.allSettled([pages.registerWorkPage(f.settings,make('first',f.a,'feat/shared'),async()=>{}),pages.registerWorkPage(f.settings,make('second',f.b,'feat/shared'),async()=>{})]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(results.find(r=>r.status==='rejected').reason.code,'PAGE_BRANCH_IN_USE');
+  assert.equal(f.settings.workPages.length,1);
+});
+
 test('pages execute any catalog workflow without linking and preserve the Main catalog',async t=>{
   const f=fixture(t);for(const page of f.settings.workPages)page.workflowIds=[];f.write();
   const before=JSON.stringify(f.settings.workflows);await f.run('b');

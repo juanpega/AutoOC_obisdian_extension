@@ -9,7 +9,7 @@ import {atomicSettingsWrite} from "./settings-writer";
 import {catalogTransaction} from "./catalog-transaction";
 import {physicalPath} from "./path-identity";
 import {createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore,
-  verifyWorkPageEnvironment, validateWorkPages, assertPageDirectoryAvailable, assertPagePreparationTerminals, PageDirectoryError,
+  verifyWorkPageEnvironment, validateWorkPages, assertPageDirectoryAvailable, assertPageBranchAvailable, assertPagePreparationTerminals, PageDirectoryError,
   pageExecutionId, gitIn, WORKTREE_FOLDER, WORKTREE_IGNORE, type WorkPage, type PagePreparationScope} from "./work-pages";
 
 export interface PageCreationRequest {
@@ -26,13 +26,13 @@ interface PageCreationRecord {
   preparedEnvironment?: Pick<WorkPage,"directory"|"repository"|"branch"|"baseCommit"|"kind">;
   registrationOnly?:boolean;
   recoveryHistory?: {at:string;stage:Stage;errorCode?:string}[];
-  diagnostic?: {pageId:string;directory:string};
+  diagnostic?: {pageId:string;directory:string}; errorMessage?:string;
 }
 export interface PageCreationResult {
   requestId: string; pageId: string; status: Stage; created: boolean; requirementId?: string;
   directory?: string; branch?: string; baseCommit?: string; requirementFile?: string;
   errorCode?: string; launchRunId?: string; launchPhase?: string; waitForRuns: string[];
-  diagnostic?: {pageId:string;directory:string};
+  diagnostic?: {pageId:string;directory:string}; errorMessage?:string;
 }
 const requestId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -104,7 +104,7 @@ function normalize(value:PageCreationRequest):PageCreationRequest {
 function summary(record:PageCreationRecord):PageCreationResult {
   return {requestId:record.requestId,pageId:record.pageId,status:record.stage,created:record.registered===true,
     requirementId:record.request.requirementId,directory:record.page?.directory,branch:record.page?.branch,baseCommit:record.page?.baseCommit,
-    requirementFile:record.page?.requirementFile?.path,errorCode:record.errorCode,diagnostic:record.diagnostic,launchRunId:record.launchRunId,launchPhase:record.launchPhase,waitForRuns:record.waitForRuns};
+    requirementFile:record.page?.requirementFile?.path,errorCode:record.errorCode,diagnostic:record.diagnostic,errorMessage:record.errorMessage,launchRunId:record.launchRunId,launchPhase:record.launchPhase,waitForRuns:record.waitForRuns};
 }
 export function inspectPageCreation(runtime:string,id:string):PageCreationResult {
   return summary(readRecord(fileFor(runtime,id)));
@@ -183,11 +183,11 @@ export function createPageCreationService(host:PageCreationHost) {
     let release:(()=>void)|undefined;
     try {
       const preparedScope=request.mode==="create" ? await inspectWorktreePreparation(request.repository!) : undefined;
-      const scope:PagePreparationScope=preparedScope ? {directory:path.join(preparedScope.directory,record.pageId),repository:preparedScope.repository,creating:true} : {directory:request.directory!};
+      const scope:PagePreparationScope=preparedScope ? {directory:path.join(preparedScope.directory,record.pageId),repository:preparedScope.repository,creating:true,pageId:record.pageId} : {directory:request.directory!,pageId:record.pageId};
       assertOpen();release=host.reserve(scope);
       let config=await host.catalog();validateWorkPages(config);
       assertPagePreparationTerminals(config,scope);
-      assertPageDirectoryAvailable(config,undefined,record.pageId);
+      assertPageDirectoryAvailable(config,scope.directory,record.pageId);
       if(request.mode!=="folder" && config.worktreesEnabled!==true)throw new PageCreationError("WORKTREES_DISABLED");
       if(request.launch && !record.registrationOnly){
         const entries=request.launch.taskId ? config.tasks : config.workflows;
@@ -219,7 +219,7 @@ export function createPageCreationService(host:PageCreationHost) {
         let environment:Awaited<ReturnType<typeof describePageFolder>>;
         if(request.mode==="create"){
           preparation=await inspectWorktreePreparation(request.repository!);
-          await gitIn(preparation.repository,["check-ref-format","--branch",request.branch!]);
+          await assertPageBranchAvailable(config,preparation.repository,request.branch!,record.pageId);
           const base=await gitIn(preparation.repository,["rev-parse","--verify","--end-of-options",request.base+"^{commit}"]);
           if((await gitIn(preparation.repository,["branch","--list",request.branch!])).trim() || fs.existsSync(path.join(preparation.directory,record.pageId)))throw new PageCreationError("ENVIRONMENT_COLLISION");
           if(!preparation.excluded && !request.allowGitignoreUpdate && !config.worktreeNoticeDismissed?.includes(preparation.preferenceKey))throw new PageCreationError("GITIGNORE_APPROVAL_REQUIRED");
@@ -227,6 +227,7 @@ export function createPageCreationService(host:PageCreationHost) {
           record.preparedEnvironment={kind:"worktree",directory:path.join(preparation.directory,record.pageId),repository:preparation.repository,branch:request.branch!,baseCommit:base};
           record.stage="preparing";await save(file,record);assertOpen();
           if(!preparation.excluded)preparation=await prepareWorktreeIgnore(preparation);
+          assertPageDirectoryAvailable(config,path.join(preparation.directory,record.pageId),record.pageId);
           environment=await createPageWorktree(preparation,record.pageId,request.branch!,base);
         } else {
           environment=await describePageFolder(request.directory!,request.mode==="link");
@@ -255,7 +256,7 @@ export function createPageCreationService(host:PageCreationHost) {
         }
         await verifyWorkPageEnvironment(record.page!);
         await host.register(record.page!);
-        record.registered=true;record.stage="created";record.errorCode=undefined;record.diagnostic=undefined;await save(file,record);
+        record.registered=true;record.stage="created";record.errorCode=undefined;record.diagnostic=undefined;record.errorMessage=undefined;await save(file,record);
       }
       release();release=undefined;
       if(request.launch && !record.registrationOnly && record.stage==="created"){
@@ -277,6 +278,7 @@ export function createPageCreationService(host:PageCreationHost) {
       // completion can be resubmitted explicitly to finish registration under a lease.
       record.errorCode=error instanceof PageCreationError || error instanceof PageDirectoryError ? error.code : "PAGE_OPERATION_FAILED";
       record.diagnostic=error instanceof PageDirectoryError ? {pageId:error.pageId,directory:error.directory} : undefined;
+      record.errorMessage=error instanceof PageDirectoryError ? error.message : undefined;
       if(record.stage==="queued")record.stage="blocked";
       else if(record.stage!=="environment" && record.stage!=="created")record.stage="needs-review";
       await save(file,record);pending.delete(file);

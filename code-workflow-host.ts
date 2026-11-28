@@ -49,6 +49,7 @@ export function supportsSharedWorkflow(definition:PreparedWorkflow,tasks?:Workfl
 // Callers must authorize the vault/capabilities before entering this adapter.
 // Unsupported task/model steps are rejected before creating a run.
 export async function runCodeWorkflowHost(options: {
+  historyPolicy?: import("./execution-history").ExecutionHistoryPolicy;
   definition: PreparedWorkflow;
   runtimeDirectory: string;
   vaultBase: string;
@@ -147,7 +148,7 @@ async function executeTimedWorkflow(options:Parameters<typeof runCodeWorkflowHos
         throw new Error(`Previous execution requires continuation or reconciliation (run ${prior.runId}, workflow ${prior.workflowId}, step ${prior.nextStepId}). No new task was started.`);
       }
     }
-    const journal = resumed || await ExecutionJournal.create(lease, definition.workflow.id, definition.hash, entry.id,options.timing);
+    const journal = resumed || await ExecutionJournal.create(lease, definition.workflow.id, definition.hash, entry.id,options.timing,options.historyPolicy);
     if (options.publicationRecovery) {
       const state = journal.snapshot(), previous = state.steps.slice(0,-1);
       const failed = state.steps[state.steps.length-1];

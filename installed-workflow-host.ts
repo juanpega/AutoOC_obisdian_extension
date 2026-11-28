@@ -1,4 +1,6 @@
 import { assertWorkflowEnabled } from "./catalog-availability";
+import {captureExecutionHistoryPolicy} from "./execution-history";
+import {maintainExecutionHistory} from "./execution-history-cleanup";
 import { selectCodeStep } from "./workflow-code-step";
 import {executionPresentation, type ExecutionPresentation} from "./execution-presentation";
 import { catalogTransaction, type CatalogTransaction } from "./catalog-transaction";
@@ -126,9 +128,9 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
     }
   }
   admission=coordinator?.admit(definition,vault,options.resumeRunId);
-  return {definition,replaceCompletedRunId,terminal};
+  return {definition,replaceCompletedRunId,terminal,historyPolicy:captureExecutionHistoryPolicy(config,location)};
   });
-  const {definition,replaceCompletedRunId,terminal}=prepared;
+   const {definition,replaceCompletedRunId,terminal,historyPolicy}=prepared;
   const presentation=executionPresentation(definition.workflow,options.taskId);
   // Only the frozen selected definition is needed while the host is suspended.
   // Do not retain unrelated large workflows through every checkpoint.
@@ -150,7 +152,7 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
   timer.unref?.();
   try {
   const result = await runCodeWorkflowHost({
-    definition, runtimeDirectory, vaultBase:vault, admission,timing:options.timing,
+    definition, runtimeDirectory, vaultBase:vault, admission,timing:options.timing,historyPolicy,
     publicationRecovery:options.publicationRecovery, resumeRunId:options.resumeRunId, reconcile:options.reconcile,
     maxSteps:options.maxSteps, signal:controller.signal, redact:options.redact,
     lease:options.lease || ownedLease,
@@ -166,8 +168,14 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
         onCommitted:async (catalog,transaction)=>{if(admission)admission.coordinator.catalogVersion=catalog.version;await options.onCheckpoint?.(checkpoint,catalog,{...presentation},transaction);admission?.confirm(checkpoint);}});
     },
   });
-  if(stopError) throw stopError;
-  return options.includePresentation ? {...result,...presentation} : result;
+   if(stopError) throw stopError;
+   const historyMaintenance=await maintainExecutionHistory({vault,installationDirectory:location.installationDirectory,mode:"automatic",lease:(options.lease || ownedLease)!,writer:reader,
+     onCommitted:async(catalog,version,transaction)=>{
+       if(admission)admission.coordinator.catalogVersion=version;
+       await options.onCheckpoint?.(result,{catalog,version,runId:result.runId,workflowId:result.workflowId,revision:result.revision},{...presentation},transaction);
+     }},result);
+   const final=historyMaintenance ? {...result,historyMaintenance} : result;
+   return options.includePresentation ? {...final,...presentation} : final;
   } finally {clearInterval(timer);options.signal?.removeEventListener("abort",abort);}
   } finally {
     admission?.finish();

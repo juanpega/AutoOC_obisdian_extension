@@ -96,6 +96,69 @@ function historicalCatalog(directory,runtime,count=8) {
   fs.writeFileSync(path.join(directory,'data.json'),JSON.stringify(config));return config;
 }
 
+test('copied Windows history survives actual settings load, startup and unload without replay',async t=>{
+  timers(t);
+  const {create,directory,runtime}=fixture(t),p=create(),config={tasks:[],workflows:[]};
+  const history=require('./helpers/copied-history.cjs')(runtime,config);
+  fs.writeFileSync(path.join(directory,'data.json'),JSON.stringify(config));
+  delete p.loadSettings; // Exercise the actual asynchronous binding projection.
+  let effects=0;
+  for(const name of ['runTask','runWorkflow','evaluateModel','runCodeStep'])p[name]=()=>{effects++;throw Error('Unexpected historical effect');};
+  await p.onload();
+  assert.equal(p.panelAvailable,true);assert.equal(p.ready,true,p.startupError);
+  const binding=p.settings.workflows[0].runtimeExecution;
+  assert.equal(binding.runId,history.state.runId);assert.equal(binding.revision,4);
+  assert.equal(binding.phase,'failed');assert.equal(binding.disposition.outcome,'unknown');
+  assert.equal(p.settings.tasks[0].output,'historical output');
+  history.assertUnchanged(assert);
+  await p.onunload();
+  history.assertUnchanged(assert);assert.equal(effects,0);
+  assert.equal(fs.existsSync(path.join(runtime,'execution.lock')),false,'only this observation reservation is released');
+});
+
+test('settings publication rejects a snapshot changed after asynchronous recovery validation',async t=>{
+  const {create,directory,runtime}=fixture(t),p=create(),config={tasks:[],workflows:[]};
+  const history=require('./helpers/copied-history.cjs')(runtime,config);
+  fs.writeFileSync(path.join(directory,'data.json'),JSON.stringify(config));
+  const bytes=fs.readFileSync(history.snapshot);
+  delete p.loadSettings;p.reservePluginExecution();
+  try {
+    const original=p.settingsWriter.assertUnchanged.bind(p.settingsWriter);
+    let injected=false;
+    p.settingsWriter.assertUnchanged=async(...args)=>{
+      await original(...args);
+      injected=true;fs.appendFileSync(history.snapshot,' ');
+    };
+    await assert.rejects(p.loadSettings(),/changed/i);
+    assert.equal(injected,true,'change must follow complete recovery validation');
+    assert.equal(p.settings.workflows.length,0,'stale trusted projection was never published');
+    p.settingsWriter.assertUnchanged=original;
+    await assert.rejects(p.loadSettings(),/snapshot/i,'fresh observation must reject the damaged snapshot');
+    fs.writeFileSync(history.snapshot,bytes);
+    await p.loadSettings();
+    assert.equal(p.settings.workflows[0].runtimeExecution.runId,history.state.runId);
+    history.assertUnchanged(assert);
+  } finally {fs.writeFileSync(history.snapshot,bytes);p.releasePluginExecution(false);}
+});
+
+test('foreign disposition cannot authorize legacy task reuse or workflow dispatch',async t=>{
+  const {create,directory,runtime}=fixture(t),p=create(),config={tasks:[],workflows:[]};
+  const history=require('./helpers/copied-history.cjs')(runtime,config);
+  fs.writeFileSync(path.join(directory,'data.json'),JSON.stringify(config));
+  delete p.loadSettings;p.reservePluginExecution();
+  let effects=0;
+  p.runCodeTask=async()=>{effects++;};
+  p.runWorkflowStepById=async()=>{effects++;};
+  try {
+    await p.loadSettings();
+    await assert.rejects(p.runTask(p.settings.tasks[0],async()=>{}),/installation identity/i);
+    await assert.rejects(p.runWorkflow(p.settings.workflows[0]),/installation identity/i);
+    assert.equal(effects,0);history.assertUnchanged(assert);
+    assert.equal(p.legacyAttempts.size,0);
+    assert.equal(p.settings.workflows[0].legacyExecution,undefined);
+  } finally {p.releasePluginExecution(false);}
+});
+
 test('historical load yields during bound definition recovery and publishes complete settings once',async t=>{
   const {create,directory,runtime}=fixture(t),p=create(),config=historicalCatalog(directory,runtime);
   p.reservePluginExecution();const prior=p.settings,load=p.settingsWriter.loadAsync.bind(p.settingsWriter);

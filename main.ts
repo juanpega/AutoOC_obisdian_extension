@@ -1,4 +1,6 @@
 import {applyTaskEdit,type TaskEditCommand} from "./task-edit";
+import {resolveLoadedHistoryRetention} from "./execution-history";
+import {inspectExecutionHistory,deleteExecutionHistory,type HistoryCleanupResult} from "./execution-history-cleanup";
 import { AreaDashboard, createAreaDashboardState, dashboardItems, workPageDashboardItems, type PageRunProgress, type DashboardItem } from "./dashboard-areas";
 import { setupCodeTextarea, renderCodePreview } from "./code-editor";
 import { workflowStepDisplayName, bindWorkflowLabel, refreshWorkflowLabels } from "./workflow-labels";
@@ -51,7 +53,7 @@ import { createOpenCodeWorkflowAdapter } from "./cli-workflow-adapters";
 import { downloadRelease, installRelease, hasCompleteInstalledRelease, hasCompleteInstalledReleaseAsync } from "./release-update";
 import { assertPackageMaintenanceSafe } from "./package-maintenance";
 import { readPanelCatalog, type PanelCatalog } from "./panel-catalog";
-import { assertInstalledExecutionIdle, assertIdleCatalog, assertIdleJournals, waitForInstalledCatalog } from "./execution-idle";
+import { assertInstalledExecutionIdle, assertIdleCatalog, assertIdleJournals, assertPageCreationIdle, waitForInstalledCatalog } from "./execution-idle";
 const PLUGIN_BUILD_VERSION: string = require("./manifest.json").version;
 // Survives CommonJS bundle reloads in the same Obsidian renderer. Only the
 // original stopped instance can relinquish its own reservation after rechecking
@@ -108,7 +110,7 @@ import { projectWorkflowProgress, recoverWorkflowProgress, recoverWorkflowProgre
 import { selectCodeStep, projectCodeStepRun, codeStepDisplay, readCodeStepCheckpoint } from "./workflow-code-step";
 import { CodeStepLogModal, CodeStepHistoryModal } from "./workflow-code-modals";
 import { taskElapsedSeconds } from "./task-history";
-import { readExecutionCheckpoint, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
+import { readExecutionCheckpoint, assertDispositionApplicable, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
 import { abandonInstalledExecution, inspectTerminalExecution, disposeTerminalExecution } from "./execution-abandonment";
 import { inspectHistoricalAttempt, closeHistoricalAttempt, assertUnboundHistoricalAttempt, catalogReferencesRun } from "./historical-execution-recovery";
 import { workflowDelay, waitForWorkflowDelay } from "./workflow-delay";
@@ -651,6 +653,7 @@ interface Workflow {
 }
 
 interface AutoOCSettings extends WorkPageSettings {
+  retainResolvedExecutions: boolean;
   workflowSharing?: ShareConnection;
   tasks: ScheduledTask[];
   workflows: Workflow[];
@@ -981,6 +984,7 @@ const DEFAULT_SETTINGS: AutoOCSettings = {
   tasks: [],
   workflows: [],
   logsEnabled: true,
+  retainResolvedExecutions: false,
   maxLogsPerTask: 50,
   logRetentionDays: 30,
   libraryUrl: "https://raw.githubusercontent.com/juanpega/AutoOC_obisdian_extension/main/library",
@@ -1689,10 +1693,19 @@ export default class AutoOCPlugin extends Plugin {
     assertIdleCatalog(this.settings, assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory));
   }
   reservePagePreparation(scope?:PagePreparationScope):()=>void {
-    this.assertPagesEditable();
+    if(!scope)this.assertPagesEditable();
+    else {
+      this.assertLifecycleOpen();this.beginExecutionEffects();
+      if(!this.pluginExecutionLease)throw new Error("This AutoOC instance must own execution before preparing pages.");
+      this.pluginExecutionLease.assertOwned();
+      if(this.updateInProgress || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecutions.size || this.definitionStarts?.size ||
+          this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size)
+        throw new Error("Wait for active work before preparing this Page; queued CLI requests retain their parent dependencies.");
+    }
     if(scope) {
       const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
       assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
+      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,scope);
     } else if (this.pageBlockingSessions().length) throw new Error("Confirm existing terminals have ended before preparing a worktree.");
     this.pagePreparation = true;
     return () => {this.pagePreparation = false;};
@@ -1968,6 +1981,7 @@ export default class AutoOCPlugin extends Plugin {
     for (const file of fs.readdirSync(runtime)) {
       if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
       const checkpoint = readExecutionCheckpoint(runtime,file.slice(0,-5));
+      assertDispositionApplicable(runtime,checkpoint);
       if (!coordinator.knows(checkpoint.runId) && !checkpoint.disposition && checkpoint.phase !== "abandoned" &&
           (!["completed","failed"].includes(checkpoint.phase) || checkpointUncertainties(checkpoint).length)) {
         throw new Error("Resolve pending executions before opening a new page terminal.");
@@ -2941,7 +2955,7 @@ export default class AutoOCPlugin extends Plugin {
       busy:()=>!!(this.pagePreparation || this.sharedWorkflowExecutions.size || this.definitionStarts?.size || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.settingsWriter.hasPendingWrites),
       reserve:scope=>this.reservePagePreparation(scope),
       catalog:async()=>{await this.saveSettings(false);return this.settings;},
-      register:async page=>{await registerWorkPage(this.settings,page,()=>this.saveSettings());this.refreshOpenViews();},
+      register:async page=>{this.pluginExecutionLease!.assertOwned();assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{directory:page.directory,pageId:page.id});await registerWorkPage(this.settings,page,()=>this.saveSettings());this.refreshOpenViews();},
       launch:async(selection,pageId,signal,progress)=>this.runSharedWorkflow(selection.taskId ? standaloneTaskWorkflow(selection.taskId).id : selection.workflowId!,undefined,false,true,selection.taskId,{signal,progress},undefined,pageId),
     });
     this.cliRequestHost = createPluginRequestHost(this.pluginExecutionLease!, async (request, signal, progress,timing) => {
@@ -3021,13 +3035,13 @@ export default class AutoOCPlugin extends Plugin {
     external?.signal.addEventListener("abort", abort, {once:true});
     if (external?.signal.aborted) abort();
     let expectedSettings: ReturnType<typeof captureJsonStructure> | undefined;
-    let lastCatalog: PersistedWorkflowCatalog | undefined, executionFailed = false;
+    let lastCatalog: PersistedWorkflowCatalog | undefined, executionFailed = false, historyMaintenanceFailed = false;
     try {
       await this.saveSettings(false,undefined,undefined,external?.timing);
       if(this.sharedSettingsBaseline && !matchesJsonStructure(this.settings,this.sharedSettingsBaseline))throw new Error("AutoOC settings changed during save; local edits preserved; reload before continuing");
       expectedSettings = captureJsonStructure(this.settings);
       this.sharedSettingsBaseline = expectedSettings;
-      return await runInstalledWorkflow({
+      const result = await runInstalledWorkflow({
         vault:location.vault, installationDirectory:location.installationDirectory, workflowId:taskId ? undefined : sourceWorkflowId,taskId,stepId,resumeRunId,reconcile,newExecution,pageId,
         lease:this.pluginExecutionLease, signal:execution.controller.signal,includePresentation:!!external,timing:external?.timing,
         catalogWriter:this.settingsWriter.fork(),
@@ -3071,6 +3085,15 @@ export default class AutoOCPlugin extends Plugin {
           await withFailureStage("receipt-publication",()=>external?.progress(checkpoint,presentation));
         },
       });
+      const maintenance=(result as RunCheckpoint & {historyMaintenance?:HistoryCleanupResult}).historyMaintenance;
+      if(maintenance?.failed.length) {
+        historyMaintenanceFailed=true;
+        // A maintenance save can have committed without host adoption. Do not
+        // re-adopt the pre-cleanup snapshot or report completed effects failed.
+        lastCatalog=undefined;
+        new Notice(`AutoOC: execution ${result.phase}; history maintenance needs inspection.\n${maintenance.failed.map(row=>row.reason).join("\n")}`,15000);
+      }
+      return result;
     } catch (error) { executionFailed = true; throw error; }
     finally {
       external?.signal.removeEventListener("abort", abort);
@@ -3087,7 +3110,7 @@ export default class AutoOCPlugin extends Plugin {
             this.refreshOpenViews();
           });
         } catch (error) {
-          if (!executionFailed) throw error;
+          if (!executionFailed && !historyMaintenanceFailed) throw error;
           console.warn("AutoOC: final catalog refresh could not be confirmed.");
         }
       }
@@ -3753,7 +3776,9 @@ export default class AutoOCPlugin extends Plugin {
     observed();
     this.assertLifecycleOpen();
     if (revision !== this.settingsLoadRevision) throw new Error("AutoOC settings changed while loading; reload before saving");
-    const nextSettings = Object.assign({}, DEFAULT_SETTINGS, loaded);
+    const retainResolvedExecutions = resolveLoadedHistoryRetention(loaded, localFile,
+      localFile ? this.settingsWriter.confirmedVersion(localFile) : undefined);
+    const nextSettings = Object.assign({}, DEFAULT_SETTINGS, loaded, {retainResolvedExecutions});
     validateWorkPages(nextSettings);
     let validateRecovery = () => {};
     const publish = async () => {
@@ -4458,6 +4483,7 @@ export default class AutoOCPlugin extends Plugin {
     const binding = (current as any).runtimeExecution;
     if (binding) {
       const checkpoint = readExecutionCheckpoint(this.selectedExecutionLocation().runtimeDirectory, binding.runId);
+      assertDispositionApplicable(this.selectedExecutionLocation().runtimeDirectory,checkpoint);
       validateProgressBinding({id:binding.workflowId,runtimeExecution:binding},checkpoint,binding.runId);
       if (!["completed", "failed", "abandoned"].includes(checkpoint.phase)) throw new Error("Shared execution must be reconciled before legacy reuse");
     }
@@ -5668,6 +5694,41 @@ export default class AutoOCPlugin extends Plugin {
     new Notice(`Task "${copy.name}" duplicated.`);
   }
 
+  async deletePreviousExecutionHistory() {
+    this.assertLifecycleOpen();
+    const location=this.selectedExecutionLocation(),lease=this.pluginExecutionLease;
+    if(!lease || this.updateInProgress)throw new Error("History deletion requires the current project owner; wait for updates to finish");
+    lease.assertOwned();
+    await this.saveSettings(false);
+    const review=await inspectExecutionHistory({vault:location.vault,installationDirectory:location.installationDirectory,mode:"manual"});
+    const protectedText=review.skipped.map(row=>`${row.runId}: ${row.reason}`).join("\n");
+    if(!review.eligible.length) {
+      new Notice(`AutoOC: no eligible previous execution history. ${protectedText}`,15000);
+      return;
+    }
+    const modal=new ConfirmModal(this.app,"Delete previous history?",
+      `Delete ${review.eligible.length} verified older resolved execution(s) in this project installation, including disposable Page history rows/definitions. This cannot be undone. Current/latest output, required references and recovery evidence are protected. Retention on/off does not change this manual action.\n${protectedText}`);
+    if(!await modal.openAndWait())return;
+    this.assertLifecycleOpen();
+    const result=await deleteExecutionHistory({vault:location.vault,installationDirectory:location.installationDirectory,mode:"manual",lease,writer:this.settingsWriter,expectedReviewHash:review.reviewHash,
+      onCommitted:async(_catalog,_version,transaction)=>{await this.loadSettings(transaction);}});
+    await this.loadSettings();this.refreshOpenViews();
+    new Notice(`AutoOC history: ${result.deleted.length} deleted, ${result.skipped.length} protected, ${result.failed.length} failed.\n${[...result.skipped,...result.failed].map(row=>`${row.runId}: ${row.reason}`).join("\n")}`,15000);
+    return result;
+  }
+
+  async setResolvedExecutionRetention(value:boolean) {
+    this.assertLifecycleOpen();
+    if(typeof value!=="boolean")throw new Error("Invalid resolved execution retention preference");
+    const settings=this.settings, previous=settings.retainResolvedExecutions;
+    settings.retainResolvedExecutions=value;
+    try {await this.saveSettings(false);}
+    catch(error) {
+      if(this.settings===settings && settings.retainResolvedExecutions===value)settings.retainResolvedExecutions=previous;
+      throw error;
+    }
+  }
+
   async clearTaskLogs(id: string) {
     const vaultBasePath = (this.app.vault.adapter as any).basePath || ".";
     clearTaskLogs(vaultBasePath, id);
@@ -6044,6 +6105,12 @@ export default class AutoOCPlugin extends Plugin {
     if (idx === -1) return;
     const wf = this.settings.workflows[idx];
     const binding = (wf as any).runtimeExecution;
+    if(binding) {
+      const runtime=this.selectedExecutionLocation().runtimeDirectory;
+      const checkpoint=readExecutionCheckpoint(runtime,binding.runId);
+      validateProgressBinding(wf,checkpoint,binding.runId);
+      assertDispositionApplicable(runtime,checkpoint);
+    }
     if (this.hasUncertainLegacyTask(wf.id) || binding?.phase !== "abandoned" && binding?.terminalUncertainty && !binding.disposition) {
       throw new Error("Previous workflow outcome is unconfirmed; recovery is required before starting a new attempt.");
     }
@@ -12029,6 +12096,17 @@ class AutoOCSettingTab extends PluginSettingTab {
     });
 
     new Setting(logging)
+      .setName("Keep resolved execution history")
+      .setDesc("Applies to this project installation, including all Pages. Off for new projects; existing projects keep their previous behavior. Changes affect future runs only and never delete past history. Current output and recovery evidence stay protected.")
+      .addToggle(toggle => toggle.setValue(this.plugin.settings.retainResolvedExecutions)
+        .onChange(async value => {
+          toggle.setDisabled(true);
+          try {await this.plugin.setResolvedExecutionRetention(value);}
+          catch(error) {toggle.setValue(this.plugin.settings.retainResolvedExecutions);new Notice(`AutoOC: preference was not saved — ${String(error)}`,10000);}
+          finally {toggle.setDisabled(false);}
+        }));
+
+    new Setting(logging)
       .setName("Enable Log Persistence")
       .setDesc("Save task logs to files when execution completes")
       .addToggle((tog) =>
@@ -12073,11 +12151,21 @@ class AutoOCSettingTab extends PluginSettingTab {
       );
 
     new Setting(logging)
-      .setName("Clear All Logs")
-      .setDesc("Delete all log files for every task")
+      .setName("Delete previous history")
+      .setDesc("Review and delete eligible older resolved execution evidence. Independent of retention. Current output, active/uncertain runs and recovery references are preserved.")
+      .addButton(button=>button.setButtonText("Delete previous history…").setWarning().onClick(async()=>{
+        button.setDisabled(true);
+        try{await this.plugin.deletePreviousExecutionHistory();}
+        catch(error){new Notice(`AutoOC: history deletion stopped — ${String(error)}`,15000);}
+        finally{button.setDisabled(false);}
+      }));
+
+    new Setting(logging)
+      .setName("Clear projected task log files")
+      .setDesc("Deletes only .opencode/logs projections, not execution journals or recovery evidence")
       .addButton((btn) =>
         btn
-          .setButtonText("🧹 Clear All Logs")
+          .setButtonText("Clear projected logs")
           .setWarning()
           .onClick(async () => {
             if (confirm("Delete ALL log files for ALL tasks? This cannot be undone.")) {

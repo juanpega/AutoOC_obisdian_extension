@@ -90,4 +90,11 @@ test('distributed ZIP and its skill support task, workflow, gates, error, stop a
   assert.equal(fs.readFileSync(path.join(vault,'restart.txt'),'utf8'),'once');
   assert.equal(JSON.parse(fs.readFileSync(config)).custom,'preserve');
   assert.equal(ok('status','--vault',vault).activityVerified,false);
+  const catalog=JSON.parse(fs.readFileSync(config));
+  const copied=require('./helpers/copied-history.cjs')(path.join(install,'runtime'),catalog);
+  fs.writeFileSync(config,JSON.stringify(catalog));
+  const evidence=ok('status','--vault',vault).executions.find(e=>e.runId===copied.state.runId);
+  assert.equal(evidence.phase,'failed');assert.equal(evidence.revision,4);
+  assert.equal(evidence.disposition.outcome,'unknown');
+  copied.assertUnchanged(assert);
 });

@@ -385,7 +385,8 @@ test('organized Settings preserves every existing option without saving or probi
     'Default concurrency','Maximum simultaneous runs','Default AI engine','Default OpenCode 2 model','Default OpenCode 2 agent',
     'CLI terminal destination','Integrated terminal support','Test Copilot installation','Default Copilot model','Default Codex model',
     'Default Codex reasoning','Working Directory','Default CLI task mode','Shared Library URL','Task Timeout (seconds)',
-    'Enable Log Persistence','Max Logs Per Task','Log Retention (days)','Clear All Logs','Ralph Loop Assistant',
+    'Keep resolved execution history','Enable Log Persistence','Max Logs Per Task','Log Retention (days)',
+    'Delete previous history','Clear projected task log files','Ralph Loop Assistant',
     'Default OpenCode 1 agent','Default OpenCode 1 model']) assert.equal(all.filter(el => el.name === name).length, 1, name);
   for (const label of ['OpenCode 1 CLI','OpenCode 2 CLI','Codex CLI','GitHub Copilot CLI','Claude Code CLI']) {
     assert.ok(all.some(el => el.name === `Show ${label}`)); assert.ok(all.some(el => el.name === `${label} executable`));
@@ -400,6 +401,9 @@ test('organized Settings preserves every existing option without saving or probi
   assert.ok(!v2.all().some(el => el.name === 'Ralph Loop Assistant'));
   assert.ok(v2.all().some(el => el.textContent === 'Available OpenCode 2 models'));
   assert.ok(v2.all().some(el => el.textContent === 'Available OpenCode 2 agents'));
+  assert.match(all.find(el=>el.name==='Keep resolved execution history').desc,/future runs only/);
+  assert.match(all.find(el=>el.name==='Clear projected task log files').desc,/not execution journals/);
+  assert.match(all.find(el=>el.name==='Delete previous history').desc,/Independent of retention/);
 });
 
 test('Settings omits bubble sizing and ignores old preferences without modifying them or local storage', () => {

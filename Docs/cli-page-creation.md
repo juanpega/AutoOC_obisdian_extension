@@ -81,7 +81,32 @@ Tras reiniciar no se reproducen peticiones antiguas automáticamente. Reenviar e
 
 ## Recuperación de un alta parcial y carpetas retiradas (candidato)
 
-La validación omite únicamente Pages archivadas con `worktreeRemoval.status: "removed"`. Conserva la comprobación física de duplicados de las demás Pages. Una carpeta ausente o inaccesible devuelve `PAGE_DIRECTORY_UNAVAILABLE`, con `diagnostic.pageId` y `diagnostic.directory`; hay que revisar esa Page. Se comprueba antes de crear Git y al registrar.
+### Resource-scoped creation (development candidate)
+
+The UI, loaded-owner CLI and standalone CLI admit an independent folder and new
+branch without first recovering an unrelated archived Page whose folder is missing
+and whose execution remains uncertain. The old Page, history and journal stay
+unchanged. Archiving or a missing folder alone does not release a resource claim;
+completed worktree removal releases the directory claim, not the retained branch.
+
+Admission checks physical folder identity and overlap before Git preparation and
+again at registration; branch ownership is repository-scoped. An affected identity
+that cannot be verified fails safely. Directory, branch and terminal conflicts
+report the owning Page or Main workspace, resource and supported next action.
+CLI resource-conflict receipts expose `errorCode`, `diagnostic.pageId`,
+`diagnostic.directory` and `errorMessage`. Choose an independent folder or new
+branch, or link an existing independent worktree rather than recreating its branch.
+Close a conflicting terminal and confirm its actual exit through Page controls;
+never delete reservations or journals to bypass a refusal.
+
+Creation does not bypass the execution lease, live-owner exclusion, serialized
+catalog writes or queued requests' successful-parent requirement. Failed or
+uncertain explicit parents still block their children. Unknown/Main journal
+uncertainty and incomplete writes retain strict checks. Optional launch, Page
+management, global maintenance, installation/update and recovery keep their own
+admission rules. Recovery below is for an authorized partial creation, not routine
+preparation for another Page. See also the runtime skill's
+[independent-creation guidance](../skills/autooc-runtime/SKILL.md#independent-creation-and-genuine-conflicts-development-candidate).
 
 Para una creación cuyo worktree existe pero cuya Page no se registró, después de revisar sus efectos y autorizar la recuperación:
 

@@ -6,7 +6,7 @@ import type { WorktreeFile } from "./worktree-changes";
 import type { DiscardWorkReview } from "./discard-work";
 import type { DashboardItem } from "./dashboard-areas";
 import { mergeEditorUri, type MergeReview, type MergeCommand } from "./merge-review";
-import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, pageDeletionBlockers, type PagePreparationScope,
+import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, assertPageBranchAvailable, pageDeletionBlockers, type PagePreparationScope,
   type WorkPage, type WorkPageSettings, type WorktreePreparation, type PageRun } from "./work-pages";
 
 export interface WorkPagesHost {
@@ -239,7 +239,7 @@ class NewPageModal extends Modal {
         const id = randomUUID();
         const scope=mode === "create" ? await inspectWorktreePreparation(directory) : undefined;
         release = host.reservePagePreparation(scope ? {directory:path.join(scope.directory,id),repository:scope.repository,creating:true} : {directory});
-        assertPageDirectoryAvailable(host.settings);
+        assertPageDirectoryAvailable(host.settings,scope ? path.join(scope.directory,id) : directory);
         if (!name.trim()) throw new Error("Enter a page name.");
         if (mode !== "folder" && host.settings.worktreesEnabled !== true) throw new Error("Enable worktrees in Settings first.");
         let environment: Awaited<ReturnType<typeof describePageFolder>>;
@@ -248,8 +248,10 @@ class NewPageModal extends Modal {
           const savedPreference = host.settings.worktreeNoticeDismissed?.includes(preparation.preferenceKey);
           const remember = savedPreference ? true : await new Promise<boolean|undefined>(resolve => new PreparationModal(this.app,preparation,resolve).open());
           if (remember === undefined || this.closed || host.isLifecycleStopped()) return;
+          await assertPageBranchAvailable(host.settings,preparation.repository,branch);
           preparation = await prepareWorktreeIgnore(preparation); preparedIgnore = true;
           if (remember && !savedPreference) await saveField(host,"worktreeNoticeDismissed",[...(host.settings.worktreeNoticeDismissed || []),preparation.preferenceKey]);
+          assertPageDirectoryAvailable(host.settings,path.join(preparation.directory,id));
           environment = await createPageWorktree(preparation,id,branch,base); createdDirectory = environment.directory;
         } else environment = await describePageFolder(directory,mode === "link");
         if (host.isLifecycleStopped()) throw new Error("AutoOC closed during preparation.");

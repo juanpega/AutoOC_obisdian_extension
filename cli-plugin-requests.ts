@@ -31,10 +31,11 @@ export interface PluginCommand {
   runId?: string;
   pageId?: string;
 }
-export type ExecutionSummary = Pick<RunCheckpoint,"runId"|"workflowId"|"phase"|"revision"|"nextStepId"> & Partial<ExecutionPresentation>;
+export type ExecutionSummary = Pick<RunCheckpoint,"runId"|"workflowId"|"phase"|"revision"|"nextStepId"> & Partial<ExecutionPresentation> & {historyMaintenance?:import("./execution-history-cleanup").HistoryCleanupResult};
 export function executionSummary(state: ExecutionSummary, presentation: Partial<ExecutionPresentation> = state): ExecutionSummary {
   const {runId,workflowId,phase,revision,nextStepId}=state;
-  return {runId,workflowId,phase,revision,nextStepId,...presentationFields(presentation)};
+  return {runId,workflowId,phase,revision,nextStepId,...presentationFields(presentation),
+    ...(state.historyMaintenance ? {historyMaintenance:state.historyMaintenance} : {})};
 }
 
 // Node timers and filesystem notifications do not depend on DOM visibility.

@@ -5,7 +5,7 @@ import { execFileSync } from "child_process";
 import { physicalPath, isWithinPhysicalPath, samePhysicalPath } from "./path-identity";
 import type { ExecutionLease } from "./execution-lease";
 import type { PreparedWorkflow } from "./workflow-definition";
-import { readExecutionCheckpoint, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
+import { readExecutionCheckpoint, assertDispositionApplicable, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
 
 import { concurrencySettings, validateConcurrency } from "./execution-concurrency-settings";
 import { independentGitWorkspaces } from "./workspace-conflicts";
@@ -124,6 +124,7 @@ export class ExecutionCoordinator {
       // procedure resolves retained uncertainty. Missing evidence stays blocked.
       try {
         const state=readExecutionCheckpoint(this.lease.directory,session.runId);
+        assertDispositionApplicable(this.lease.directory,state);
         if(state.workflowId===session.definition.workflow.id && state.definitionHash===session.definition.hash && (state.disposition || state.phase==='abandoned'))this.sessions.delete(session);
       } catch { /* Ownership or damaged evidence never authorizes release. */ }
     }
