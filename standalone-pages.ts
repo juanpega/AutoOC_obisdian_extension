@@ -3,10 +3,10 @@ import {createPluginRequestHost} from "./cli-plugin-requests";
 import {runInstalledWorkflow, type InstalledWorkflowOptions} from "./installed-workflow-host";
 import {resolveInstalledWorkflowLocation, ensureInstalledWorkflowRuntime} from "./installed-workflow-location";
 import {acquireExecutionLease} from "./execution-lease";
-import {assertIdleCatalog, assertIdleJournals} from "./execution-idle";
+import {assertPageCreationIdle} from "./execution-idle";
 import {SettingsWriter} from "./settings-writer";
 import {catalogTransaction} from "./catalog-transaction";
-import {registerWorkPage} from "./work-pages";
+import {registerWorkPage, type PagePreparationScope} from "./work-pages";
 import {executionCoordinator} from "./execution-coordinator";
 import type {RunCheckpoint} from "./execution-journal";
 import * as fs from "fs";
@@ -23,6 +23,7 @@ async function withPageHost<T>(vault:string,action:(run:(options:InstalledWorkfl
   let abort:(()=>void)|undefined;
   try {
   let running=false,reserved=false,closed=false,pollFailure:unknown;
+  let preparationScope:PagePreparationScope|undefined;
   const runs=new Set<string>(),controller=new AbortController();
   const run=async(options:InstalledWorkflowOptions)=>{
     running=true;
@@ -34,11 +35,12 @@ async function withPageHost<T>(vault:string,action:(run:(options:InstalledWorkfl
     if(running && !runs.size)throw new Error("Wait for the foreground execution identity before submitting page creation");return [...runs];
   },
     assertOpen:()=>{lease.assertOwned();if(closed || pollFailure)throw new Error("Standalone page host is closed");},
-    reserve:()=>{if(running || reserved)throw new Error("Standalone work is active");lease.assertOwned();assertIdleJournals(location.runtimeDirectory);reserved=true;return()=>{reserved=false;};},
-    catalog:async()=>{const config=await writer.loadAsync(location.configurationFile);assertIdleCatalog(config,assertIdleJournals(location.runtimeDirectory));return config;},
+    reserve:scope=>{if(running || reserved)throw new Error("Standalone work is active");lease.assertOwned();if(!scope)throw new Error("Page creation requires a resource scope");preparationScope=scope;reserved=true;return()=>{reserved=false;preparationScope=undefined;};},
+    catalog:async()=>{const config=await writer.loadAsync(location.configurationFile);if(!reserved || !preparationScope)throw new Error("Page creation reservation is missing");assertPageCreationIdle(location.runtimeDirectory,config,preparationScope);return config;},
     register:page=>catalogTransaction(location.configurationFile,async()=>{
       const config=await writer.loadAsync(location.configurationFile);
-      assertIdleCatalog(config,assertIdleJournals(location.runtimeDirectory));
+      lease.assertOwned();if(!reserved || !preparationScope)throw new Error("Page creation reservation is missing");
+      assertPageCreationIdle(location.runtimeDirectory,config,preparationScope);
       await registerWorkPage(config,page,()=>writer.save(location.configurationFile,()=>config));
       executionCoordinator(lease).catalogVersion=writer.confirmedVersion(location.configurationFile);
     }),

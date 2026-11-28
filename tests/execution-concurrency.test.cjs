@@ -145,6 +145,26 @@ test('official disposition clears only the resolved retained reservation',async 
 });
 
 function definition(task,extra={}){return runtime.prepareWorkflowDefinition({id:'@task:'+task.id,steps:[{id:'s',stepKind:'task',taskId:task.id}]},[task],extra);}
+
+test('copied disposition cannot resolve a retained admission, resume, or admit new effects',async t=>{
+  const f=fixture(t),dir=path.join(f.directory,'runtime'),config={tasks:[],workflows:[]};
+  const history=require('./helpers/copied-history.cjs')(dir,config);
+  const lease=runtime.acquireExecutionLease(dir);f.dispose=()=>lease.release();
+  const coordinator=runtime.executionCoordinator(lease);
+  const original=runtime.prepareWorkflowDefinition(config.workflows[0],config.tasks,config);
+  const session=coordinator.admit(original,f.vault);session.bind(history.state);session.finish();
+  const next=definition({...f.tasks[1],concurrency:'exclusive'});
+  assert.throws(()=>coordinator.admit(next,f.vault),/reservation retained|reconciliation/);
+  let effects=0;
+  const options={vaultBase:f.vault,runtimeDirectory:dir,lease,redact:s=>s,
+    tasks:{supports:()=>true,execute:async()=>{effects++;throw Error('must not execute');}}};
+  await assert.rejects(runtime.runCodeWorkflowHost({...options,definition:original,resumeRunId:history.state.runId}),/installation identity/i);
+  const newOwner=path.join(f.vault,'new-owner','runtime');fs.mkdirSync(newOwner,{recursive:true});
+  for(const file of [history.journal,history.snapshot])fs.copyFileSync(file,path.join(newOwner,path.basename(file)));
+  await assert.rejects(runtime.runCodeWorkflowHost({...options,lease:undefined,runtimeDirectory:newOwner,definition:next}),/installation identity/i);
+  assert.equal(effects,0);history.assertUnchanged(assert);
+});
+
 test('an invalid resume cannot retain a provisional reservation for the wrong definition',async t=>{
   const f=fixture(t),dir=path.join(f.directory,'runtime');fs.mkdirSync(dir);const lease=runtime.acquireExecutionLease(dir);f.dispose=()=>lease.release();
   const original=runtime.prepareWorkflowDefinition({id:'w',steps:[{id:'s',stepKind:'code',code:'output="done";'}]},[],{});

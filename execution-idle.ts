@@ -2,30 +2,60 @@ import * as fs from "fs";
 import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
 import { performance } from "perf_hooks";
-import { readExecutionCheckpoint, type RunCheckpoint } from "./execution-journal";
+import { readExecutionCheckpoint, assertDispositionApplicable, type RunCheckpoint } from "./execution-journal";
 import { validateProgressBinding } from "./workflow-progress";
 import { hashTextCooperatively, parseCooperatively } from "./cooperative-json";
 import { readSettingsTextAsync, settingsFingerprint, parseSettingsWriteLock } from "./settings-writer";
+import {assertPageDirectoryAvailable, pageResourcePath, pageResourcesOverlap, PageDirectoryError, validateWorkPages, type PagePreparationScope, type WorkPageSettings} from "./work-pages";
 
 // Read-only proof used before automatic recovery, release and installation.
 // A terminal label alone does not prove an external effect/evaluation ended.
 export function assertIdleJournals(runtime: string): Map<string, RunCheckpoint> {
+  return assertJournals(runtime);
+}
+function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean):Map<string,RunCheckpoint> {
   if (fs.existsSync(path.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = new Map<string, RunCheckpoint>();
   for (const name of fs.readdirSync(runtime)) {
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
     const state = readExecutionCheckpoint(runtime, name.slice(0, -5));
+    assertDispositionApplicable(runtime,state);
     // A validated human abandonment accepts uncertainty explicitly. It is not
     // evidence of success or process termination, but releases orchestration.
     if (state.phase === "abandoned" || state.disposition) { checkpoints.set(state.runId, state); continue; }
     if (!["completed", "failed"].includes(state.phase) || state.steps.some(step =>
       step.status === "in_flight" || step.approval || step.result?.cancelled || step.evaluations?.some(item => item.status !== "completed"))) {
-      throw new Error("Unfinished execution or uncertain effect requires reconciliation");
+      if(!independent?.(state))throw new Error("Unfinished execution or uncertain effect requires reconciliation");
     }
     checkpoints.set(state.runId, state);
   }
   return checkpoints;
+}
+
+/** Creation-only proof. Historical uncertainty keeps its resource claim, not a project-wide lock.
+ * Hosts must still exclude live writers, preserve their lease and serialize catalog writes.
+ * Unknown/Main executions and incomplete writes retain the strict idle requirement.
+ */
+export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,scope:PagePreparationScope):void {
+  validateWorkPages(settings);
+  assertPageDirectoryAvailable(settings,scope.directory,scope.pageId);
+  const target=pageResourcePath(scope.directory);
+  const checkpoints=assertJournals(runtime,state=>{
+    const match=/^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+    if(!match)return false;
+    const page=settings.workPages?.find(page=>page.id===match[1]);
+    const history=settings.pageRuns?.filter(row=>row.runId===state.runId) || [];
+    if(!page || history.some(row=>row.pageId!==page.id || row.workflowId!==state.workflowId) || state.steps.some(step=>step.branch))return false;
+    let resource:string;
+    try {resource=pageResourcePath(page.directory);}
+    catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",page.id,page.directory,`Page "${page.name}" (${page.id}) has an unverifiable resource: ${page.directory}. Inspect its folder identity before preparing a Page.`);}
+    if(pageResourcesOverlap(resource,target))throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT",page.id,page.directory,`Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
+    return true;
+  });
+  // Page runs do not publish onto shared task/workflow definitions. Main bindings
+  // and legacy execution state must still pass their original, stricter proof.
+  assertIdleCatalog(settings,checkpoints);
 }
 
 export function assertIdleCatalog(settings: any, checkpoints: Map<string, RunCheckpoint>): void {

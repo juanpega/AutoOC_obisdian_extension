@@ -37,6 +37,7 @@ function harness(failPrepare=false) {
   const helper={
     pageDeletionBlockers:realPages.exports.pageDeletionBlockers,
     assertPageDirectoryAvailable(){},
+    assertPageBranchAvailable:async()=>{},
     registerWorkPage:async(settings,page,save)=>{settings.workPages=[...(settings.workPages||[]),page];await save();},
     readWorkspaceGitState:async()=>({kind:'branch',branch:'feat/current'}),
     inspectWorktreePreparation:async()=>{effects.push('inspect');return {directory:'/repo/.autooc/worktrees',ignoreFile:'/repo/.gitignore',preferenceKey:'repo-key',excluded:false};},
@@ -60,6 +61,66 @@ function harness(failPrepare=false) {
   return {api:module.exports,host,app,root,effects,opened,notices,field,button,create,helper,doc};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('real New Page submission creates one independent worktree beside a missing uncertain archive and renders conflicts',async t=>{
+  const {execFileSync}=require('node:child_process'),os=require('node:os');
+  const vault=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-modal-')));
+  t.after(()=>fs.rmSync(vault,{recursive:true,force:true}));
+  const repo=path.join(vault,'project'),installation=path.join(vault,'.obsidian/plugins/auto-oc'),runtime=path.join(installation,'runtime');
+  fs.mkdirSync(repo);fs.mkdirSync(runtime,{recursive:true});
+  const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  git('init','-b','main');fs.writeFileSync(path.join(repo,'.gitignore'),'/.autooc/worktrees/\n');git('add','.gitignore');git('commit','-m','fixture');
+  const old={id:'old',name:'Old',objective:'Retain',kind:'folder',directory:path.join(vault,'old'),archived:true,workflowIds:[],taskIds:[]};
+  const mod={exports:{}};
+  new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../execution-journal.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
+  const lease=require('../autooc-runtime.cjs').acquireExecutionLease(runtime);
+  let journal;
+  try {journal=await mod.exports.ExecutionJournal.create(lease,'@page:old:workflow:retained','a'.repeat(64),'work');await journal.begin('work');} finally {lease.release();}
+  const state=journal.snapshot(),journalFile=path.join(runtime,state.runId+'.json'),beforeJournal=fs.readFileSync(journalFile);
+  const row={pageId:'old',sourceId:'retained',task:false,runId:state.runId,workflowId:state.workflowId,name:'Retained',phase:state.phase,revision:state.revision,createdAt:state.createdAt,uncertain:true};
+  const file=path.join(installation,'data.json');
+  fs.writeFileSync(file,JSON.stringify({tasks:[],workflows:[],worktreesEnabled:true,workPages:[old],pageRuns:[row]}));
+  const bundle={exports:{}},obsidian=Object.fromEntries(['Plugin','Notice','Modal','Setting','ItemView','PluginSettingTab','WorkspaceLeaf'].map(k=>[k,class{}]));
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8'),{module:bundle,exports:bundle.exports,require:n=>n==='obsidian'?obsidian:require(n),process,Buffer,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{setInterval,clearInterval,clearTimeout}});
+  const plugin=new bundle.exports.default();plugin.manifest={id:'auto-oc'};plugin.app={vault:{adapter:{basePath:vault},configDir:'.obsidian'},workspace:{getLeavesOfType:()=>[]}};
+  plugin.reservePluginExecution();
+  try {
+    await plugin.loadSettings();
+    const prep=await realPages.exports.inspectWorktreePreparation(repo);
+    plugin.settings.worktreeNoticeDismissed=[prep.preferenceKey];
+    const h=harness();Object.assign(h.helper,realPages.exports);
+    h.host.settings=plugin.settings;h.host.reservePagePreparation=plugin.reservePagePreparation.bind(plugin);h.host.saveSettings=()=>plugin.saveSettings(false);
+    const modal=h.create();
+    h.field(modal,'Name','input').change('Independent');
+    h.field(modal,'Environment','select').change('create');
+    h.field(modal,'Repository folder','input').change(repo);
+    h.field(modal,'New branch','input').change('feat/independent');
+    await h.button(modal,'Create page').onclick();
+    const saved=JSON.parse(fs.readFileSync(file)),created=saved.workPages.find(page=>page.id!=='old');
+    assert.ok(created,'one normal Create click must register a Page');
+    assert.equal(saved.workPages.length,2);assert.ok(fs.statSync(created.directory).isDirectory());
+    assert.equal(execFileSync('git',['-C',created.directory,'branch','--show-current'],{encoding:'utf8'}).trim(),'feat/independent');
+    assert.equal(created.baseCommit,git('rev-parse','main'));
+    assert.deepEqual(saved.workPages[0],old);assert.deepEqual(saved.pageRuns,[row]);assert.deepEqual(fs.readFileSync(journalFile),beforeJournal);
+    assert.equal(git('branch','--show-current'),'main');assert.equal(git('diff','--cached','--name-only'),'');
+    const conflict=h.create();h.field(conflict,'Name','input').change('Conflict');
+    h.field(conflict,'Existing folder','input').change(created.directory);
+    const before=fs.readFileSync(file),trees=git('worktree','list','--porcelain');
+    await h.button(conflict,'Create page').onclick();
+    const alert=conflict.contentEl.all().find(e=>e.attrs.role==='alert').text;
+    assert.ok(alert.includes(created.id) && alert.includes(created.directory) && alert.includes('independent folder'),alert);
+    assert.deepEqual(fs.readFileSync(file),before);assert.equal(git('worktree','list','--porcelain'),trees);
+    for(const [branch,owner] of [[created.branch,created.id],['main','Main workspace']]) {
+      const conflict=h.create();h.field(conflict,'Name','input').change('Branch conflict');
+      h.field(conflict,'Environment','select').change('create');h.field(conflict,'Repository folder','input').change(repo);h.field(conflict,'New branch','input').change(branch);
+      await h.button(conflict,'Create page').onclick();
+      const alert=conflict.contentEl.all().find(e=>e.attrs.role==='alert').text;
+      assert.ok(alert.includes(owner) && alert.includes(branch) && alert.includes('Choose a new branch'),alert);
+      assert.deepEqual(fs.readFileSync(file),before);assert.equal(git('worktree','list','--porcelain'),trees);
+    }
+    assert.throws(()=>plugin.assertPagesEditable(),/uncertain effect/,'management remains strict');
+  } finally {plugin.releasePluginExecution(false);}
+});
 
 function refreshHarness(archived=true) {
   const h=harness(),selected=[],page={id:'p',name:'Feature',objective:'Goal',directory:'/repo/p',kind:'worktree',branch:'feat/p',archived,taskIds:[],workflowIds:[]};

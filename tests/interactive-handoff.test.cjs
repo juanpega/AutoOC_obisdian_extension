@@ -755,7 +755,8 @@ test('shared checkpoints cannot regress, change run or overwrite a replacement o
   const replacement = { workflowId: 'wf', runId: 'run-b', controller: new AbortController() };
   p.sharedWorkflowExecution = replacement; await callback({ ...state, revision: 4 });
   assert.equal(loads, 2); assert.equal(p.sharedWorkflowExecution, replacement);
-  finish(); await pending;
+  // The real installed runner returns a checkpoint, even after replacement.
+  finish({...state,revision:3}); await pending;
   assert.equal(p.sharedWorkflowExecution, replacement);
 });
 

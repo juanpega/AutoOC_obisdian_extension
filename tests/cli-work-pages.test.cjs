@@ -18,6 +18,25 @@ function fixture(t){
     call(command,...args){return spawnSync(process.execPath,[cli,command,'--vault',vault,...args],{cwd:b,encoding:'utf8',windowsHide:true,timeout:30000});}};
 }
 function ok(result){assert.equal(result.status,0,result.stderr);assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE_/);return JSON.parse(result.stdout);}
+
+test('status inspects foreign Page history before filtering without mutating or executing it',t=>{
+  const f=fixture(t),directory=path.join(f.directory,'runtime');
+  for(const command of ['version','help'])assert.equal(spawnSync(process.execPath,[cli,command],{encoding:'utf8'}).status,0);
+  const history=require('./helpers/copied-history.cjs')(directory,f.config,
+    {pageId:'a',workflowId:'@page:a:workflow:portable'});
+  f.write();
+  const before=fs.readFileSync(f.file);
+  const all=ok(f.call('status'));
+  assert.ok(all.executions.some(e=>e.runId===history.state.runId && e.disposition.outcome==='unknown'));
+  const selected=ok(f.call('status','--page','a'));
+  assert.ok(selected.executions.some(e=>e.runId===history.state.runId));
+  const unrelated=ok(f.call('status','--page','b'));
+  assert.equal(unrelated.executions.length,0);
+  history.assertUnchanged(assert);assert.deepEqual(fs.readFileSync(f.file),before);
+  fs.appendFileSync(history.snapshot,' ');
+  assert.notEqual(f.call('status','--page','b').status,0,'filtering must not hide corrupt evidence');
+});
+
 function running(f,args,onProgress){
   const child=spawn(process.execPath,[cli,...args,'--vault',f.vault],{cwd:f.b,windowsHide:true});
   let stdout='',stderr='',pending='';
