@@ -94,6 +94,39 @@ Lee la sección correspondiente antes de mutar: [ejecutar](#seleccionar-y-ejecut
 Las recuperaciones y el mantenimiento tienen sus propias precondiciones; no son
 pasos rutinarios del inicio.
 
+## Inspecting history after moving a vault (candidate 1.7.33)
+
+Select the **current local vault**, not the historical paths stored in its runs.
+With the complete candidate package, valid Windows drive/UNC and POSIX absolute
+history paths remain readable after a copy to another OS or physical location:
+
+```sh
+node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" version
+node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" help
+node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" status --vault "/current/vault"
+node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" status --vault "/current/vault" --page PAGE_ID
+```
+
+Opening AutoOC or consulting status does not migrate history, rewrite paths or
+identities, replay tasks, or delete evidence. Journal/snapshot integrity is checked
+inside the selected installation's local runtime, without opening source-machine
+paths. Keep the associated snapshots with the journals: missing, altered, linked
+or logically inconsistent evidence fails closed, including before Page filtering.
+If inspection fails, preserve the evidence and diagnose it; do not edit a journal
+or delete history to make the vault open.
+
+A historical human disposition preserves the recorded phase, results and
+**unknown external outcome**. Its readability is not recovery authorization,
+proof of process termination, or proof of current-installation idle safety.
+Copied dispositions cannot release retained execution reservations, authorize
+resume, or bypass physical installation identities, lease ownership, definition/
+binding identity and exact observed revision checks. Recovery still requires its
+own supported procedure and specific human authorization; do not repeat an old
+decision in the new installation as a workaround. The existing explicit,
+confirmed history-deletion option remains optional, never a prerequisite for
+inspection. Build/package preparation is not native-platform or desktop-GUI
+acceptance evidence.
+
 ## External workflow authoring and UI import
 
 Choose the artifact before opening an editor:

@@ -108,7 +108,7 @@ import { projectWorkflowProgress, recoverWorkflowProgress, recoverWorkflowProgre
 import { selectCodeStep, projectCodeStepRun, codeStepDisplay, readCodeStepCheckpoint } from "./workflow-code-step";
 import { CodeStepLogModal, CodeStepHistoryModal } from "./workflow-code-modals";
 import { taskElapsedSeconds } from "./task-history";
-import { readExecutionCheckpoint, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
+import { readExecutionCheckpoint, assertDispositionApplicable, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
 import { abandonInstalledExecution, inspectTerminalExecution, disposeTerminalExecution } from "./execution-abandonment";
 import { inspectHistoricalAttempt, closeHistoricalAttempt, assertUnboundHistoricalAttempt, catalogReferencesRun } from "./historical-execution-recovery";
 import { workflowDelay, waitForWorkflowDelay } from "./workflow-delay";
@@ -1968,6 +1968,7 @@ export default class AutoOCPlugin extends Plugin {
     for (const file of fs.readdirSync(runtime)) {
       if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
       const checkpoint = readExecutionCheckpoint(runtime,file.slice(0,-5));
+      assertDispositionApplicable(runtime,checkpoint);
       if (!coordinator.knows(checkpoint.runId) && !checkpoint.disposition && checkpoint.phase !== "abandoned" &&
           (!["completed","failed"].includes(checkpoint.phase) || checkpointUncertainties(checkpoint).length)) {
         throw new Error("Resolve pending executions before opening a new page terminal.");
@@ -4458,6 +4459,7 @@ export default class AutoOCPlugin extends Plugin {
     const binding = (current as any).runtimeExecution;
     if (binding) {
       const checkpoint = readExecutionCheckpoint(this.selectedExecutionLocation().runtimeDirectory, binding.runId);
+      assertDispositionApplicable(this.selectedExecutionLocation().runtimeDirectory,checkpoint);
       validateProgressBinding({id:binding.workflowId,runtimeExecution:binding},checkpoint,binding.runId);
       if (!["completed", "failed", "abandoned"].includes(checkpoint.phase)) throw new Error("Shared execution must be reconciled before legacy reuse");
     }
@@ -6044,6 +6046,12 @@ export default class AutoOCPlugin extends Plugin {
     if (idx === -1) return;
     const wf = this.settings.workflows[idx];
     const binding = (wf as any).runtimeExecution;
+    if(binding) {
+      const runtime=this.selectedExecutionLocation().runtimeDirectory;
+      const checkpoint=readExecutionCheckpoint(runtime,binding.runId);
+      validateProgressBinding(wf,checkpoint,binding.runId);
+      assertDispositionApplicable(runtime,checkpoint);
+    }
     if (this.hasUncertainLegacyTask(wf.id) || binding?.phase !== "abandoned" && binding?.terminalUncertainty && !binding.disposition) {
       throw new Error("Previous workflow outcome is unconfirmed; recovery is required before starting a new attempt.");
     }

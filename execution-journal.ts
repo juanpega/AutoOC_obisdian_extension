@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "util";
 import { atomicSettingsWrite } from "./settings-writer";
 import type { ExecutionLease } from "./execution-lease";
 import type { TimingContext } from "./execution-timing";
+import { captureJsonStructure, matchesJsonStructure } from "./cooperative-json";
 
 type Phase = "ready" | "in_flight" | "completed" | "failed" | "abandoned";
 const writes = new Map<string, Promise<unknown>>();
@@ -61,6 +62,34 @@ export function dispositionLocation(location:DispositionLocation) {
   return {vault,installationDirectory,runtimeDirectory,vaultIdentity:directoryIdentity(vault),installationIdentity:directoryIdentity(installationDirectory),runtimeIdentity:directoryIdentity(runtimeDirectory)};
 }
 
+// Historical locations are data, not filesystem targets on the inspecting host.
+// Windows root-relative/drive-relative and device paths are not portable roots.
+function historicalAbsolutePath(value:unknown):boolean {
+  if(typeof value!=="string" || !value || /[\0-\x1f]/.test(value))return false;
+  if(value.startsWith("/") && !value.startsWith("//"))return path.posix.isAbsolute(value);
+  if(/^[a-z]:[\\/]/i.test(value))return true;
+  return /^(?:\\\\|\/\/)[^\\/?*:<>|]+[\\/][^\\/?*:<>|]+(?:[\\/]|$)/.test(value) &&
+    !/^(?:\\\\|\/\/)[?.][\\/]/.test(value);
+}
+
+function historicalDispositionLocation(d:TerminalDisposition):boolean {
+  if(![d.vault,d.installationDirectory,d.runtimeDirectory].every(historicalAbsolutePath))return false;
+  const syntax=d.vault.startsWith("/") && !d.vault.startsWith("//") ? path.posix : path.win32;
+  const relative=syntax.relative(d.vault,d.installationDirectory);
+  return !syntax.isAbsolute(relative) && !relative.split(syntax.sep).includes("..") &&
+    syntax.relative(d.installationDirectory,d.runtimeDirectory)==="runtime";
+}
+
+// Readability never proves that an old human decision applies here. All
+// operational disposition consumers must check the selected physical runtime.
+export function assertDispositionApplicable(directory:string,state:RunCheckpoint):void {
+  const d=state.disposition;
+  if(!d)return;
+  if(physicalPath(directory)!==d.runtimeDirectory)throw new Error("Disposition installation identity changed");
+  const location=dispositionLocation(d);
+  if(Object.entries(location).some(([key,value])=>(d as any)[key]!==value))throw new Error("Disposition installation identity changed");
+}
+
 export function validateExecutionCheckpoint(value: any): asserts value is RunCheckpoint {
   const validDate=(date:any)=>date === undefined || typeof date === "string" && Number.isFinite(Date.parse(date));
   if (!value || value.schemaVersion !== 1 || !/^[a-zA-Z0-9-]+$/.test(value.runId || "") ||
@@ -71,7 +100,7 @@ export function validateExecutionCheckpoint(value: any): asserts value is RunChe
       !(value.nextStepId === null || typeof value.nextStepId === "string" && value.nextStepId.length > 0) ||
       !Array.isArray(value.steps) || !validDate(value.createdAt)) throw new Error("Invalid execution checkpoint");
   for (const [index, step] of value.steps.entries()) {
-    if(step?.branch && (typeof step.branch.directory!=="string" || !path.isAbsolute(step.branch.directory) || typeof step.branch.name!=="string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
+    if(step?.branch && (!historicalAbsolutePath(step.branch.directory) || typeof step.branch.name!=="string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
     if(step?.result && (typeof step.result.succeeded!=="boolean" || typeof step.result.output!=="string" || step.result.cancelled!==undefined && (typeof step.result.cancelled!=="boolean" || step.result.cancelled && step.result.succeeded))) throw new Error("Invalid observed result");
     if(step?.evaluations!==undefined && (!step.result || !Array.isArray(step.evaluations) || new Set(step.evaluations.map((e:any)=>e.key)).size!==step.evaluations.length || step.evaluations.some((e:any)=>typeof e.key!=="string" || !["in_flight","completed"].includes(e.status) || e.status==="completed" && typeof e.output!=="string"))) throw new Error("Invalid evaluation checkpoint");
     if(step?.approval && (step.status!=="in_flight" || !/^[a-f0-9-]+$/.test(step.approval.token) || !/^[a-f0-9-]+$/.test(step.approval.ownerToken) || !["string","number"].includes(typeof step.approval.requestId) || !["command","file-change","permissions"].includes(step.approval.kind) || typeof step.approval.summary!=="string")) throw new Error("Invalid approval checkpoint");
@@ -92,7 +121,7 @@ export function validateExecutionCheckpoint(value: any): asserts value is RunChe
       typeof d.reason!=="string" || !d.reason.trim() || d.reason.length>1000 || d.outcome!=="unknown" || d.acknowledgedUnknownEffects!==true ||
       d.previousRevision!==value.revision-1 || d.snapshot!==`disposition-${value.runId}-${d.previousRevision}.snapshot` || !/^[a-f0-9]{64}$/.test(d.snapshotHash || "") ||
       d.runId!==value.runId || d.workflowId!==value.workflowId || d.definitionHash!==value.definitionHash ||
-      !["vault","installationDirectory","runtimeDirectory"].every(key=>typeof d[key]==="string" && path.isAbsolute(d[key])) ||
+      !historicalDispositionLocation(d) ||
       !["vaultIdentity","installationIdentity","runtimeIdentity"].every(key=>typeof d[key]==="string" && d[key]) ||
       !checkpointUncertainties(value).length || JSON.stringify(d.causes)!==JSON.stringify(checkpointUncertainties(value)))throw new Error("Invalid terminal disposition");
   }
@@ -115,6 +144,20 @@ export function validateExecutionCheckpoint(value: any): asserts value is RunChe
 // Host must persist begin() BEFORE performing effects, and finish() only AFTER
 // observing the result. A recovered in_flight step needs reconciliation, never
 // an automatic replay. Outputs supplied here must already be redacted by host.
+export function assertCheckpointSnapshot(state:RunCheckpoint,kind:"abandonment"|"disposition",prior:unknown):void {
+  validateExecutionCheckpoint(prior);
+  const {[kind]:decision,...expected}=state;
+  if(!decision)throw new Error("Missing checkpoint decision");
+  expected.revision=decision.previousRevision;
+  if(kind==="abandonment") {
+    expected.phase=state.abandonment!.previousPhase;
+    expected.nextStepId=state.abandonment!.previousNextStepId;
+  }
+  const matches=kind==="abandonment" ? isDeepStrictEqual(prior,expected) :
+    matchesJsonStructure(prior,captureJsonStructure(expected));
+  if(!matches)throw new Error(`${kind} snapshot does not match checkpoint`);
+}
+
 export function readExecutionCheckpoint(directory:string,runId:string):RunCheckpoint {
   if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
   const file = path.join(directory, runId + ".json");
@@ -134,20 +177,15 @@ export function readExecutionCheckpoint(directory:string,runId:string):RunCheckp
       prior=JSON.parse(fs.readFileSync(snapshot,'utf8'));
       validateExecutionCheckpoint(prior);
     } catch {throw new Error("Missing, unsafe or invalid abandonment snapshot");}
-    const {abandonment,...expected}=state;
-    expected.phase=d.previousPhase;expected.nextStepId=d.previousNextStepId;expected.revision=d.previousRevision;
-    if(!isDeepStrictEqual(prior,expected))throw new Error("Abandonment snapshot does not match checkpoint");
+    assertCheckpointSnapshot(state,"abandonment",prior);
   }
   if(state.disposition) {
-    const d=state.disposition,location=dispositionLocation(d);
-    if(physicalPath(directory)!==location.runtimeDirectory || Object.entries(location).some(([key,value])=>(d as any)[key]!==value))throw new Error("Disposition installation identity changed");
+    const d=state.disposition;
     const snapshot=path.join(directory,d.snapshot),stat=fs.lstatSync(snapshot);
     if(!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1)throw new Error("Unsafe disposition snapshot");
     const original=fs.readFileSync(snapshot);
     if(createHash("sha256").update(original).digest("hex")!==d.snapshotHash)throw new Error("Disposition snapshot changed");
-    const prior=JSON.parse(original.toString("utf8"));validateExecutionCheckpoint(prior);
-    const {disposition,...expected}=state;expected.revision--;
-    if(JSON.stringify(prior)!==JSON.stringify(expected))throw new Error("Disposition snapshot does not match checkpoint");
+    assertCheckpointSnapshot(state,"disposition",JSON.parse(original.toString("utf8")));
   }
   return state;
 }
@@ -172,6 +210,7 @@ export class ExecutionJournal {
     const file = path.join(lease.directory, runId + ".json");
     if (fs.lstatSync(file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
     const state = readExecutionCheckpoint(lease.directory,runId);
+    assertDispositionApplicable(lease.directory,state);
     if (state.runId !== runId || state.definitionHash !== definitionHash) throw new Error("Execution identity or definition changed");
     return new ExecutionJournal(lease, file, state,timing);
   }

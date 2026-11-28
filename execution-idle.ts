@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
 import { performance } from "perf_hooks";
-import { readExecutionCheckpoint, type RunCheckpoint } from "./execution-journal";
+import { readExecutionCheckpoint, assertDispositionApplicable, type RunCheckpoint } from "./execution-journal";
 import { validateProgressBinding } from "./workflow-progress";
 import { hashTextCooperatively, parseCooperatively } from "./cooperative-json";
 import { readSettingsTextAsync, settingsFingerprint, parseSettingsWriteLock } from "./settings-writer";
@@ -16,6 +16,7 @@ export function assertIdleJournals(runtime: string): Map<string, RunCheckpoint> 
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
     const state = readExecutionCheckpoint(runtime, name.slice(0, -5));
+    assertDispositionApplicable(runtime,state);
     // A validated human abandonment accepts uncertainty explicitly. It is not
     // evidence of success or process termination, but releases orchestration.
     if (state.phase === "abandoned" || state.disposition) { checkpoints.set(state.runId, state); continue; }

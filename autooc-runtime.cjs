@@ -353,6 +353,10 @@ function captureJsonStructure(value, space = 2) {
   if (skeleton === void 0) throw new Error("Settings are not serializable");
   return { skeleton, strings };
 }
+function matchesJsonStructure(value, captured) {
+  const current = captureJsonStructure(value);
+  return current.skeleton === captured.skeleton && current.strings.length === captured.strings.length && current.strings.every((item, index) => item === captured.strings[index]);
+}
 function cloneJsonStructure(value) {
   return cloneCapturedJson(captureJsonStructure(value));
 }
@@ -1523,11 +1527,30 @@ function dispositionLocation(location) {
   }
   return { vault, installationDirectory, runtimeDirectory, vaultIdentity: directoryIdentity(vault), installationIdentity: directoryIdentity(installationDirectory), runtimeIdentity: directoryIdentity(runtimeDirectory) };
 }
+function historicalAbsolutePath(value) {
+  if (typeof value !== "string" || !value || /[\0-\x1f]/.test(value)) return false;
+  if (value.startsWith("/") && !value.startsWith("//")) return path5.posix.isAbsolute(value);
+  if (/^[a-z]:[\\/]/i.test(value)) return true;
+  return /^(?:\\\\|\/\/)[^\\/?*:<>|]+[\\/][^\\/?*:<>|]+(?:[\\/]|$)/.test(value) && !/^(?:\\\\|\/\/)[?.][\\/]/.test(value);
+}
+function historicalDispositionLocation(d) {
+  if (![d.vault, d.installationDirectory, d.runtimeDirectory].every(historicalAbsolutePath)) return false;
+  const syntax = d.vault.startsWith("/") && !d.vault.startsWith("//") ? path5.posix : path5.win32;
+  const relative8 = syntax.relative(d.vault, d.installationDirectory);
+  return !syntax.isAbsolute(relative8) && !relative8.split(syntax.sep).includes("..") && syntax.relative(d.installationDirectory, d.runtimeDirectory) === "runtime";
+}
+function assertDispositionApplicable(directory2, state) {
+  const d = state.disposition;
+  if (!d) return;
+  if (physicalPath(directory2) !== d.runtimeDirectory) throw new Error("Disposition installation identity changed");
+  const location = dispositionLocation(d);
+  if (Object.entries(location).some(([key, value]) => d[key] !== value)) throw new Error("Disposition installation identity changed");
+}
 function validateExecutionCheckpoint(value) {
   const validDate = (date) => date === void 0 || typeof date === "string" && Number.isFinite(Date.parse(date));
   if (!value || value.schemaVersion !== 1 || !/^[a-zA-Z0-9-]+$/.test(value.runId || "") || typeof value.workflowId !== "string" || !value.workflowId || !/^[a-f0-9]{64}$/.test(value.definitionHash || "") || !Number.isSafeInteger(value.revision) || value.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(value.phase) || !(value.nextStepId === null || typeof value.nextStepId === "string" && value.nextStepId.length > 0) || !Array.isArray(value.steps) || !validDate(value.createdAt)) throw new Error("Invalid execution checkpoint");
   for (const [index, step] of value.steps.entries()) {
-    if (step?.branch && (typeof step.branch.directory !== "string" || !path5.isAbsolute(step.branch.directory) || typeof step.branch.name !== "string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
+    if (step?.branch && (!historicalAbsolutePath(step.branch.directory) || typeof step.branch.name !== "string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
     if (step?.result && (typeof step.result.succeeded !== "boolean" || typeof step.result.output !== "string" || step.result.cancelled !== void 0 && (typeof step.result.cancelled !== "boolean" || step.result.cancelled && step.result.succeeded))) throw new Error("Invalid observed result");
     if (step?.evaluations !== void 0 && (!step.result || !Array.isArray(step.evaluations) || new Set(step.evaluations.map((e) => e.key)).size !== step.evaluations.length || step.evaluations.some((e) => typeof e.key !== "string" || !["in_flight", "completed"].includes(e.status) || e.status === "completed" && typeof e.output !== "string"))) throw new Error("Invalid evaluation checkpoint");
     if (step?.approval && (step.status !== "in_flight" || !/^[a-f0-9-]+$/.test(step.approval.token) || !/^[a-f0-9-]+$/.test(step.approval.ownerToken) || !["string", "number"].includes(typeof step.approval.requestId) || !["command", "file-change", "permissions"].includes(step.approval.kind) || typeof step.approval.summary !== "string")) throw new Error("Invalid approval checkpoint");
@@ -1541,12 +1564,24 @@ function validateExecutionCheckpoint(value) {
   const last = value.steps[value.steps.length - 1];
   if (value.disposition !== void 0) {
     const d = value.disposition;
-    if (!["failed", "completed"].includes(value.phase) || typeof d.at !== "string" || !validDate(d.at) || typeof d.reason !== "string" || !d.reason.trim() || d.reason.length > 1e3 || d.outcome !== "unknown" || d.acknowledgedUnknownEffects !== true || d.previousRevision !== value.revision - 1 || d.snapshot !== `disposition-${value.runId}-${d.previousRevision}.snapshot` || !/^[a-f0-9]{64}$/.test(d.snapshotHash || "") || d.runId !== value.runId || d.workflowId !== value.workflowId || d.definitionHash !== value.definitionHash || !["vault", "installationDirectory", "runtimeDirectory"].every((key) => typeof d[key] === "string" && path5.isAbsolute(d[key])) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof d[key] === "string" && d[key]) || !checkpointUncertainties(value).length || JSON.stringify(d.causes) !== JSON.stringify(checkpointUncertainties(value))) throw new Error("Invalid terminal disposition");
+    if (!["failed", "completed"].includes(value.phase) || typeof d.at !== "string" || !validDate(d.at) || typeof d.reason !== "string" || !d.reason.trim() || d.reason.length > 1e3 || d.outcome !== "unknown" || d.acknowledgedUnknownEffects !== true || d.previousRevision !== value.revision - 1 || d.snapshot !== `disposition-${value.runId}-${d.previousRevision}.snapshot` || !/^[a-f0-9]{64}$/.test(d.snapshotHash || "") || d.runId !== value.runId || d.workflowId !== value.workflowId || d.definitionHash !== value.definitionHash || !historicalDispositionLocation(d) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof d[key] === "string" && d[key]) || !checkpointUncertainties(value).length || JSON.stringify(d.causes) !== JSON.stringify(checkpointUncertainties(value))) throw new Error("Invalid terminal disposition");
   }
   const abandoned = value.phase === "abandoned", decision = value.abandonment;
   if (abandoned ? !decision || typeof decision.at !== "string" || !validDate(decision.at) || typeof decision.reason !== "string" || !decision.reason.trim() || decision.reason.length > 1e3 || decision.outcome !== "unknown" || decision.acknowledgedUnknownEffects !== true || !["ready", "in_flight"].includes(decision.previousPhase) || typeof decision.previousNextStepId !== "string" || !decision.previousNextStepId || !Number.isSafeInteger(decision.previousRevision) || decision.previousRevision !== value.revision - 1 || decision.snapshot !== `abandonment-${value.runId}-${decision.previousRevision}.snapshot` || decision.previousPhase === "in_flight" !== (last?.status === "in_flight") || decision.previousPhase === "in_flight" && decision.previousNextStepId !== last?.stepId : decision !== void 0) throw new Error("Invalid abandonment decision");
   if (!abandoned && value.phase === "in_flight" !== (last?.status === "in_flight") || value.phase === "in_flight" && value.nextStepId !== last.stepId || ["ready", "in_flight"].includes(value.phase) && value.nextStepId === null || ["completed", "failed", "abandoned"].includes(value.phase) && value.nextStepId !== null)
     throw new Error("Inconsistent execution checkpoint");
+}
+function assertCheckpointSnapshot(state, kind, prior) {
+  validateExecutionCheckpoint(prior);
+  const { [kind]: decision, ...expected } = state;
+  if (!decision) throw new Error("Missing checkpoint decision");
+  expected.revision = decision.previousRevision;
+  if (kind === "abandonment") {
+    expected.phase = state.abandonment.previousPhase;
+    expected.nextStepId = state.abandonment.previousNextStepId;
+  }
+  const matches = kind === "abandonment" ? (0, import_util2.isDeepStrictEqual)(prior, expected) : matchesJsonStructure(prior, captureJsonStructure(expected));
+  if (!matches) throw new Error(`${kind} snapshot does not match checkpoint`);
 }
 function readExecutionCheckpoint(directory2, runId) {
   if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
@@ -1572,24 +1607,15 @@ function readExecutionCheckpoint(directory2, runId) {
     } catch {
       throw new Error("Missing, unsafe or invalid abandonment snapshot");
     }
-    const { abandonment, ...expected } = state;
-    expected.phase = d.previousPhase;
-    expected.nextStepId = d.previousNextStepId;
-    expected.revision = d.previousRevision;
-    if (!(0, import_util2.isDeepStrictEqual)(prior, expected)) throw new Error("Abandonment snapshot does not match checkpoint");
+    assertCheckpointSnapshot(state, "abandonment", prior);
   }
   if (state.disposition) {
-    const d = state.disposition, location = dispositionLocation(d);
-    if (physicalPath(directory2) !== location.runtimeDirectory || Object.entries(location).some(([key, value]) => d[key] !== value)) throw new Error("Disposition installation identity changed");
+    const d = state.disposition;
     const snapshot = path5.join(directory2, d.snapshot), stat2 = fs4.lstatSync(snapshot);
     if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new Error("Unsafe disposition snapshot");
     const original = fs4.readFileSync(snapshot);
     if ((0, import_crypto5.createHash)("sha256").update(original).digest("hex") !== d.snapshotHash) throw new Error("Disposition snapshot changed");
-    const prior = JSON.parse(original.toString("utf8"));
-    validateExecutionCheckpoint(prior);
-    const { disposition, ...expected } = state;
-    expected.revision--;
-    if (JSON.stringify(prior) !== JSON.stringify(expected)) throw new Error("Disposition snapshot does not match checkpoint");
+    assertCheckpointSnapshot(state, "disposition", JSON.parse(original.toString("utf8")));
   }
   return state;
 }
@@ -1616,6 +1642,7 @@ var ExecutionJournal = class _ExecutionJournal {
     const file = path5.join(lease.directory, runId + ".json");
     if (fs4.lstatSync(file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
     const state = readExecutionCheckpoint(lease.directory, runId);
+    assertDispositionApplicable(lease.directory, state);
     if (state.runId !== runId || state.definitionHash !== definitionHash) throw new Error("Execution identity or definition changed");
     return new _ExecutionJournal(lease, file, state, timing);
   }
@@ -1990,6 +2017,7 @@ var ExecutionCoordinator = class {
       if (session2.advancing || !session2.runId) continue;
       try {
         const state = readExecutionCheckpoint(this.lease.directory, session2.runId);
+        assertDispositionApplicable(this.lease.directory, state);
         if (state.workflowId === session2.definition.workflow.id && state.definitionHash === session2.definition.hash && (state.disposition || state.phase === "abandoned")) this.sessions.delete(session2);
       } catch {
       }
@@ -6215,6 +6243,7 @@ function assertIdleJournals(runtime) {
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
     const state = readExecutionCheckpoint(runtime, name.slice(0, -5));
+    assertDispositionApplicable(runtime, state);
     if (state.phase === "abandoned" || state.disposition) {
       checkpoints.set(state.runId, state);
       continue;
