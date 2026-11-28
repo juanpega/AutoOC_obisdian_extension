@@ -1,0 +1,32 @@
+name: Temporary Windows RC verification
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  windows-rc:
+    if: github.head_ref == 'qa/triple-1733-b9de2f59'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.2
+      - name: Check original candidate tree and exact ZIP
+        id: candidate
+        run: node qa/temporary-rc-materialize.cjs
+      - name: Run the exact distributed ZIP on Windows
+        run: node qa/temporary-windows-rc.cjs
+      - name: Install CLI test dependencies
+        id: deps
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: npm ci --no-audit --no-fund
+      - name: Check all CLI Page cases using the candidate bundles
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node --test --test-reporter=tap --test-concurrency=1 tests/cli-work-pages.test.cjs

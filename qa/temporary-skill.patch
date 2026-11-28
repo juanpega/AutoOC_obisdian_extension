@@ -1,0 +1,155 @@
+diff --git a/skills/autooc-runtime/SKILL.md b/skills/autooc-runtime/SKILL.md
+index 52bc535be8e34b6772d41490366eb95a4d8c43a8..f77fbe79bf49754c3759135423103a5968244ab6 100644
+--- a/skills/autooc-runtime/SKILL.md
++++ b/skills/autooc-runtime/SKILL.md
+@@ -6,11 +6,64 @@ description: >-
+ 
+ # AutoOC desde un agente
+ 
++## Candidate execution-history retention contract
++
++For the combined 1.7.33 candidate, **Settings → AutoOC → Logs → Keep resolved
++execution history** persists `retainResolvedExecutions` at the selected host
++installation/catalog. It applies to GUI, installed runtime/CLI, standalone
++task/workflow/Code-step and Page runs, not the active tab or task working folder.
++Genuinely new projects default **off**. Existing catalogs omitting the field
++preserve retention **on**. A corrupt/unreadable configuration, or missing primary
++with recovery/runtime evidence, is not a new project and must not be overwritten.
++
++Toggling affects **future admissions only**; it never purges or rewrites previous
++evidence. Each new journal captures its policy and physical installation identity.
++Resumed runs keep that policy; legacy runs without verifiable policy/identity
++remain conservatively protected. Durable checkpoints and current/latest output
++are written regardless of this preference or `logsEnabled`.
++
++Windows-origin absolute paths in a captured policy remain readable on POSIX.
++Reading a copied journal neither consults those original paths nor transfers the
++source installation's authority. In both manual and automatic cleanup, only a
++newer run from the same physically identified installation and workflow can
++supersede the last local output. A later timestamp on foreign evidence cannot.
++
++After successful terminal publication, owner-held maintenance can remove older,
++positively resolved opted-out journals when newer output supersedes them. It
++retains active/pending/uncertain runs, current bindings/output, abandonment and
++disposition snapshots, request/receipt dependencies and recovery references.
++Unknown, unreadable, linked/shared or foreign evidence is preserved. A terminal
++phase label is insufficient. Verified disposable Page display rows are saved out
++before removing their journals/frozen definitions; retained definitions and
++catalog tasks/workflows are not deleted. Interrupted/changed evidence requires
++fresh inspection, never a blind retry.
++
++**Delete previous history…** is an independent, explicit GUI review/confirmation
++available with retention on **or** off. It uses the same owner, identity,
++revision/byte/reference checks and may include older retained-policy runs.
++Reports distinguish deleted, protected and failed evidence. `historyMaintenance`
++in a run summary reports cleanup separately: completed effects are not repeated
++or relabeled failed because maintenance could not complete. No automatic CLI
++purge command, settings-edit command or direct `data.json` workaround is added.
++**Clear projected logs** affects only `.opencode/logs` and is not this operation.
++
++Page archive/remove/delete and package maintenance do not themselves purge
++history. Statements elsewhere about keeping history describe those operations,
++not indefinite preservation of later eligible resolved runs. Archived/deleted
++Page identities and completed removal evidence remain; eligible older execution
++rows/journals can be removed separately.
++
++Opening/reopening an Ubuntu vault does **not** require deleting history or
++accepting unknown effects. This never bypasses legitimate ownership, package,
++continuation or reconciliation checks before execution. Real Ubuntu/Obsidian
++opening observations must be recorded separately from synthetic startup fixtures,
++build results and ZIP integrity; those checks do not prove native GUI behavior.
++
+ ## Inicio: instalación, alcance y siguiente acción
+ 
+ Esta guía acompaña al paquete; no activa un supervisor ni ejecuta workflows al
+ leerla. Su contrato se ha contrastado con las fuentes y la CLI del candidato
+-**1.7.30**. Una instalación anterior u otra revisión del mismo número puede carecer
++**1.7.32**. Una instalación anterior u otra revisión del mismo número puede carecer
+ de funciones descritas aquí: manda su `version`, su `help` y el propietario cargado.
+ 
+ 1. Resuelve el proyecto y lee su `AGENTS.md` e instrucciones aplicables. Recupera
+@@ -94,6 +147,39 @@ Lee la sección correspondiente antes de mutar: [ejecutar](#seleccionar-y-ejecut
+ Las recuperaciones y el mantenimiento tienen sus propias precondiciones; no son
+ pasos rutinarios del inicio.
+ 
++## Inspecting history after moving a vault (candidate 1.7.33)
++
++Select the **current local vault**, not the historical paths stored in its runs.
++With the complete candidate package, valid Windows drive/UNC and POSIX absolute
++history paths remain readable after a copy to another OS or physical location:
++
++```sh
++node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" version
++node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" help
++node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" status --vault "/current/vault"
++node "/current/vault/.obsidian/plugins/auto-oc/autooc-cli.cjs" status --vault "/current/vault" --page PAGE_ID
++```
++
++Opening AutoOC or consulting status does not migrate history, rewrite paths or
++identities, replay tasks, or delete evidence. Journal/snapshot integrity is checked
++inside the selected installation's local runtime, without opening source-machine
++paths. Keep the associated snapshots with the journals: missing, altered, linked
++or logically inconsistent evidence fails closed, including before Page filtering.
++If inspection fails, preserve the evidence and diagnose it; do not edit a journal
++or delete history to make the vault open.
++
++A historical human disposition preserves the recorded phase, results and
++**unknown external outcome**. Its readability is not recovery authorization,
++proof of process termination, or proof of current-installation idle safety.
++Copied dispositions cannot release retained execution reservations, authorize
++resume, or bypass physical installation identities, lease ownership, definition/
++binding identity and exact observed revision checks. Recovery still requires its
++own supported procedure and specific human authorization; do not repeat an old
++decision in the new installation as a workaround. The existing explicit,
++confirmed history-deletion option remains optional, never a prerequisite for
++inspection. Build/package preparation is not native-platform or desktop-GUI
++acceptance evidence.
++
+ ## External workflow authoring and UI import
+ 
+ Choose the artifact before opening an editor:
+@@ -470,6 +556,35 @@ Exit 0 puede significar recepción en cola: mirar `status` y `created`. Exit 1 i
+ rechazo/resultado pendiente de revisión o hijo fallido. La inspección es de lectura
+ y no modifica el estado. Nunca inferir que el requisito terminó por tener página.
+ 
++### Independent creation and genuine conflicts (development candidate)
++
++New Page in the UI, CLI requests delegated to a loaded owner, and standalone
++`create-page` use the requested folder's resource scope. An unrelated archived
++Page with a missing folder and retained uncertain execution does not require
++recovery before creating a Page with its own folder and branch. The old Page,
++history and journal are preserved; archiving alone does not release its resources.
++Physical aliases and overlapping folders remain reserved, including missing paths
++whose existing ancestry resolves to an occupied resource. Unresolvable identities
++fail safely rather than being treated as proof of independence.
++
++Directory, branch and terminal conflicts identify the owning Page (or Main
++workspace), resource and supported next action in the UI alert. CLI receipts
++retain `errorCode` and `diagnostic: {pageId, directory}`; resource conflicts also
++include `errorMessage` with that guidance. Choose an independent folder/new branch;
++link an existing independent worktree instead of recreating its branch. For a
++terminal claim, close its session and confirm its actual exit through Page controls.
++Do not delete reservations, edit journals, abandon old runs, or recover an unrelated
++Page merely to create another one.
++
++This is creation admission, not proof that a run stopped or permission to launch
++through another owner. The execution lease, catalog-write serialization and
++preparation reservation remain enforced. Live owner work can hold preparation;
++CLI requests keep the existing durable queue and successful-parent barrier.
++A failed or uncertain explicit parent still blocks its child before Git effects.
++Unknown/Main journal uncertainty and incomplete writes keep their strict checks.
++Global maintenance, installation/update, recovery and Page management still require
++their original idle proofs. Optional `launch` is a separate execution admission.
++
+ Reintentar con el mismo `requestId` y los mismos parámetros conserva la identidad;
+ otro contenido con ese ID se rechaza. Tras perder una respuesta, consultar antes.
+ Después de reiniciar no se procesan peticiones antiguas automáticamente. Un reenvío
+@@ -564,7 +679,7 @@ revisión correspondiente; no inventarlo ni reutilizarlo tras cambios.
+ | `archive` | `finish` | Ninguno; conserva carpeta, rama e historial. |
+ | `remove-worktree` | `finish` | `sessionsClosed:true`; Page ya archivada, carpeta limpia y procesos externos cerrados. Conserva rama e historial. |
+ | `discard` | `discard` | `branchName` exacto, `confirmLoss:true`, `sessionsClosed:true`; autorización explícita de pérdida de archivos y rama. |
+-| `delete` | `delete` | `confirmDelete:true`; removes only the archived Page from the workspace list, retaining identity, resolved history, logs and completed removal evidence in Deleted page history. Leaves its folder, worktree registration, branches and shared definitions unchanged. |
++| `delete` | `delete` | `confirmDelete:true`; removes only the archived Page from the workspace list, retaining identity, surviving resolved history/logs and completed removal evidence in Deleted page history. Older eligible runs follow the separate execution-history policy above. Leaves its folder, worktree registration, branches and shared definitions unchanged. |
+ 
+ Ejemplo de archivo de acción (sustituir valores por la revisión real):
+ 
