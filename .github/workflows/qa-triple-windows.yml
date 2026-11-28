@@ -5,6 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
+  base-control:
+    if: github.head_ref == 'qa/triple-1733-b9de2f59'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aa8fd6227c79e3965e735c2a3415fdbd72db483d
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
   windows-rc:
     if: github.head_ref == 'qa/triple-1733-b9de2f59'
     runs-on: windows-latest

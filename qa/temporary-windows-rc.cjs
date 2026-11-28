@@ -3,7 +3,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict'), crypto = require('node:crypto'), cp = require('node:child_process');
 const zip = path.resolve('release/auto-oc-1.7.33.zip');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-assert.equal(hash(fs.readFileSync(zip)), 'a9bec34e042718c448939aa8280124d21b4a9d7e00a56934d64dda0727d4366d');
+assert.equal(hash(fs.readFileSync(zip)), '3abae4629b7ed9920100ae53dfb615d4ed32639e2142fd8b0d9eb9f8562f4775');
 const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'autooc-rc-fixture-'));
 const install = path.join(vault, '.obsidian', 'plugins', 'auto-oc');
 fs.mkdirSync(install, {recursive: true});

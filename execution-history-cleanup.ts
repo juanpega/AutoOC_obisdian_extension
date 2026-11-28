@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {createHash} from "crypto";
 import {resolveInstalledWorkflowLocation} from "./installed-workflow-location";
+import {physicalPath} from "./path-identity";
 import {resolveExecutionHistoryRetention,captureExecutionHistoryPolicy} from "./execution-history";
 import {readExecutionCheckpoint, checkpointUncertainties, type RunCheckpoint} from "./execution-journal";
 import {SettingsWriter, assertNoSettingsRecovery} from "./settings-writer";
@@ -125,7 +126,7 @@ export async function deleteExecutionHistory(options:Selection & {
   const assertOwner=(saving=false)=>{
     options.lease.assertOwned();
     const current=resolveInstalledWorkflowLocation(options.vault,options.installationDirectory);
-    if(fs.realpathSync(options.lease.directory)!==current.runtimeDirectory || JSON.stringify(current)!==JSON.stringify(location))throw new Error("History cleanup owner or installation changed");
+    if(physicalPath(options.lease.directory)!==current.runtimeDirectory || JSON.stringify(current)!==JSON.stringify(location))throw new Error("History cleanup owner or installation changed");
     assertNoSettingsRecovery(location.installationDirectory);
     if(fs.readdirSync(location.runtimeDirectory).some(name=>name==="update-pending.json" || name.endsWith(".tmp") || name.endsWith(".write-lock")))throw new Error("Unfinished runtime write or update requires inspection before history cleanup");
     if(!saving && fs.readdirSync(location.installationDirectory).some(name=>name.startsWith("data.json.")))throw new Error("Settings write evidence requires inspection before history cleanup");

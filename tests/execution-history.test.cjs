@@ -22,7 +22,7 @@ function pluginClass() {
 }
 const history=load('execution-history.ts'),{SettingsWriter}=load('settings-writer.ts');
 function fixture(t) {
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'autooc-history-')),file=path.join(directory,'data.json');
+  const directory=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-history-'))),file=path.join(directory,'data.json');
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
   return {directory,file};
 }
@@ -132,6 +132,20 @@ test('manual inventory deletes eligible previous evidence, not current output or
   assert.equal(fs.existsSync(path.join(f.runtime,f.old.runId+'.json')),false);
   assert.deepEqual(fs.readFileSync(currentFile),protectedBytes);assert.deepEqual(fs.readFileSync(f.file),catalog);
   assert.equal((await cleanup.inspectExecutionHistory({vault:f.vault,mode:'manual'})).eligible.length,0);
+});
+test('Windows cleanup accepts the real short spelling of its owner but rejects another installation', {skip:process.platform!=='win32'},async t=>{
+  const local=installation(t,false),other=installation(t,false);
+  fs.mkdirSync(local.runtime);fs.mkdirSync(other.runtime);
+  const short=require('node:child_process').execFileSync('cmd.exe',['/d','/c','for %I in (.) do @echo %~fsI'],
+    {cwd:local.runtime,encoding:'utf8',windowsHide:true}).trim();
+  assert.notEqual(short,local.runtime);assert.equal(fs.realpathSync.native(short),local.runtime);
+  const lease=acquireExecutionLease(short);
+  try {
+    const result=await cleanup.deleteExecutionHistory({vault:local.vault,mode:'manual',lease});
+    assert.deepEqual(result,{deleted:[],skipped:[],failed:[]});
+    await assert.rejects(cleanup.deleteExecutionHistory({vault:other.vault,mode:'manual',lease}),/owner or installation changed/);
+    lease.assertOwned();
+  } finally {lease.release();}
 });
 for(const mode of ['manual','automatic'])test('foreign successor cannot supersede current local output: '+mode,async t=>{
   const f=installation(t,false);
