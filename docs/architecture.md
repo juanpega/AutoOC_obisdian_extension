@@ -137,6 +137,43 @@ Settings are the canonical persisted state for tasks, workflows, runtime status,
 
 Configuration is represented by the `AutoOCSettings` interface in `main.ts` and persisted by Obsidian through `loadData()` / `saveData()`.
 
+### Execution-history retention
+
+`retainResolvedExecutions` is an installation/catalog preference, shared by all
+Pages and GUI/installed CLI/runtime entry points; it is not a task/workflow export
+field. `execution-history.ts` resolves it before default merging in
+`prepareSettingsSnapshot`: a confirmed new catalog defaults off, while an existing
+catalog without the field retains the prior on behavior. Invalid/unreadable data
+or a missing primary with recovery/runtime evidence must not initialize a fresh
+catalog. Settings saves remain version checked.
+
+`captureExecutionHistoryPolicy` captures the preference and physical installation
+identity for each new journal. Resumed runs keep their recorded policy; legacy
+evidence without a verifiable policy is protected. Toggling does not purge or
+rewrite past evidence, disable checkpoints, or change workflow definition hashes.
+The separate `logsEnabled` setting controls projected `.opencode/logs` files only.
+
+`execution-history-cleanup.ts` supplies the common inventory/deletion service.
+Installed and Page hosts call `maintainExecutionHistory` after terminal publication;
+automatic cleanup considers only older eligible runs admitted with retention off.
+The GUI's independent **Delete previous history…** review/confirmation can also
+consider older retained-policy runs. Both paths protect latest/current output,
+catalog/request/receipt references, active/pending/uncertain runs, abandonment and
+disposition snapshots, and Page-removal recovery dependencies. Only verified
+disposable Page rows and their journals/frozen definitions are removed together;
+Page identities, completed removal evidence and shared catalog definitions remain.
+
+Deletion rechecks the execution owner, physical identities, catalog version,
+journal revision/bytes and complete runtime read set under `catalogTransaction`.
+Changed, unreadable, linked/shared or foreign evidence is preserved rather than
+guessed disposable. A partial failure requires fresh inspection, not blind retry.
+`historyMaintenance` reports cleanup separately from execution: maintenance
+failure must not replay effects or relabel completed work as failed.
+Opening/reopening a vault never invokes a required purge or accepts unknown
+effects; ownership and continuation/reconciliation guards still apply before
+execution. See [usage and controls](../README.md#execution-history-retention-and-deletion)
+and [Page history policy](work-pages.md#project-execution-history-policy).
+
 Main settings include:
 
 - `tasks`: array of `ScheduledTask` records.
@@ -148,6 +185,7 @@ Main settings include:
 - `taskTimeoutSeconds`: soft timeout warning threshold, default 7200 seconds.
 - `defaultInteractiveTerminal`: default for opening interactive CLI sessions.
 - `logsEnabled`, `maxLogsPerTask`, and `logRetentionDays`: file log controls.
+- `retainResolvedExecutions`: future-run resolved-history policy, with the compatibility and protection rules above.
 - `libraryUrl`: base URL for importable library packages.
 - `dashboardPositions`: persisted UI layout metadata.
 

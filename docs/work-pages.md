@@ -162,9 +162,11 @@ again, create a new Page with a new identity.
 
 Resolved, non-uncertain executions (`completed`, `failed` or `abandoned`) and
 completed worktree removal evidence (`removed`) do not prevent deletion.
-**Deleted page history** in Overview retains the Page identity, history, readable
+**Deleted page history** in Overview retains the Page identity, surviving readable
 logs and completed removal evidence after settings reload; it does not restore
-the Page or offer execution controls. Main workspace cannot be deleted.
+the Page or offer execution controls. Main workspace cannot be deleted. Deleting
+the card does not purge execution history; older resolved runs can separately
+become disposable under the installation's history policy below.
 
 To reclaim disk space as well as remove the card, use the separate reviewed
 sequence: **Archive page → Remove worktree → Delete page**. Worktree removal
@@ -189,6 +191,34 @@ the retained Page before trying again.
 
 Dialogs keep the Page name and full folder path above the scrolling review,
 with confirmation buttons visible in the footer.
+
+## Project execution-history policy
+
+**Settings → AutoOC → Logs → Keep resolved execution history** applies to the
+host installation and all its Pages, not the focused tab or Page folder. New
+projects default off; existing catalogs lacking the field keep retention on.
+Invalid/unreadable configuration or missing-primary recovery evidence does not
+reset that choice. Toggling only affects future runs and never purges old evidence.
+
+Each run captures the policy at admission. With retention off, newer runs allow
+eligible older opted-out journals and their verified frozen definitions/display
+rows to be removed together. **Delete previous history…** independently reviews
+older resolved runs even with retention on. Both paths preserve latest/current
+output, required bindings/references, pending/uncertain runs, abandonment and
+disposition snapshots, and Page-removal recovery dependencies. Unverifiable
+legacy/foreign evidence is protected, not guessed disposable. Definitions shared
+by catalog tasks/workflows and retained Page runs are never removed.
+
+This policy also covers archived/deleted Pages; their identity and completed
+worktree-removal evidence survive. Page archive/remove/delete statements about
+keeping history describe those operations, not a guarantee that a later explicit
+history deletion or opted-out retention will keep every resolved run forever.
+Projected `.opencode/logs` files have separate controls.
+
+Opening/reopening a vault is not conditional on purging, on Ubuntu or elsewhere.
+It does not authorize starting new work over an uncertain owner or unreconciled
+effect. Check actual native Ubuntu/Obsidian opening separately from synthetic
+startup, Page-log/finish fixtures and package-integrity verification.
 
 ## Descartar una funcionalidad
 

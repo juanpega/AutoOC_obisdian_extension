@@ -5,6 +5,7 @@ import { physicalPath } from "./path-identity";
 import { isDeepStrictEqual } from "util";
 import { atomicSettingsWrite } from "./settings-writer";
 import type { ExecutionLease } from "./execution-lease";
+import type {ExecutionHistoryPolicy} from "./execution-history";
 import type { TimingContext } from "./execution-timing";
 
 type Phase = "ready" | "in_flight" | "completed" | "failed" | "abandoned";
@@ -16,6 +17,7 @@ export interface RunCheckpoint {
   definitionHash: string;
   revision: number;
   createdAt?: string;
+  historyPolicy?: ExecutionHistoryPolicy;
   phase: Phase;
   disposition?: TerminalDisposition;
   abandonment?: {at:string;reason:string;outcome:"unknown";acknowledgedUnknownEffects:true;previousPhase:"ready"|"in_flight";previousNextStepId:string;previousRevision:number;snapshot:string};
@@ -62,6 +64,14 @@ export function dispositionLocation(location:DispositionLocation) {
 }
 
 export function validateExecutionCheckpoint(value: any): asserts value is RunCheckpoint {
+  if (value?.historyPolicy !== undefined) {
+    const policy=value.historyPolicy;
+    if (!policy || policy.schemaVersion!==1 || typeof policy.retainResolvedExecutions!=="boolean" ||
+        !["vault","installationDirectory","runtimeDirectory"].every(key=>typeof policy[key]==="string" && path.isAbsolute(policy[key])) ||
+        !["vaultIdentity","installationIdentity","runtimeIdentity"].every(key=>typeof policy[key]==="string" && policy[key])) {
+      throw new Error("Invalid execution history policy");
+    }
+  }
   const validDate=(date:any)=>date === undefined || typeof date === "string" && Number.isFinite(Date.parse(date));
   if (!value || value.schemaVersion !== 1 || !/^[a-zA-Z0-9-]+$/.test(value.runId || "") ||
       typeof value.workflowId !== "string" || !value.workflowId ||
@@ -155,9 +165,10 @@ export function readExecutionCheckpoint(directory:string,runId:string):RunCheckp
 export class ExecutionJournal {
   private constructor(private lease: ExecutionLease, private file: string, private state: RunCheckpoint,private timing?:TimingContext) {}
 
-  static async create(lease: ExecutionLease, workflowId: string, definitionHash: string, entryStep: string,timing?:TimingContext) {
+  static async create(lease: ExecutionLease, workflowId: string, definitionHash: string, entryStep: string,timing?:TimingContext, historyPolicy?:ExecutionHistoryPolicy) {
     lease.assertOwned();
     const state: RunCheckpoint = {schemaVersion:1,runId:randomUUID(),workflowId,definitionHash,revision:0,createdAt:new Date().toISOString(),phase:"ready",nextStepId:entryStep,steps:[]};
+    if(historyPolicy)state.historyPolicy={...historyPolicy};
     validateExecutionCheckpoint(state);
     const file = path.join(lease.directory, state.runId + ".json");
     if (fs.existsSync(file)) throw new Error("Execution identity already exists");

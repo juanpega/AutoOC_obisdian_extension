@@ -1,4 +1,6 @@
 import * as fs from "fs";
+import {captureExecutionHistoryPolicy} from "./execution-history";
+import {maintainExecutionHistory} from "./execution-history-cleanup";
 import * as path from "path";
 import type { PreparedWorkflow } from "./workflow-definition";
 import { prepareWorkflowDefinition } from "./workflow-definition";
@@ -109,9 +111,9 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       if (terminal.destination === "integrated" && !terminal.launch && definition.tasks.some(interactivePageTask)) throw new Error("Integrated CLI tasks need the open Obsidian plugin");
       admission = coordinator.admit(definition, page.directory, options.resumeRunId, { directory: physicalPath(page.directory), worktree: page.kind === "worktree" });
       if (config.pageTerminalClaims?.length && admission.resources.exclusive) throw new Error("Exclusive execution must wait for page terminals to finish.");
-      return { page: { ...page }, sourceId, task, definition, terminal };
+      return { page: { ...page }, sourceId, task, definition, terminal, historyPolicy:captureExecutionHistoryPolicy(config,location) };
     });
-    const { page, sourceId, task, definition, terminal } = prepared;
+    const { page, sourceId, task, definition, terminal, historyPolicy } = prepared;
     let activeRunId = options.resumeRunId;
     if (terminal.launch) {
       const launch = terminal.launch;
@@ -129,7 +131,7 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       catch (error) { stopError = error; abort(); }
     }, 100); timer.unref?.();
     const result = await runCodeWorkflowHost({
-      definition, runtimeDirectory: location.runtimeDirectory, vaultBase: page.directory, lease, admission,timing:options.timing,
+      definition, runtimeDirectory: location.runtimeDirectory, vaultBase: page.directory, lease, admission,timing:options.timing,historyPolicy,
       resumeRunId: options.resumeRunId, reconcile: options.reconcile, maxSteps: options.maxSteps,
       signal: controller.signal, redact: options.redact, onTaskOutput: options.onTaskOutput,
       tasks: createWorkflowTaskAdapter(definition, page.directory, undefined, terminal),
@@ -167,7 +169,12 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       },
     });
     if (stopError) throw stopError;
-    return result;
+    const historyMaintenance=await maintainExecutionHistory({vault:location.vault,installationDirectory:location.installationDirectory,mode:"automatic",lease,writer:reader,
+      onCommitted:async(catalog,version,transaction)=>{
+        coordinator.catalogVersion=version;
+        await options.onCheckpoint?.(result,{catalog,version,runId:result.runId,workflowId:result.workflowId,revision:result.revision},undefined,transaction);
+      }},result);
+    return historyMaintenance ? {...result,historyMaintenance} : result;
   } finally {
     if (timer) clearInterval(timer);
     options.signal?.removeEventListener("abort", abort);

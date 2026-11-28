@@ -6,11 +6,58 @@ description: >-
 
 # AutoOC desde un agente
 
+## Candidate execution-history retention contract
+
+For the local 1.7.32 candidate, **Settings → AutoOC → Logs → Keep resolved
+execution history** persists `retainResolvedExecutions` at the selected host
+installation/catalog. It applies to GUI, installed runtime/CLI, standalone
+task/workflow/Code-step and Page runs, not the active tab or task working folder.
+Genuinely new projects default **off**. Existing catalogs omitting the field
+preserve retention **on**. A corrupt/unreadable configuration, or missing primary
+with recovery/runtime evidence, is not a new project and must not be overwritten.
+
+Toggling affects **future admissions only**; it never purges or rewrites previous
+evidence. Each new journal captures its policy and physical installation identity.
+Resumed runs keep that policy; legacy runs without verifiable policy/identity
+remain conservatively protected. Durable checkpoints and current/latest output
+are written regardless of this preference or `logsEnabled`.
+
+After successful terminal publication, owner-held maintenance can remove older,
+positively resolved opted-out journals when newer output supersedes them. It
+retains active/pending/uncertain runs, current bindings/output, abandonment and
+disposition snapshots, request/receipt dependencies and recovery references.
+Unknown, unreadable, linked/shared or foreign evidence is preserved. A terminal
+phase label is insufficient. Verified disposable Page display rows are saved out
+before removing their journals/frozen definitions; retained definitions and
+catalog tasks/workflows are not deleted. Interrupted/changed evidence requires
+fresh inspection, never a blind retry.
+
+**Delete previous history…** is an independent, explicit GUI review/confirmation
+available with retention on **or** off. It uses the same owner, identity,
+revision/byte/reference checks and may include older retained-policy runs.
+Reports distinguish deleted, protected and failed evidence. `historyMaintenance`
+in a run summary reports cleanup separately: completed effects are not repeated
+or relabeled failed because maintenance could not complete. No automatic CLI
+purge command, settings-edit command or direct `data.json` workaround is added.
+**Clear projected logs** affects only `.opencode/logs` and is not this operation.
+
+Page archive/remove/delete and package maintenance do not themselves purge
+history. Statements elsewhere about keeping history describe those operations,
+not indefinite preservation of later eligible resolved runs. Archived/deleted
+Page identities and completed removal evidence remain; eligible older execution
+rows/journals can be removed separately.
+
+Opening/reopening an Ubuntu vault does **not** require deleting history or
+accepting unknown effects. This never bypasses legitimate ownership, package,
+continuation or reconciliation checks before execution. Real Ubuntu/Obsidian
+opening observations must be recorded separately from synthetic startup fixtures,
+build results and ZIP integrity; those checks do not prove native GUI behavior.
+
 ## Inicio: instalación, alcance y siguiente acción
 
 Esta guía acompaña al paquete; no activa un supervisor ni ejecuta workflows al
 leerla. Su contrato se ha contrastado con las fuentes y la CLI del candidato
-**1.7.30**. Una instalación anterior u otra revisión del mismo número puede carecer
+**1.7.32**. Una instalación anterior u otra revisión del mismo número puede carecer
 de funciones descritas aquí: manda su `version`, su `help` y el propietario cargado.
 
 1. Resuelve el proyecto y lee su `AGENTS.md` e instrucciones aplicables. Recupera
@@ -564,7 +611,7 @@ revisión correspondiente; no inventarlo ni reutilizarlo tras cambios.
 | `archive` | `finish` | Ninguno; conserva carpeta, rama e historial. |
 | `remove-worktree` | `finish` | `sessionsClosed:true`; Page ya archivada, carpeta limpia y procesos externos cerrados. Conserva rama e historial. |
 | `discard` | `discard` | `branchName` exacto, `confirmLoss:true`, `sessionsClosed:true`; autorización explícita de pérdida de archivos y rama. |
-| `delete` | `delete` | `confirmDelete:true`; removes only the archived Page from the workspace list, retaining identity, resolved history, logs and completed removal evidence in Deleted page history. Leaves its folder, worktree registration, branches and shared definitions unchanged. |
+| `delete` | `delete` | `confirmDelete:true`; removes only the archived Page from the workspace list, retaining identity, surviving resolved history/logs and completed removal evidence in Deleted page history. Older eligible runs follow the separate execution-history policy above. Leaves its folder, worktree registration, branches and shared definitions unchanged. |
 
 Ejemplo de archivo de acción (sustituir valores por la revisión real):
 
