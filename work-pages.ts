@@ -101,6 +101,16 @@ export function selectWorkPage(settings: WorkPageSettings, id: string): WorkPage
 export async function registerWorkPage(settings:WorkPageSettings,page:WorkPage,save:()=>Promise<void>):Promise<void> {
   validateWorkPages(settings);validateWorkPages({workPages:[page]});
   if(settings.deletedWorkPages?.some(entry=>entry.page.id===page.id))throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  if(page.kind==="worktree") {
+    // Git probes yield: never publish from a catalog snapshot superseded meanwhile.
+    for(;;) {
+      const observed=JSON.stringify(settings.workPages);
+      await assertPageBranchOwnership(settings,page.repository!,page.branch!,page.id);
+      if(observed===JSON.stringify(settings.workPages))break;
+    }
+    validateWorkPages(settings);
+    if(settings.deletedWorkPages?.some(entry=>entry.page.id===page.id))throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  }
   const previous=settings.workPages,existing=previous?.find(item=>item.id===page.id);
   if(existing){if(JSON.stringify(existing)!==JSON.stringify(page))throw new Error("Page ID already exists with different settings");return;}
   assertPageDirectoryAvailable(settings,page.directory);
@@ -110,19 +120,69 @@ export async function registerWorkPage(settings:WorkPageSettings,page:WorkPage,s
 export class PageDirectoryError extends Error {
   constructor(readonly code:string, readonly pageId:string, readonly directory:string, message:string){super(message);}
 }
+/** Resolve existing ancestry without treating a dangling link or denied probe as absence. */
+export function pageResourcePath(directory:string):string {
+  let current=path.resolve(directory);
+  const missing:string[]=[];
+  for(;;) {
+    try {
+      fs.lstatSync(current);
+      const resolved=physicalPath(current);
+      if(!fs.statSync(resolved).isDirectory())throw new Error("Not a directory");
+      return path.join(resolved,...missing);
+    } catch(error) {
+      if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
+      // A present symlink whose referent is missing has no provable identity.
+      try {fs.lstatSync(current);throw new Error("Unresolvable directory identity");}
+      catch(probe) {if((probe as NodeJS.ErrnoException).code!=="ENOENT")throw probe;}
+      const parent=path.dirname(current);
+      if(parent===current)throw error;
+      missing.unshift(path.basename(current));current=parent;
+    }
+  }
+}
+export function pageResourcesOverlap(left:string,right:string):boolean {
+  const within=(root:string,child:string)=>{const rel=path.relative(root,child);return rel!==".." && !rel.startsWith(".."+path.sep) && !path.isAbsolute(rel);};
+  return within(left,right) || within(right,left);
+}
 /** Removed archives retain history, but no longer own a physical directory. */
 export function assertPageDirectoryAvailable(settings:WorkPageSettings,directory?:string,exceptId?:string):void {
   validateWorkPages(settings);
-  const target=directory===undefined ? undefined : physicalPath(directory);
+  const target=directory===undefined ? undefined : pageResourcePath(directory);
   for(const page of settings.workPages || []) {
     if(page.id===exceptId || page.archived===true && page.worktreeRemoval?.status==="removed")continue;
     let resolved:string;
-    try {resolved=physicalPath(page.directory);if(!fs.statSync(resolved).isDirectory())throw new Error("Not a directory");}
+    try {
+      resolved=target===undefined ? physicalPath(page.directory) : pageResourcePath(page.directory);
+      if(target===undefined && !fs.statSync(resolved).isDirectory())throw new Error("Not a directory");
+    }
     catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",page.id,page.directory,`Page "${page.name}" (${page.id}) has an unavailable folder: ${page.directory}. Review this Page before preparing another one.`);}
-    if(target!==undefined && path.relative(resolved,target)==="")throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE",page.id,page.directory,"Another page already uses this folder");
+    if(target!==undefined && pageResourcesOverlap(resolved,target) && !independentGitWorkspaces(resolved,target))
+      throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE",page.id,page.directory,`Page "${page.name}" (${page.id}) reserves folder ${page.directory}. Choose an independent folder, or finish the owning Page's supported lifecycle operation before reusing it.`);
   }
 }
-export interface PagePreparationScope {directory:string; repository?:string; creating?:boolean;}
+/** Branch ownership is repository-scoped; a missing folder does not release a branch. */
+export async function assertPageBranchAvailable(settings:WorkPageSettings,repository:string,branch:string,exceptId?:string):Promise<void> {
+  validateWorkPages(settings);
+  await gitIn(repository,["check-ref-format","--branch",branch]);
+  await assertPageBranchOwnership(settings,repository,branch,exceptId);
+  if((await gitIn(repository,["branch","--list",branch])).trim())throw new PageDirectoryError("ENVIRONMENT_COLLISION","main",repository,
+    `Main workspace (${repository}) already contains branch ${branch}. Choose a new branch, or link its existing independent worktree instead of creating it again.`);
+}
+async function assertPageBranchOwnership(settings:WorkPageSettings,repository:string,branch:string,exceptId?:string):Promise<void> {
+  const identity=async(directory:string)=>physicalPath(path.resolve(directory,await gitIn(directory,["rev-parse","--git-common-dir"])));
+  for(const page of settings.workPages || []) {
+    if(page.id===exceptId || page.branch!==branch || !page.repository)continue;
+    let same=path.relative(pageResourcePath(page.repository),pageResourcePath(repository))==="";
+    if(!same) {
+      try {same=path.relative(await identity(page.repository),await identity(repository))==="";}
+      catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",page.id,page.repository,`Page "${page.name}" (${page.id}) has unverifiable repository ${page.repository} for branch ${branch}. Inspect its Git identity or choose another branch.`);}
+    }
+    if(same)throw new PageDirectoryError("PAGE_BRANCH_IN_USE",page.id,page.directory,
+      `Page "${page.name}" (${page.id}) reserves branch ${branch} in ${repository}. Choose a new branch, or inspect that Page before reusing its resources.`);
+  }
+}
+export interface PagePreparationScope {directory:string; repository?:string; creating?:boolean; pageId?:string;}
 /** Page management changes only the selected working tree; Main's CLI can stay open. */
 export function assertPagePreparationTerminals(settings:WorkPageSettings,scope:PagePreparationScope):void {
   const target=scope.creating ? path.resolve(physicalPath(scope.repository!),WORKTREE_FOLDER,path.basename(scope.directory)) : physicalPath(scope.directory);
@@ -130,11 +190,11 @@ export function assertPagePreparationTerminals(settings:WorkPageSettings,scope:P
   const within=(root:string,child:string)=>{const rel=path.relative(root,child);return rel!==".." && !rel.startsWith(".."+path.sep) && !path.isAbsolute(rel);};
   for(const claim of settings.pageTerminalClaims || []) {
     let cwd:string;
-    try {cwd=physicalPath(claim.directory);}catch {throw new Error("A terminal folder is unavailable; review its session before preparing a Page.");}
+    try {cwd=pageResourcePath(claim.directory);}catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",claim.pageId,claim.directory,`A terminal folder is unavailable for Page ${claim.pageId}: ${claim.directory}. Review its session before preparing a Page.`);}
     if(scope.creating && claim.pageId==="main" && path.relative(cwd,physicalPath(scope.repository!))==="")continue;
     if(!within(cwd,target) && !within(target,cwd))continue;
     if(!scope.creating && independentGitWorkspaces(cwd,target))continue;
-    throw new Error("A terminal reserves the selected Page folder. Close that session before preparing the Page.");
+    throw new PageDirectoryError("PAGE_TERMINAL_CONFLICT",claim.pageId,claim.directory,`A terminal reserves the selected Page folder. Owner: ${claim.pageId==="main"?"Main workspace":`Page ${claim.pageId}`}; resource: ${claim.directory}. Close that session and confirm its exit through Page controls before preparing this folder, or choose an independent folder.`);
   }
 }
 export function pageExecutionId(pageId: string, sourceId: string, task = false): string {

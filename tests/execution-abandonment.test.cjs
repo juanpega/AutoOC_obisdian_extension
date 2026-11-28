@@ -16,6 +16,7 @@ for(const phase of ['ready','in_flight'])test(`stale abandonment binding ${phase
   const directory=path.join(vault,'.obsidian/plugins/auto-oc'),runtime=path.join(directory,'runtime');fs.mkdirSync(runtime,{recursive:true});
   const {ExecutionJournal,readExecutionCheckpoint}=load('execution-journal'),{acquireExecutionLease}=load('execution-lease');
   const {assertInstalledExecutionIdle}=load('execution-idle');
+  const {observeCheckpoint}=load('checkpoint-observation');
   const lease=acquireExecutionLease(runtime),j=await ExecutionJournal.create(lease,'wf','a'.repeat(64),'a');
   // Keep an earlier observed task, also when the workflow is ready for its next step.
   await j.begin('a');await j.recordResult({succeeded:false,output:'historical unknown',cancelled:true});
@@ -26,6 +27,7 @@ for(const phase of ['ready','in_flight'])test(`stale abandonment binding ${phase
   await j.abandon(before.revision,'Existing explicit decision',true);const after=j.snapshot();lease.release();
   const file=path.join(runtime,before.runId+'.json'),snapshot=path.join(runtime,after.abandonment.snapshot);
   const originals=[config,file,snapshot].map(p=>fs.readFileSync(p));
+  assert.deepEqual((await observeCheckpoint(runtime,before.runId)).checkpoint,after);
   assert.doesNotThrow(()=>assertInstalledExecutionIdle(directory));
   const projected=structuredClone(catalog);
   for(const kind of ['tasks','workflows'])Object.assign(projected[kind][0].runtimeExecution,{revision:after.revision,phase:'abandoned',requiresReconciliation:false});
@@ -38,6 +40,7 @@ for(const phase of ['ready','in_flight'])test(`stale abandonment binding ${phase
   for(const mutate of [p=>{p.workflowId='other';},p=>{p.steps[0].result.output='forged';},p=>{p.revision++;},p=>{p.nextStepId='other';}]) {
     const prior=JSON.parse(originals[2]);mutate(prior);fs.writeFileSync(snapshot,JSON.stringify(prior));
     assert.throws(()=>readExecutionCheckpoint(runtime,before.runId),/snapshot/i);assert.throws(()=>assertInstalledExecutionIdle(directory));
+    await assert.rejects(observeCheckpoint(runtime,before.runId),/snapshot|checkpoint/i);
   }
   fs.writeFileSync(snapshot,originals[2]);fs.renameSync(snapshot,snapshot+'.saved');
   assert.throws(()=>readExecutionCheckpoint(runtime,before.runId),/snapshot/i);fs.renameSync(snapshot+'.saved',snapshot);
@@ -131,6 +134,133 @@ for(const [version,commit] of [['1.6.6','d5fc124'],['1.6.7','5539e570b833bd17bd5
     preserve();
   }
 });
+test('copied disposition is readable without granting current-installation idle or mutation authority',async t=>{
+  const vault=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-portable-')));
+  t.after(()=>fs.rmSync(vault,{recursive:true,force:true}));
+  const installation=path.join(vault,'.obsidian/plugins/auto-oc'),runtime=path.join(installation,'runtime');
+  fs.mkdirSync(runtime,{recursive:true});
+  const {ExecutionJournal,readExecutionCheckpoint}=load('execution-journal'),{acquireExecutionLease}=load('execution-lease');
+  const {assertIdleJournals}=load('execution-idle');
+  const lease=acquireExecutionLease(runtime),journal=await ExecutionJournal.create(lease,'wf','a'.repeat(64),'a');
+  await journal.begin('a');await journal.recordBranch({directory:vault,name:'historical'});
+  await journal.recordResult({succeeded:false,output:'unknown effect',cancelled:true});
+  await journal.finish('a',false,'historical output',null);
+  await journal.disposeTerminal(journal.snapshot().revision,'Reviewed synthetic uncertainty',true,
+    {vault,installationDirectory:installation,runtimeDirectory:runtime});
+  const state=journal.snapshot();lease.release();
+  assert.deepEqual(readExecutionCheckpoint(runtime,state.runId),state);
+  assert.equal(assertIdleJournals(runtime).size,1,'original installation remains applicable');
+  const copy=path.join(vault,'copy','runtime');fs.mkdirSync(copy,{recursive:true});
+  const names=[state.runId+'.json',state.disposition.snapshot],bytes=names.map(n=>fs.readFileSync(path.join(runtime,n)));
+  names.forEach((n,i)=>fs.writeFileSync(path.join(copy,n),bytes[i]));
+  assert.deepEqual(readExecutionCheckpoint(copy,state.runId),state,'same-OS physical copy is history');
+  assert.throws(()=>assertIdleJournals(copy),/installation identity/i);
+  const owner=acquireExecutionLease(copy);
+  try {assert.throws(()=>ExecutionJournal.open(owner,state.runId,state.definitionHash),/installation identity/i);}
+  finally {owner.release();}
+  names.forEach((n,i)=>assert.deepEqual(fs.readFileSync(path.join(copy,n)),bytes[i]));
+});
+
+test('foreign absolute history validates local snapshots and never probes historical source paths',async t=>{
+  const runtime=fs.mkdtempSync(path.join(os.tmpdir(),'autooc-foreign-'));
+  t.after(()=>fs.rmSync(runtime,{recursive:true,force:true}));
+  const {readExecutionCheckpoint}=load('execution-journal'),{assertIdleJournals}=load('execution-idle');
+  const {observeCheckpoint}=load('checkpoint-observation');
+  const hash=text=>require('node:crypto').createHash('sha256').update(text).digest('hex');
+  for(const source of ['C:\\source\\vault','\\\\server\\share\\vault','/source/vault']) {
+    const sourcePath=source.startsWith('/')?path.posix:path.win32;
+    const prior={schemaVersion:1,runId:'foreign',workflowId:'wf',definitionHash:'a'.repeat(64),revision:3,phase:'failed',nextStepId:null,
+      steps:[{stepId:'a',status:'failed',output:'historical output',branch:{directory:sourcePath.join(source,'branch'),name:'historical'},
+        result:{succeeded:false,output:'unknown effect',cancelled:true}}]};
+    const original=JSON.stringify(prior),state={...prior,revision:4,disposition:{
+      at:'2026-11-28T00:00:00.000Z',reason:'Synthetic prior decision',outcome:'unknown',acknowledgedUnknownEffects:true,
+      previousRevision:3,snapshot:'disposition-foreign-3.snapshot',snapshotHash:hash(original),
+      vault:source,installationDirectory:sourcePath.join(source,'.obsidian','plugins','auto-oc'),
+      runtimeDirectory:sourcePath.join(source,'.obsidian','plugins','auto-oc','runtime'),
+      vaultIdentity:'old-vault',installationIdentity:'old-installation',runtimeIdentity:'old-runtime',
+      workflowId:'wf',runId:'foreign',definitionHash:prior.definitionHash,causes:['0:cancelled']}};
+    const file=path.join(runtime,'foreign.json'),snapshot=path.join(runtime,state.disposition.snapshot);
+    fs.writeFileSync(file,JSON.stringify(state));fs.writeFileSync(snapshot,original);
+    const bytes=[file,snapshot].map(p=>fs.readFileSync(p)),realpath=fs.realpathSync;
+    const forbidden=()=>{throw Error('Historical source path was probed');};
+    fs.realpathSync=Object.assign(forbidden,{native:forbidden});
+    try {
+      assert.deepEqual(readExecutionCheckpoint(runtime,'foreign'),state);
+      assert.deepEqual((await observeCheckpoint(runtime,'foreign')).checkpoint,state);
+    }
+    finally {fs.realpathSync=realpath;}
+    assert.throws(()=>assertIdleJournals(runtime),/installation identity/i);
+    [file,snapshot].forEach((p,i)=>assert.deepEqual(fs.readFileSync(p),bytes[i]));
+    for(const mutate of [
+      s=>{s.disposition.workflowId='other';},s=>{s.disposition.previousRevision=2;},
+      s=>{s.disposition.snapshot='../escape.snapshot';},s=>{s.disposition.snapshotHash='b'.repeat(64);},
+      s=>{s.steps[0].output='forged';},s=>{s.disposition.causes=[];},
+      s=>{s.disposition.runtimeDirectory=sourcePath.join(source,'unrelated');},
+      s=>{s.disposition.installationDirectory=sourcePath.join(sourcePath.dirname(source),'outside');}
+    ]) {
+      const bad=structuredClone(state);mutate(bad);fs.writeFileSync(file,JSON.stringify(bad));
+      assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'));
+      await assert.rejects(observeCheckpoint(runtime,'foreign'));fs.writeFileSync(file,bytes[0]);
+    }
+    for(const invalid of ['relative','C:relative','\\root-relative','C:\\bad\0path']) {
+      const bad=structuredClone(state);bad.disposition.vault=invalid;fs.writeFileSync(file,JSON.stringify(bad));
+      assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'),/disposition/i);
+      fs.writeFileSync(file,bytes[0]);bad.disposition.vault=state.disposition.vault;bad.steps[0].branch.directory=invalid;fs.writeFileSync(file,JSON.stringify(bad));
+      assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'));fs.writeFileSync(file,bytes[0]);
+    }
+    let observation=await observeCheckpoint(runtime,'foreign');
+    fs.appendFileSync(snapshot,' ');assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'),/snapshot/i);
+    await assert.rejects(observeCheckpoint(runtime,'foreign'),/snapshot/i);
+    assert.throws(()=>observation.assertCurrent(),/changed/i);await assert.rejects(observation.assertUnchanged(),/changed/i);
+    fs.unlinkSync(snapshot);assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'));
+    await assert.rejects(observeCheckpoint(runtime,'foreign'));fs.writeFileSync(snapshot,original);
+    observation=await observeCheckpoint(runtime,'foreign');
+    fs.renameSync(snapshot,snapshot+'.old');fs.writeFileSync(snapshot,original);
+    assert.throws(()=>observation.assertCurrent(),/changed/i);fs.unlinkSync(snapshot+'.old');
+    const linked=path.join(runtime,'linked.snapshot');fs.linkSync(snapshot,linked);
+    assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'),/snapshot/i);
+    await assert.rejects(observeCheckpoint(runtime,'foreign'));fs.unlinkSync(linked);
+    for(const change of [{runId:'other'},{workflowId:'other'},{definitionHash:'b'.repeat(64)},{revision:2}]) {
+      const altered=JSON.stringify({...prior,...change}),bad=structuredClone(state);
+      bad.disposition.snapshotHash=hash(altered);
+      fs.writeFileSync(snapshot,altered);fs.writeFileSync(file,JSON.stringify(bad));
+      assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'),/snapshot/i);
+      await assert.rejects(observeCheckpoint(runtime,'foreign'),/snapshot/i);
+      fs.writeFileSync(snapshot,original);fs.writeFileSync(file,bytes[0]);
+    }
+    observation=await observeCheckpoint(runtime,'foreign');
+    const journalLink=path.join(runtime,'linked-journal');fs.linkSync(file,journalLink);
+    assert.throws(()=>observation.assertCurrent(),/changed/i);
+    await assert.rejects(observeCheckpoint(runtime,'foreign'));fs.unlinkSync(journalLink);
+    await t.test(`unsafe snapshot symlink from ${source}`,async sub=>{
+      fs.renameSync(snapshot,snapshot+'.original');
+      try {
+        try {fs.symlinkSync(snapshot+'.original',snapshot,'file');}
+        catch(error) {
+          if(!['EPERM','EACCES','ENOTSUP'].includes(error.code))throw error;
+          sub.skip(`Native file symlink creation unavailable: ${error.code}`);return;
+        }
+        assert.throws(()=>readExecutionCheckpoint(runtime,'foreign'),/snapshot/i);
+        await assert.rejects(observeCheckpoint(runtime,'foreign'));
+      } finally {
+        if(fs.existsSync(snapshot))fs.unlinkSync(snapshot);
+        fs.renameSync(snapshot+'.original',snapshot);
+      }
+    });
+    const open=fs.promises.open;let injected=false;
+    fs.promises.open=async function(target,...args) {
+      const handle=await open.call(this,target,...args);
+      if(!injected && target===snapshot) {
+        injected=true;fs.appendFileSync(file,' ');
+      }
+      return handle;
+    };
+    try {await assert.rejects(observeCheckpoint(runtime,'foreign'),/changed/i);}
+    finally {fs.promises.open=open;fs.writeFileSync(file,bytes[0]);}
+    assert.equal(injected,true,'mutation must occur during snapshot observation');
+  }
+});
+
 test('terminal disposition preserves exact historical bytes and only releases individually reviewed uncertainty',async t=>{
   const vault=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-disposition-')));
   t.after(()=>fs.rmSync(vault,{recursive:true,force:true}));

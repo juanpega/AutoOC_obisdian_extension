@@ -176,9 +176,45 @@ Each task/workflow editor offers these choices:
 
 Parallel work coordinates trusted tasks: it does not isolate files or expand Code/provider permissions. Give concurrent tasks different output files to avoid overwriting each other's work. The same task cannot run twice, and workflows that reference the same reusable task cannot overlap. The workflow's policy applies to its steps; steps still follow their transitions in order. Interactive sessions and declared Git branch changes continue to require exclusive execution. Older releases do not understand `"parallel"`.
 
-Each run keeps its own `runId`, output, history and stop control. Stopping one does not stop the others. A retained parallel attempt from the same owner still reserves its own tasks, but permits different parallel tasks; it retains its evidence and counts toward a finite capacity limit. After an owner restart, an unresolved attempt without verified admission context still needs the recovery controls described below. An uncertain lease remains blocked; age does not prove abandonment.
+Each current run keeps its own `runId`, output, recovery evidence and stop control. Older resolved history follows the project retention setting below. Stopping one does not stop the others. A retained parallel attempt from the same owner still reserves its own tasks, but permits different parallel tasks; it retains its evidence and counts toward a finite capacity limit. After an owner restart, an unresolved attempt without verified admission context still needs the recovery controls described below. An uncertain lease remains blocked; age does not prove abandonment.
 
 The plugin host accepts multiple delegated CLI requests. Separate standalone CLI processes still cannot take ownership of the same installation simultaneously. If a standalone CLI owns it, opening Obsidian preserves the waiting view and original owner without starting tasks or transferring the run. The local host descriptor advertises `sharedWorkspaceConcurrency: true` and `concurrentExecutions` (`0` means Unlimited). Vault preferences `defaultConcurrency` and `maxConcurrentExecutions` affect admission only and do not invalidate historical definition fingerprints. No CLI commands or parameters have been added.
+
+## Execution history retention and deletion
+
+In **Settings → AutoOC → Logs**, **Keep resolved execution history** controls
+this installation's catalog, including every Page, GUI execution and installed
+CLI/runtime run. It does not follow the visible Page or a task's working folder.
+New projects default to **off**; existing catalogs without the preference keep
+their previous behavior (**on**). Invalid/unreadable settings or a missing catalog
+with recovery evidence are not treated as a new project.
+
+Changing the preference affects **future runs only**: it never purges or rewrites
+existing history. Each new run captures its policy; resuming does not replace it.
+When newer output supersedes an opted-out run, automatic maintenance removes its
+eligible old journal, completed diagnostics and disposable Page history/definition.
+Current/latest output, required task/workflow/Code bindings, active/pending/uncertain
+runs, abandonment/disposition snapshots and request/receipt references remain
+protected. Legacy or foreign evidence without verifiable installation identity is
+preserved with an explanation; a terminal label alone is not deletion permission.
+
+**Delete previous history…** is a separate reviewed, irreversible manual action,
+available with retention **on or off**. It can also remove older retained-policy
+runs, but uses the same protections and rechecks identity, revision, references
+and ownership after confirmation. It reports deleted, protected and failed items.
+If evidence changes or cleanup is interrupted, inspect the report/reload rather
+than deleting runtime files or blindly retrying. A maintenance failure does not
+repeat workflow effects or turn completed work into a failed execution.
+
+**Clear projected logs** only clears `.opencode/logs`; its existing persistence,
+count and age settings are independent of execution-journal retention.
+Archiving/deleting a Page does not itself purge history, but does not promise
+indefinite retention of otherwise eligible resolved runs.
+
+Opening/reopening a vault, including on Ubuntu, does **not** require purging history
+or accepting unknown effects. Verified package/owner and continuation/reconciliation
+checks still apply before execution. Synthetic startup tests and ZIP integrity do
+not establish a real Ubuntu/Obsidian opening test.
 
 ## Requirements
 
