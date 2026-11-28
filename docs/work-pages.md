@@ -28,6 +28,27 @@ procedentes de un repositorio bare. Una carpeta ordinaria no fija una rama Git.
 **Existing folder** no crea una rama ni separa los archivos: si eliges la carpeta
 de Main workspace, ambas páginas trabajan sobre esos mismos archivos.
 
+### Independent creation (development candidate)
+
+**+ New page**, CLI creation delegated to a loaded owner and standalone
+`create-page` can create an independent folder/branch beside an unrelated archived
+Page with a missing folder and uncertain execution. No recovery of that old Page
+is required; its metadata, history and journal are preserved. Archiving alone
+does not release occupied resources.
+
+A reused branch, overlapping folder/physical alias or conflicting terminal claim
+still blocks the affected operation. The alert identifies the owning Page or Main
+workspace, resource and supported action: choose an independent folder/new branch,
+link an existing independent worktree, or close and confirm the conflicting session.
+Unverifiable resource identities fail safely. Do not remove reservations, alter
+journals or recover an unrelated Page merely to create another one.
+
+Creation preserves owner/lease and catalog-write safeguards. Active work can hold
+preparation; queued CLI requests still require successful completion of their
+explicit parents. Creating a Page does not authorize an optional launch or relax
+Page management, maintenance/update or recovery checks. For the CLI request and
+receipt contract, see [creating Pages](../Docs/cli-page-creation.md#resource-scoped-creation-development-candidate).
+
 ## Ejecutar y alternar páginas
 
 For a top-level catalog task (including Code) or workflow in the selected Page,
@@ -143,7 +164,8 @@ El helper de Main puede seguir abierto al archivar, retirar o descartar una Page
 worktree independiente verificado. Bloquean las sesiones de esa Page y las carpetas
 solapadas cuya independencia no se pueda comprobar. Las ejecuciones y publicaciones
 pendientes conservan sus controles de inactividad; un merge que modifica Main también
-comprueba sus sesiones. Crear o modificar páginas conserva sus requisitos anteriores.
+comprueba sus sesiones. Page management keeps its existing checks; creation uses
+the resource-scoped admission described above.
 
 Las revisiones muestran los archivos pendientes concretos, separados entre archivos
 del producto/proyecto y configuración local conocida (`.obsidian` y `.env` locales).

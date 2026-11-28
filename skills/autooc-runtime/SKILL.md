@@ -470,6 +470,35 @@ Exit 0 puede significar recepción en cola: mirar `status` y `created`. Exit 1 i
 rechazo/resultado pendiente de revisión o hijo fallido. La inspección es de lectura
 y no modifica el estado. Nunca inferir que el requisito terminó por tener página.
 
+### Independent creation and genuine conflicts (development candidate)
+
+New Page in the UI, CLI requests delegated to a loaded owner, and standalone
+`create-page` use the requested folder's resource scope. An unrelated archived
+Page with a missing folder and retained uncertain execution does not require
+recovery before creating a Page with its own folder and branch. The old Page,
+history and journal are preserved; archiving alone does not release its resources.
+Physical aliases and overlapping folders remain reserved, including missing paths
+whose existing ancestry resolves to an occupied resource. Unresolvable identities
+fail safely rather than being treated as proof of independence.
+
+Directory, branch and terminal conflicts identify the owning Page (or Main
+workspace), resource and supported next action in the UI alert. CLI receipts
+retain `errorCode` and `diagnostic: {pageId, directory}`; resource conflicts also
+include `errorMessage` with that guidance. Choose an independent folder/new branch;
+link an existing independent worktree instead of recreating its branch. For a
+terminal claim, close its session and confirm its actual exit through Page controls.
+Do not delete reservations, edit journals, abandon old runs, or recover an unrelated
+Page merely to create another one.
+
+This is creation admission, not proof that a run stopped or permission to launch
+through another owner. The execution lease, catalog-write serialization and
+preparation reservation remain enforced. Live owner work can hold preparation;
+CLI requests keep the existing durable queue and successful-parent barrier.
+A failed or uncertain explicit parent still blocks its child before Git effects.
+Unknown/Main journal uncertainty and incomplete writes keep their strict checks.
+Global maintenance, installation/update, recovery and Page management still require
+their original idle proofs. Optional `launch` is a separate execution admission.
+
 Reintentar con el mismo `requestId` y los mismos parámetros conserva la identidad;
 otro contenido con ese ID se rechaza. Tras perder una respuesta, consultar antes.
 Después de reiniciar no se procesan peticiones antiguas automáticamente. Un reenvío

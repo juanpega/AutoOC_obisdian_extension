@@ -51,7 +51,7 @@ import { createOpenCodeWorkflowAdapter } from "./cli-workflow-adapters";
 import { downloadRelease, installRelease, hasCompleteInstalledRelease, hasCompleteInstalledReleaseAsync } from "./release-update";
 import { assertPackageMaintenanceSafe } from "./package-maintenance";
 import { readPanelCatalog, type PanelCatalog } from "./panel-catalog";
-import { assertInstalledExecutionIdle, assertIdleCatalog, assertIdleJournals, waitForInstalledCatalog } from "./execution-idle";
+import { assertInstalledExecutionIdle, assertIdleCatalog, assertIdleJournals, assertPageCreationIdle, waitForInstalledCatalog } from "./execution-idle";
 const PLUGIN_BUILD_VERSION: string = require("./manifest.json").version;
 // Survives CommonJS bundle reloads in the same Obsidian renderer. Only the
 // original stopped instance can relinquish its own reservation after rechecking
@@ -1689,10 +1689,19 @@ export default class AutoOCPlugin extends Plugin {
     assertIdleCatalog(this.settings, assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory));
   }
   reservePagePreparation(scope?:PagePreparationScope):()=>void {
-    this.assertPagesEditable();
+    if(!scope)this.assertPagesEditable();
+    else {
+      this.assertLifecycleOpen();this.beginExecutionEffects();
+      if(!this.pluginExecutionLease)throw new Error("This AutoOC instance must own execution before preparing pages.");
+      this.pluginExecutionLease.assertOwned();
+      if(this.updateInProgress || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecutions.size || this.definitionStarts?.size ||
+          this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size)
+        throw new Error("Wait for active work before preparing this Page; queued CLI requests retain their parent dependencies.");
+    }
     if(scope) {
       const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
       assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
+      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,scope);
     } else if (this.pageBlockingSessions().length) throw new Error("Confirm existing terminals have ended before preparing a worktree.");
     this.pagePreparation = true;
     return () => {this.pagePreparation = false;};
@@ -2941,7 +2950,7 @@ export default class AutoOCPlugin extends Plugin {
       busy:()=>!!(this.pagePreparation || this.sharedWorkflowExecutions.size || this.definitionStarts?.size || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.settingsWriter.hasPendingWrites),
       reserve:scope=>this.reservePagePreparation(scope),
       catalog:async()=>{await this.saveSettings(false);return this.settings;},
-      register:async page=>{await registerWorkPage(this.settings,page,()=>this.saveSettings());this.refreshOpenViews();},
+      register:async page=>{this.pluginExecutionLease!.assertOwned();assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{directory:page.directory,pageId:page.id});await registerWorkPage(this.settings,page,()=>this.saveSettings());this.refreshOpenViews();},
       launch:async(selection,pageId,signal,progress)=>this.runSharedWorkflow(selection.taskId ? standaloneTaskWorkflow(selection.taskId).id : selection.workflowId!,undefined,false,true,selection.taskId,{signal,progress},undefined,pageId),
     });
     this.cliRequestHost = createPluginRequestHost(this.pluginExecutionLease!, async (request, signal, progress,timing) => {

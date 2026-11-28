@@ -3353,6 +3353,15 @@ async function registerWorkPage(settings, page2, save) {
   validateWorkPages(settings);
   validateWorkPages({ workPages: [page2] });
   if (settings.deletedWorkPages?.some((entry) => entry.page.id === page2.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  if (page2.kind === "worktree") {
+    for (; ; ) {
+      const observed = JSON.stringify(settings.workPages);
+      await assertPageBranchOwnership(settings, page2.repository, page2.branch, page2.id);
+      if (observed === JSON.stringify(settings.workPages)) break;
+    }
+    validateWorkPages(settings);
+    if (settings.deletedWorkPages?.some((entry) => entry.page.id === page2.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  }
   const previous = settings.workPages, existing = previous?.find((item) => item.id === page2.id);
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(page2)) throw new Error("Page ID already exists with different settings");
@@ -3376,19 +3385,82 @@ var PageDirectoryError = class extends Error {
     this.directory = directory2;
   }
 };
+function pageResourcePath(directory2) {
+  let current = path12.resolve(directory2);
+  const missing = [];
+  for (; ; ) {
+    try {
+      fs10.lstatSync(current);
+      const resolved = physicalPath(current);
+      if (!fs10.statSync(resolved).isDirectory()) throw new Error("Not a directory");
+      return path12.join(resolved, ...missing);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      try {
+        fs10.lstatSync(current);
+        throw new Error("Unresolvable directory identity");
+      } catch (probe) {
+        if (probe.code !== "ENOENT") throw probe;
+      }
+      const parent = path12.dirname(current);
+      if (parent === current) throw error;
+      missing.unshift(path12.basename(current));
+      current = parent;
+    }
+  }
+}
+function pageResourcesOverlap(left, right) {
+  const within = (root, child) => {
+    const rel = path12.relative(root, child);
+    return rel !== ".." && !rel.startsWith(".." + path12.sep) && !path12.isAbsolute(rel);
+  };
+  return within(left, right) || within(right, left);
+}
 function assertPageDirectoryAvailable(settings, directory2, exceptId) {
   validateWorkPages(settings);
-  const target = directory2 === void 0 ? void 0 : physicalPath(directory2);
+  const target = directory2 === void 0 ? void 0 : pageResourcePath(directory2);
   for (const page2 of settings.workPages || []) {
     if (page2.id === exceptId || page2.archived === true && page2.worktreeRemoval?.status === "removed") continue;
     let resolved;
     try {
-      resolved = physicalPath(page2.directory);
-      if (!fs10.statSync(resolved).isDirectory()) throw new Error("Not a directory");
+      resolved = target === void 0 ? physicalPath(page2.directory) : pageResourcePath(page2.directory);
+      if (target === void 0 && !fs10.statSync(resolved).isDirectory()) throw new Error("Not a directory");
     } catch {
       throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page2.id, page2.directory, `Page "${page2.name}" (${page2.id}) has an unavailable folder: ${page2.directory}. Review this Page before preparing another one.`);
     }
-    if (target !== void 0 && path12.relative(resolved, target) === "") throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE", page2.id, page2.directory, "Another page already uses this folder");
+    if (target !== void 0 && pageResourcesOverlap(resolved, target) && !independentGitWorkspaces(resolved, target))
+      throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE", page2.id, page2.directory, `Page "${page2.name}" (${page2.id}) reserves folder ${page2.directory}. Choose an independent folder, or finish the owning Page's supported lifecycle operation before reusing it.`);
+  }
+}
+async function assertPageBranchAvailable(settings, repository, branch, exceptId) {
+  validateWorkPages(settings);
+  await gitIn(repository, ["check-ref-format", "--branch", branch]);
+  await assertPageBranchOwnership(settings, repository, branch, exceptId);
+  if ((await gitIn(repository, ["branch", "--list", branch])).trim()) throw new PageDirectoryError(
+    "ENVIRONMENT_COLLISION",
+    "main",
+    repository,
+    `Main workspace (${repository}) already contains branch ${branch}. Choose a new branch, or link its existing independent worktree instead of creating it again.`
+  );
+}
+async function assertPageBranchOwnership(settings, repository, branch, exceptId) {
+  const identity = async (directory2) => physicalPath(path12.resolve(directory2, await gitIn(directory2, ["rev-parse", "--git-common-dir"])));
+  for (const page2 of settings.workPages || []) {
+    if (page2.id === exceptId || page2.branch !== branch || !page2.repository) continue;
+    let same = path12.relative(pageResourcePath(page2.repository), pageResourcePath(repository)) === "";
+    if (!same) {
+      try {
+        same = path12.relative(await identity(page2.repository), await identity(repository)) === "";
+      } catch {
+        throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page2.id, page2.repository, `Page "${page2.name}" (${page2.id}) has unverifiable repository ${page2.repository} for branch ${branch}. Inspect its Git identity or choose another branch.`);
+      }
+    }
+    if (same) throw new PageDirectoryError(
+      "PAGE_BRANCH_IN_USE",
+      page2.id,
+      page2.directory,
+      `Page "${page2.name}" (${page2.id}) reserves branch ${branch} in ${repository}. Choose a new branch, or inspect that Page before reusing its resources.`
+    );
   }
 }
 function assertPagePreparationTerminals(settings, scope) {
@@ -3401,14 +3473,14 @@ function assertPagePreparationTerminals(settings, scope) {
   for (const claim of settings.pageTerminalClaims || []) {
     let cwd;
     try {
-      cwd = physicalPath(claim.directory);
+      cwd = pageResourcePath(claim.directory);
     } catch {
-      throw new Error("A terminal folder is unavailable; review its session before preparing a Page.");
+      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", claim.pageId, claim.directory, `A terminal folder is unavailable for Page ${claim.pageId}: ${claim.directory}. Review its session before preparing a Page.`);
     }
     if (scope.creating && claim.pageId === "main" && path12.relative(cwd, physicalPath(scope.repository)) === "") continue;
     if (!within(cwd, target) && !within(target, cwd)) continue;
     if (!scope.creating && independentGitWorkspaces(cwd, target)) continue;
-    throw new Error("A terminal reserves the selected Page folder. Close that session before preparing the Page.");
+    throw new PageDirectoryError("PAGE_TERMINAL_CONFLICT", claim.pageId, claim.directory, `A terminal reserves the selected Page folder. Owner: ${claim.pageId === "main" ? "Main workspace" : `Page ${claim.pageId}`}; resource: ${claim.directory}. Close that session and confirm its exit through Page controls before preparing this folder, or choose an independent folder.`);
   }
 }
 function pageExecutionId(pageId, sourceId, task = false) {
@@ -6208,7 +6280,7 @@ var import_crypto12 = require("crypto");
 // execution-idle.ts
 var fs26 = __toESM(require("fs"));
 var path27 = __toESM(require("path"));
-function assertIdleJournals(runtime) {
+function assertJournals(runtime, independent) {
   if (fs26.existsSync(path27.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = /* @__PURE__ */ new Map();
   for (const name of fs26.readdirSync(runtime)) {
@@ -6220,11 +6292,32 @@ function assertIdleJournals(runtime) {
       continue;
     }
     if (!["completed", "failed"].includes(state.phase) || state.steps.some((step) => step.status === "in_flight" || step.approval || step.result?.cancelled || step.evaluations?.some((item) => item.status !== "completed"))) {
-      throw new Error("Unfinished execution or uncertain effect requires reconciliation");
+      if (!independent?.(state)) throw new Error("Unfinished execution or uncertain effect requires reconciliation");
     }
     checkpoints.set(state.runId, state);
   }
   return checkpoints;
+}
+function assertPageCreationIdle(runtime, settings, scope) {
+  validateWorkPages(settings);
+  assertPageDirectoryAvailable(settings, scope.directory, scope.pageId);
+  const target = pageResourcePath(scope.directory);
+  const checkpoints = assertJournals(runtime, (state) => {
+    const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+    if (!match) return false;
+    const page2 = settings.workPages?.find((page3) => page3.id === match[1]);
+    const history = settings.pageRuns?.filter((row) => row.runId === state.runId) || [];
+    if (!page2 || history.some((row) => row.pageId !== page2.id || row.workflowId !== state.workflowId) || state.steps.some((step) => step.branch)) return false;
+    let resource;
+    try {
+      resource = pageResourcePath(page2.directory);
+    } catch {
+      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page2.id, page2.directory, `Page "${page2.name}" (${page2.id}) has an unverifiable resource: ${page2.directory}. Inspect its folder identity before preparing a Page.`);
+    }
+    if (pageResourcesOverlap(resource, target)) throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT", page2.id, page2.directory, `Page "${page2.name}" (${page2.id}) has unfinished work in ${page2.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
+    return true;
+  });
+  assertIdleCatalog(settings, checkpoints);
 }
 function assertIdleCatalog(settings, checkpoints) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid execution configuration");
@@ -6580,6 +6673,7 @@ function summary(record) {
     requirementFile: record.page?.requirementFile?.path,
     errorCode: record.errorCode,
     diagnostic: record.diagnostic,
+    errorMessage: record.errorMessage,
     launchRunId: record.launchRunId,
     launchPhase: record.launchPhase,
     waitForRuns: record.waitForRuns
@@ -6677,13 +6771,13 @@ function createPageCreationService(host) {
     let release2;
     try {
       const preparedScope = request.mode === "create" ? await inspectWorktreePreparation(request.repository) : void 0;
-      const scope = preparedScope ? { directory: path31.join(preparedScope.directory, record.pageId), repository: preparedScope.repository, creating: true } : { directory: request.directory };
+      const scope = preparedScope ? { directory: path31.join(preparedScope.directory, record.pageId), repository: preparedScope.repository, creating: true, pageId: record.pageId } : { directory: request.directory, pageId: record.pageId };
       assertOpen();
       release2 = host.reserve(scope);
       let config = await host.catalog();
       validateWorkPages(config);
       assertPagePreparationTerminals(config, scope);
-      assertPageDirectoryAvailable(config, void 0, record.pageId);
+      assertPageDirectoryAvailable(config, scope.directory, record.pageId);
       if (request.mode !== "folder" && config.worktreesEnabled !== true) throw new PageCreationError("WORKTREES_DISABLED");
       if (request.launch && !record.registrationOnly) {
         const entries = request.launch.taskId ? config.tasks : config.workflows;
@@ -6724,7 +6818,7 @@ function createPageCreationService(host) {
         let environment;
         if (request.mode === "create") {
           preparation = await inspectWorktreePreparation(request.repository);
-          await gitIn(preparation.repository, ["check-ref-format", "--branch", request.branch]);
+          await assertPageBranchAvailable(config, preparation.repository, request.branch, record.pageId);
           const base = await gitIn(preparation.repository, ["rev-parse", "--verify", "--end-of-options", request.base + "^{commit}"]);
           if ((await gitIn(preparation.repository, ["branch", "--list", request.branch])).trim() || fs30.existsSync(path31.join(preparation.directory, record.pageId))) throw new PageCreationError("ENVIRONMENT_COLLISION");
           if (!preparation.excluded && !request.allowGitignoreUpdate && !config.worktreeNoticeDismissed?.includes(preparation.preferenceKey)) throw new PageCreationError("GITIGNORE_APPROVAL_REQUIRED");
@@ -6733,6 +6827,7 @@ function createPageCreationService(host) {
           await save(file, record);
           assertOpen();
           if (!preparation.excluded) preparation = await prepareWorktreeIgnore(preparation);
+          assertPageDirectoryAvailable(config, path31.join(preparation.directory, record.pageId), record.pageId);
           environment = await createPageWorktree(preparation, record.pageId, request.branch, base);
         } else {
           environment = await describePageFolder(request.directory, request.mode === "link");
@@ -6782,6 +6877,7 @@ function createPageCreationService(host) {
         record.stage = "created";
         record.errorCode = void 0;
         record.diagnostic = void 0;
+        record.errorMessage = void 0;
         await save(file, record);
       }
       release2();
@@ -6807,6 +6903,7 @@ function createPageCreationService(host) {
     } catch (error) {
       record.errorCode = error instanceof PageCreationError || error instanceof PageDirectoryError ? error.code : "PAGE_OPERATION_FAILED";
       record.diagnostic = error instanceof PageDirectoryError ? { pageId: error.pageId, directory: error.directory } : void 0;
+      record.errorMessage = error instanceof PageDirectoryError ? error.message : void 0;
       if (record.stage === "queued") record.stage = "blocked";
       else if (record.stage !== "environment" && record.stage !== "created") record.stage = "needs-review";
       await save(file, record);
@@ -7436,6 +7533,7 @@ async function withPageHost(vault, action, installationDirectory) {
   let abort;
   try {
     let running = false, reserved = false, closed = false, pollFailure;
+    let preparationScope;
     const runs = /* @__PURE__ */ new Set(), controller = new AbortController();
     const run2 = async (options) => {
       running = true;
@@ -7466,23 +7564,28 @@ async function withPageHost(vault, action, installationDirectory) {
         lease.assertOwned();
         if (closed || pollFailure) throw new Error("Standalone page host is closed");
       },
-      reserve: () => {
+      reserve: (scope) => {
         if (running || reserved) throw new Error("Standalone work is active");
         lease.assertOwned();
-        assertIdleJournals(location.runtimeDirectory);
+        if (!scope) throw new Error("Page creation requires a resource scope");
+        preparationScope = scope;
         reserved = true;
         return () => {
           reserved = false;
+          preparationScope = void 0;
         };
       },
       catalog: async () => {
         const config = await writer.loadAsync(location.configurationFile);
-        assertIdleCatalog(config, assertIdleJournals(location.runtimeDirectory));
+        if (!reserved || !preparationScope) throw new Error("Page creation reservation is missing");
+        assertPageCreationIdle(location.runtimeDirectory, config, preparationScope);
         return config;
       },
       register: (page2) => catalogTransaction(location.configurationFile, async () => {
         const config = await writer.loadAsync(location.configurationFile);
-        assertIdleCatalog(config, assertIdleJournals(location.runtimeDirectory));
+        lease.assertOwned();
+        if (!reserved || !preparationScope) throw new Error("Page creation reservation is missing");
+        assertPageCreationIdle(location.runtimeDirectory, config, preparationScope);
         await registerWorkPage(config, page2, () => writer.save(location.configurationFile, () => config));
         executionCoordinator(lease).catalogVersion = writer.confirmedVersion(location.configurationFile);
       }),
