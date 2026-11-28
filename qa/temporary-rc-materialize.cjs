@@ -2,8 +2,9 @@
 const fs=require('node:fs'), os=require('node:os'), path=require('node:path'), cp=require('node:child_process'), crypto=require('node:crypto'), assert=require('node:assert/strict');
 const ref='3efdd5354c4d08740bba19d26115079423917502', expected='b9de2f594a2cf6b5c580fed2a115c7e38255046e';
 const archive='release/auto-oc-1.7.33.zip';
-cp.execFileSync('git',['apply','--check','qa/temporary-skill.patch']);
-cp.execFileSync('git',['apply','qa/temporary-skill.patch']);
+const patch=cp.execFileSync('git',['show','HEAD:qa/temporary-skill.patch']);
+cp.execFileSync('git',['apply','--check','-'],{input:patch});
+cp.execFileSync('git',['apply','-'],{input:patch});
 cp.execFileSync(process.execPath,['scripts/package-release.mjs']);
 assert.equal(crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex'),'a9bec34e042718c448939aa8280124d21b4a9d7e00a56934d64dda0727d4366d');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-index-'));
