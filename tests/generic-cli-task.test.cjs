@@ -90,7 +90,8 @@ const taskStep = {id: 'launch', stepKind: 'task', taskId: 'cli-task'};
 const handoff = 'Exact input\n"quotes" $() `ticks` \\ end\n' + 'long context\n'.repeat(3000);
 const acknowledgement = '[opened interactive CLI with preloaded prompt; interactive task result is not observed]';
 async function fixture(work) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'autooc-generic-cli-'));
+  // Page records persist physical directories; TMPDIR may be an alias.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'autooc-generic-cli-')));
   try {
     const settings = {workingDirectory: root, cliTerminalDestination: 'integrated', defaultAiEngine: 'opencode',
       defaultModel: 'background/model', defaultOpencode2Model: 'background/v2', defaultAgent: 'background-agent',
@@ -101,7 +102,7 @@ async function fixture(work) {
       fs.writeFileSync(file, 'synthetic executable, never launched', {mode: 0o755}); settings[pathKeys[index]] = file;
     });
     return await work(root, settings);
-  } finally { fs.rmSync(root, {recursive: true, force: true}); }
+  } finally { fs.rmSync(root, {recursive: true, force: true, maxRetries: 3}); }
 }
 
 for (const provider of providers) test(`generic ${provider} dispatch preserves exact request and waits for acknowledgement`, () => fixture(async (root, settings) => {
