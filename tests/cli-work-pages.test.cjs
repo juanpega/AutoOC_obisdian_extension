@@ -19,6 +19,30 @@ function fixture(t){
 }
 function ok(result){assert.equal(result.status,0,result.stderr);assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE_/);return JSON.parse(result.stdout);}
 
+test('installed CLI pages preserves archived Windows metadata and history without authorizing a run',async t=>{
+  const f=fixture(t),names=['main.js','manifest.json','styles.css','autooc-cli.cjs','autooc-runtime.cjs','skills/autooc-runtime/SKILL.md','release-integrity.json'];
+  for(const name of names){const target=path.join(f.directory,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(__dirname,'..',name),target);}
+  const installed=path.join(f.directory,'autooc-cli.cjs');
+  const call=(...args)=>spawnSync(process.execPath,[installed,...args],{cwd:f.b,encoding:'utf8',windowsHide:true,timeout:30000});
+  for(const command of ['version','help'])assert.equal(call(command).status,0);
+  for(const proof of [false,true]) {
+    const page=require('./helpers/archived-pages.cjs')(proof);
+    f.config.workPages=[page];f.config.pageRuns=[];f.write();
+    const history=require('./helpers/copied-history.cjs')(path.join(f.directory,'runtime'),f.config,
+      {pageId:page.id,workflowId:'@page:'+page.id+':workflow:portable'});
+    f.write();const before=fs.readFileSync(f.file);
+    const output=ok(call('pages','--vault',f.vault)),row=output.pages.find(p=>p.id===page.id);
+    assert.equal(row.directory,page.directory);assert.equal(row.archived,true);
+    assert.equal(row.worktreeRemoval,proof?'removed':undefined);
+    const rejected=call('run','--vault',f.vault,'--workflow','w','--page',page.id);
+    assert.notEqual(rejected.status,0);assert.match(rejected.stderr,/Restore this page|remov/i);
+    assert.deepEqual(fs.readFileSync(f.file),before);history.assertUnchanged(assert);
+    assert.equal(fs.existsSync(path.join(f.b,'effect.txt')),false);
+    // Reset fixture definitions for the next variant; history bytes were checked above.
+    f.config.tasks=f.config.tasks.filter(x=>x.id!=='portable-task');f.config.workflows=f.config.workflows.filter(x=>x.id!=='portable');
+  }
+});
+
 test('status inspects foreign Page history before filtering without mutating or executing it',t=>{
   const f=fixture(t),directory=path.join(f.directory,'runtime');
   for(const command of ['version','help'])assert.equal(spawnSync(process.execPath,[cli,command],{encoding:'utf8'}).status,0);

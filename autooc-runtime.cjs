@@ -3469,6 +3469,9 @@ var import_crypto8 = require("crypto");
 var import_child_process5 = require("child_process");
 var WORKTREE_FOLDER = ".autooc/worktrees";
 var WORKTREE_IGNORE = "/.autooc/worktrees/";
+function catalogAbsolutePath(directory2, archived) {
+  return path14.isAbsolute(directory2) || archived && /^[a-zA-Z]:[\\/]/.test(directory2) && !directory2.includes("\0");
+}
 function validateWorkPages(settings) {
   if (settings.worktreesEnabled !== void 0 && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
   if (settings.workPages !== void 0 && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
@@ -3478,14 +3481,14 @@ function validateWorkPages(settings) {
   }
   const ids = /* @__PURE__ */ new Set();
   for (const page2 of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
-    if (!page2 || !/^[a-zA-Z0-9-]{1,80}$/.test(page2.id) || ["main", "general"].includes(page2.id) || ids.has(page2.id) || typeof page2.name !== "string" || !page2.name.trim() || typeof page2.objective !== "string" || typeof page2.directory !== "string" || !path14.isAbsolute(page2.directory) || !["folder", "worktree"].includes(page2.kind) || !Array.isArray(page2.workflowIds) || !Array.isArray(page2.taskIds) || [...page2.workflowIds, ...page2.taskIds].some((id) => typeof id !== "string" || !id)) {
+    if (!page2 || !/^[a-zA-Z0-9-]{1,80}$/.test(page2.id) || ["main", "general"].includes(page2.id) || ids.has(page2.id) || typeof page2.name !== "string" || !page2.name.trim() || typeof page2.objective !== "string" || typeof page2.directory !== "string" || !catalogAbsolutePath(page2.directory, page2.archived === true) || !["folder", "worktree"].includes(page2.kind) || !Array.isArray(page2.workflowIds) || !Array.isArray(page2.taskIds) || [...page2.workflowIds, ...page2.taskIds].some((id) => typeof id !== "string" || !id)) {
       throw new Error("Invalid work page; existing data has been preserved");
     }
     ids.add(page2.id);
     if (page2.requirementId !== void 0 && (typeof page2.requirementId !== "string" || !page2.requirementId.trim() || page2.requirementId.length > 200) || page2.requirementFile !== void 0 && (!page2.requirementId || page2.requirementFile?.path !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test(page2.requirementFile?.sha256))) throw new Error("Invalid page requirement metadata");
     const removal = page2.worktreeRemoval;
     if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!removal.proof?.discard || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && removal.proof?.discard !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
-    if (removal !== void 0 && (!removal || page2.kind !== "worktree" || page2.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !path14.isAbsolute(removal.proof[key])) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page2.directory || removal.proof.repository !== page2.repository || removal.proof.branch !== page2.branch)) {
+    if (removal !== void 0 && (!removal || page2.kind !== "worktree" || page2.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !catalogAbsolutePath(removal.proof[key], page2.archived === true)) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page2.directory || removal.proof.repository !== page2.repository || removal.proof.branch !== page2.branch)) {
       throw new Error("Invalid worktree removal evidence; existing data has been preserved");
     }
   }
@@ -3539,6 +3542,7 @@ var PageDirectoryError = class extends Error {
   }
 };
 function pageResourcePath(directory2) {
+  if (!path14.isAbsolute(directory2)) throw new Error("Page resources require a native absolute path");
   let current = path14.resolve(directory2);
   const missing = [];
   for (; ; ) {
@@ -3576,6 +3580,7 @@ function assertPageDirectoryAvailable(settings, directory2, exceptId) {
     if (page2.id === exceptId || page2.archived === true && page2.worktreeRemoval?.status === "removed") continue;
     let resolved;
     try {
+      if (!path14.isAbsolute(page2.directory)) throw new Error("Page ownership requires a native absolute path");
       resolved = target === void 0 ? physicalPath(page2.directory) : pageResourcePath(page2.directory);
       if (target === void 0 && !fs13.statSync(resolved).isDirectory()) throw new Error("Not a directory");
     } catch {
@@ -3655,6 +3660,7 @@ function assertNoPageTerminal(settings, directory2, scopedWorkspace = false) {
   }
 }
 function gitIn(directory2, args) {
+  if (!path14.isAbsolute(directory2)) return Promise.reject(new Error("Page Git operations require a native absolute path"));
   return new Promise((resolve13, reject) => (0, import_child_process5.execFile)(
     "git",
     ["-c", "safe.directory=" + directory2.replace(/\\/g, "/"), ...args],
@@ -3747,6 +3753,7 @@ async function describePageFolder(directory2, worktree) {
   return { kind: "worktree", directory: resolved, repository, branch };
 }
 async function verifyWorkPageEnvironment(page2) {
+  if (!path14.isAbsolute(page2.directory) || page2.repository !== void 0 && !path14.isAbsolute(page2.repository)) throw new Error("Page operations require a native absolute path");
   if (physicalPath(page2.directory) !== page2.directory || !fs13.statSync(page2.directory).isDirectory()) throw new Error("Page folder is unavailable or changed");
   if (page2.requirementFile) {
     validateWorkPages({ workPages: [page2] });
@@ -6246,9 +6253,9 @@ async function runPageWorkflow(options) {
       const page3 = selectWorkPage(config, options.pageId);
       if (page3.worktreeRemoval) throw new Error("This worktree has been removed or its removal needs review. Page history remains available.");
       if (page3.archived && !options.resumeRunId) throw new Error("Restore this page before starting work");
+      await verifyWorkPageEnvironment(page3);
       assertNoPageTerminal(config, page3.directory, true);
       if ([...config.tasks, ...config.workflows].some((item) => item.status === "running" && !coordinator.knows(item.runtimeExecution?.runId))) throw new Error("Catalog has unresolved running activity");
-      await verifyWorkPageEnvironment(page3);
       const sourceId2 = options.taskId || options.workflowId, task2 = !!options.taskId;
       let definition2;
       if (options.resumeRunId) {
@@ -6327,7 +6334,8 @@ async function runPageWorkflow(options) {
           const baseline = options.catalogVersion?.() || coordinator.catalogVersion;
           if (baseline?.textHash && baseline.textHash === baseline.valueHash) await reader.adoptConfirmed(location.configurationFile, baseline, () => true);
           const current = await reader.loadAsync(location.configurationFile);
-          if (pageIdentityHash(selectWorkPage(current, page2.id)) !== pageIdentityHash(page2)) throw new Error("Page changed during execution; checkpoint preserved");
+          const latest = selectWorkPage(current, page2.id);
+          if (latest.directory !== page2.directory || latest.kind !== page2.kind || latest.repository !== page2.repository || latest.branch !== page2.branch || latest.archived !== page2.archived || latest.worktreeRemoval || pageIdentityHash(latest) !== pageIdentityHash(page2)) throw new Error("Page changed during execution; checkpoint preserved");
           const row = {
             pageId: page2.id,
             sourceId,
@@ -8115,21 +8123,32 @@ function createPosixTerminalBackend(backend) {
 // terminal-pty.ts
 var TERMINAL_SUPPORT = Object.freeze({
   package: "node-pty",
-  version: "1.1.0",
+  version: process.platform === "linux" ? "1.2.0-beta.18" : "1.1.0",
   license: "MIT",
-  url: "https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz",
-  integrity: "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=="
+  url: process.platform === "linux" ? "https://registry.npmjs.org/node-pty/-/node-pty-1.2.0-beta.18.tgz" : "https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz",
+  integrity: process.platform === "linux" ? "sha512-3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==" : "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=="
 });
 function supportDirectory() {
+  if (process.platform === "linux") return "node-pty-1.2.0-beta.18-linux-x64";
   return process.platform === "darwin" ? "node-pty-1.1.0-darwin" : "node-pty-1.1.0-win32-x64";
 }
 var DARWIN_FILES = ["darwin-arm64", "darwin-x64"].flatMap((host) => [`prebuilds/${host}/pty.node`, `prebuilds/${host}/spawn-helper`]);
+var LINUX_FILES = [
+  "package.json",
+  "LICENSE",
+  "lib/index.js",
+  "lib/utils.js",
+  "lib/unixTerminal.js",
+  "lib/terminal.js",
+  "lib/eventEmitter2.js",
+  "prebuilds/linux-x64/pty.node"
+];
 var ARCHIVE = "source.tgz";
 var MAX_DOWNLOAD = 48 * 1024 * 1024;
 var MAX_UNPACKED = 96 * 1024 * 1024;
 function supportedHost() {
-  if (!(process.platform === "win32" && process.arch === "x64") && !(process.platform === "darwin" && ["x64", "arm64"].includes(process.arch))) {
-    throw new Error(`Terminal PTY: soporta Windows x64 y macOS Intel/Apple Silicon; host ${process.platform}/${process.arch}. No se descargara ni compilara otro binario.`);
+  if (!(process.platform === "win32" && process.arch === "x64") && !(process.platform === "linux" && process.arch === "x64") && !(process.platform === "darwin" && ["x64", "arm64"].includes(process.arch))) {
+    throw new Error(`Terminal PTY: soporta Windows x64, macOS Intel/Apple Silicon y Ubuntu x64; host ${process.platform}/${process.arch}. Linux ARM64 no disponible; usa un destino externo. No se descargara ni compilara otro binario.`);
   }
   const version = (0, import_node_os.release)().split(".").map(Number);
   if (process.platform === "win32" && (version[0] < 10 || !Number.isFinite(version[2]) || version[2] < 18309)) {
@@ -8186,14 +8205,14 @@ async function contents(archive) {
       throw new Error("Terminal PTY: formato tar no admitido; no se extraeran enlaces ni rutas arbitrarias.");
     }
     const relative8 = name.slice("package/".length);
-    const selected = relative8 === "package.json" || relative8 === "LICENSE" || relative8.startsWith("lib/") && relative8.endsWith(".js") && !relative8.endsWith(".test.js") || (process.platform === "darwin" ? DARWIN_FILES.includes(relative8) : relative8 === "deps/winpty/LICENSE" || relative8 === "prebuilds/win32-x64/conpty.node" || relative8 === "prebuilds/win32-x64/conpty_console_list.node" || relative8.startsWith("prebuilds/win32-x64/conpty/"));
+    const selected = process.platform === "linux" ? LINUX_FILES.includes(relative8) : relative8 === "package.json" || relative8 === "LICENSE" || relative8.startsWith("lib/") && relative8.endsWith(".js") && !relative8.endsWith(".test.js") || (process.platform === "darwin" ? DARWIN_FILES.includes(relative8) : relative8 === "deps/winpty/LICENSE" || relative8 === "prebuilds/win32-x64/conpty.node" || relative8 === "prebuilds/win32-x64/conpty_console_list.node" || relative8.startsWith("prebuilds/win32-x64/conpty/"));
     if (selected) {
       if (result.has(relative8)) throw new Error("Terminal PTY: entrada duplicada en tar.");
       result.set(relative8, tar.subarray(offset + 512, offset + 512 + size));
     }
     offset += 512 + Math.ceil(size / 512) * 512;
   }
-  for (const required of ["package.json", "LICENSE", "lib/index.js", ...process.platform === "darwin" ? ["lib/unixTerminal.js", ...DARWIN_FILES] : [
+  for (const required of process.platform === "linux" ? LINUX_FILES : ["package.json", "LICENSE", "lib/index.js", ...process.platform === "darwin" ? ["lib/unixTerminal.js", ...DARWIN_FILES] : [
     "lib/worker/conoutSocketWorker.js",
     "prebuilds/win32-x64/conpty.node",
     "prebuilds/win32-x64/conpty/conpty.dll",
@@ -8272,6 +8291,14 @@ async function loadTerminalPty(pluginDirectory) {
       return createPosixTerminalBackend(nativeRequire(path38.join(directory2, "lib/index.js")));
     } catch (error) {
       throw new Error(`Terminal PTY: no se pudo cargar el soporte macOS ${process.arch} (Node ${process.versions.node}, N-API ${process.versions.napi}). Comprueba Node.js 18+ y los permisos de spawn-helper. No se intentara node-gyp. ${String(error)}`);
+    }
+  }
+  if (process.platform === "linux") {
+    try {
+      nativeRequire(path38.join(directory2, "prebuilds/linux-x64/pty.node"));
+      return createPosixTerminalBackend(nativeRequire(path38.join(directory2, "lib/index.js")));
+    } catch (error) {
+      throw new Error(`Terminal PTY: no se pudo cargar el soporte Ubuntu x64 (Node ${process.versions.node}, N-API ${process.versions.napi}). Comprueba Node.js 18+, glibc y la arquitectura x64 del host independiente. Linux no usa spawn-helper. No se intentara node-gyp. ${String(error)}`);
     }
   }
   let conpty;

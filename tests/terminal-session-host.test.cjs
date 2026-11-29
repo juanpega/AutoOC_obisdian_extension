@@ -32,7 +32,7 @@ async function harness(t, load) {
     for (const server of servers) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
   });
   const config = {pluginDirectory:'synthetic', file:'synthetic.exe', args:[], options:{cwd:'synthetic'}, token:'a'.repeat(64), auxiliaryDirectory:'owned-prompt'};
-  return {process, pty, completed, spawns, start:() => module.exports.runTerminalSessionHost(config),
+  return {process, pty, completed, spawns, config, start:() => module.exports.runTerminalSessionHost(config),
     async call(action, body={}, headers={}) {
       const ready=process.messages.find(message=>message.type==='ready');
       return new Promise((resolve,reject)=>{
@@ -85,4 +85,20 @@ test('cancellation while native support loads prevents a late PTY spawn', async 
   const starting=h.start();h.process.emit('message',{type:'cancel'});
   resolve({spawn(){spawned=true;throw Error('must not spawn');}});
   await assert.rejects(starting,/cancelled before spawn/);assert.equal(spawned,false);
+});
+
+test('POSIX host forwards Ubuntu argv/cwd/env and waits for confirmed exit before publishing completion (PTY double)',async t=>{
+  const h=await harness(t);
+  Object.assign(h.config,{file:'/bin/bash',args:['literal $(no) café'],options:{
+    cwd:'/home/qa/Page café',env:{HOME:'/home/qa',PATH:'/usr/bin:/bin'},cols:80,rows:24,name:'xterm'}});
+  await h.start();assert.equal(h.spawns[0][0],'/bin/bash');
+  assert.deepEqual(h.spawns[0][1],h.config.args);assert.deepEqual(h.spawns[0][2],h.config.options);
+  await h.call('input',{data:'ñ\n'});await h.call('resize',{cols:107,rows:41});
+  assert.deepEqual(h.pty.writes,['ñ\n']);assert.deepEqual(h.pty.sizes,[[107,41]]);
+  let confirm;h.pty.kill=()=>new Promise(resolve=>confirm=resolve);
+  const stop=h.call('stop');while(!confirm)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal((await h.call('poll',{sequence:0})).body.exited,false);assert.deepEqual(h.completed,[]);
+  h.pty.emit('exit',{exitCode:0});confirm();assert.equal((await stop).code,200);
+  assert.equal((await h.call('poll',{sequence:0})).body.exited,true);
+  assert.deepEqual(h.completed,[['owned-prompt','interactive']]);
 });

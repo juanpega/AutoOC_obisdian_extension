@@ -738,6 +738,12 @@ test('Settings owns the default and opt-in support; launcher choice never instal
   const h = harness(), modal = h.modal();
   const root = h.settings();
   assert.equal(h.installs.length, 0);
+  const support = root.all().find(el => el.name === 'Integrated terminal support');
+  assert.match(support.description, /Ubuntu x64/);
+  assert.match(support.description, /Linux-only 1\.2\.0-beta\.18/);
+  assert.match(support.description, /Windows\/macOS 1\.1\.0/);
+  assert.match(support.description, /Linux ARM64 is unavailable/);
+  assert.doesNotMatch(support.description, /Linux integrated PTY is not available/);
   const launchDestination = modal.contentEl.all().find(el => el.tag === 'select' && el.options.integrated);
   assert.equal(launchDestination.attrs['aria-label'], 'Terminal destination');
   assert.equal(h.button(modal.contentEl, 'Download and install'), undefined);
@@ -1233,7 +1239,7 @@ test('PTY install requires an absolute plugin directory before writes or downloa
 });
 
 for (const [options, expected] of [
-  [{ platform: 'linux' }, /soporta Windows x64 y macOS/], [{ arch: 'arm64' }, /soporta Windows x64 y macOS/],
+  [{ platform: 'freebsd' }, /Windows x64.*macOS/], [{ arch: 'arm64' }, /Windows x64.*macOS/],
   [{ release: '10.0.17763' }, /18309/], [{ napi: '7' }, /Node-API >= 8/],
 ]) test(`PTY unsupported host ${JSON.stringify(options)} rejects before network or writes`, async () => {
   const h = nativeHarness(options);

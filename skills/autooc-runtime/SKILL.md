@@ -8,7 +8,7 @@ description: >-
 
 ## Candidate execution-history retention contract
 
-For the combined 1.7.33 candidate, **Settings → AutoOC → Logs → Keep resolved
+Since 1.7.33, **Settings → AutoOC → Logs → Keep resolved
 execution history** persists `retainResolvedExecutions` at the selected host
 installation/catalog. It applies to GUI, installed runtime/CLI, standalone
 task/workflow/Code-step and Page runs, not the active tab or task working folder.
@@ -59,11 +59,38 @@ continuation or reconciliation checks before execution. Real Ubuntu/Obsidian
 opening observations must be recorded separately from synthetic startup fixtures,
 build results and ZIP integrity; those checks do not prove native GUI behavior.
 
+## Archived Windows Pages on Linux (1.7.34)
+
+The archived-Page catalog fix is separate from the execution-journal portability
+validated in published **1.7.33**. That published build can read copied journals
+yet still reject an archived Page's Windows directory or removal-proof paths.
+Do not identify the fix by version number alone: verify artifact hashes.
+
+This candidate reads Windows drive-absolute paths on archived Pages, including
+deleted-Page history and valid completed worktree-removal evidence. It preserves
+the original strings, IDs, assignments and history; it does not migrate paths.
+Relative/drive-relative paths and inconsistent removal evidence remain invalid.
+Active Pages and terminal reservations retain native-path validation.
+
+Readability does not authorize execution, a terminal, restore, Git, removal,
+discard or recovery against the historical location. A Windows path is not a
+local Linux destination, even if a lookalike folder exists. Pending removal is
+retained for review, never automatically replayed. Native environment, ownership,
+session and current-review guards still apply.
+
+For a copied vault, consult the selected installed CLI's absolute `version` and
+`help`, then read-only `pages --vault ABS_VAULT`. Diagnose failures on synthetic
+copies; do not delete history, rewrite stored paths, erase locks or accept unknown
+effects merely to open the vault. Catalog/CLI tests and mocked lifecycle tests
+are distinct from real Ubuntu/Obsidian two-opening observations. Record the
+baseline and candidate artifact hashes, OS/app versions and actual native results
+separately; the journal result alone does not establish this catalog regression.
+
 ## Inicio: instalación, alcance y siguiente acción
 
 Esta guía acompaña al paquete; no activa un supervisor ni ejecuta workflows al
-leerla. Su contrato se ha contrastado con las fuentes y la CLI del candidato
-**1.7.32**. Una instalación anterior u otra revisión del mismo número puede carecer
+leerla. La guía del candidato **1.7.34** incluye Pages archivadas de Windows y
+terminal integrada en Ubuntu x64. Una instalación anterior u otra revisión del mismo número puede carecer
 de funciones descritas aquí: manda su `version`, su `help` y el propietario cargado.
 
 1. Resuelve el proyecto y lee su `AGENTS.md` e instrucciones aplicables. Recupera
@@ -147,7 +174,7 @@ Lee la sección correspondiente antes de mutar: [ejecutar](#seleccionar-y-ejecut
 Las recuperaciones y el mantenimiento tienen sus propias precondiciones; no son
 pasos rutinarios del inicio.
 
-## Inspecting history after moving a vault (candidate 1.7.33)
+## Inspecting history after moving a vault (since 1.7.33)
 
 Select the **current local vault**, not the historical paths stored in its runs.
 With the complete candidate package, valid Windows drive/UNC and POSIX absolute
@@ -966,9 +993,9 @@ ni consultar proveedores automáticamente. Comprobar hashes/carga del candidato.
 terminal integrada o ventana externa para sesiones manuales y tareas CLI
 interactivas de todos los harness, tambien dentro de workflows. No cambia tareas en
 segundo plano, Code ni la apertura de la aplicacion Codex. Las integradas
-requieren Windows x64 o macOS Intel/Apple Silicon, Node.js 18+, soporte PTY
-instalado expresamente en ese ordenador y AutoOC cargado. Linux aun no dispone
-de PTY integrado. En Mac, Terminals > Download and install terminal support
+require Windows x64, macOS Intel/Apple Silicon or Ubuntu x64, Node.js 18+,
+explicitly installed PTY support on that computer and a loaded AutoOC plugin.
+Linux ARM64 is unavailable. En Mac, Terminals > Download and install terminal support
 instala los prebuilds verificados de ambas arquitecturas y configura el permiso
 ejecutable de spawn-helper, sin npm scripts ni compilacion local. El host Node
 elige el binario de su propia arquitectura, aunque Obsidian use otra via Rosetta.
@@ -978,6 +1005,50 @@ ni se modifica el entorno global. La CLI se lanza directamente con argumentos
 literales, sin PowerShell. Stop solicita SIGHUP a su instancia y espera salida
 nativa y limpieza; un timeout conserva la observacion y no acredita fin del proceso.
 Actualizar el plugin no instala automaticamente el soporte opt-in.
+
+### Ubuntu x64 integrated terminal (1.7.34)
+
+- Prerequisites: Ubuntu x64/glibc, an independent Node.js 18+ executable on the
+  desktop application's PATH, and a locally installed/authenticated CLI.
+  Set its absolute executable path in **Settings > AutoOC > Harnesses**.
+- In **Settings > AutoOC > Terminals**, click **Download and install terminal
+  support**. This opt-in action downloads only the code-pinned
+  `node-pty@1.2.0-beta.18` npm archive with SHA-512
+  `3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==`.
+  Windows/macOS remain on `1.1.0` with their unchanged hashes/layouts.
+- Support is local to
+  `<plugin>/terminal-support/node-pty-1.2.0-beta.18-linux-x64/`.
+  It contains only eight runtime files plus `source.tgz` for local verification.
+  Linux's native module uses forkpty and has no `spawn-helper`; macOS retains
+  its helper execution-permission checks. No lifecycle scripts, global npm
+  install, local compilation or node-gyp runs.
+- Select **Integrated in Obsidian** in **CLI terminal destination** (or just in
+  the launcher), select a Page, click **CLI in this page**, then confirm.
+  The process uses that Page's directory, not the currently viewed Page later.
+  Keyboard input, output and panel resize use the same running process.
+- Only installation needs HTTPS access to `registry.npmjs.org`. Verification
+  and native loading work offline afterwards. Without support, launch is
+  unavailable: no automatic download, external fallback or durable reservation.
+  Explicitly choose an external destination if that is what you want.
+- Missing support: use the explicit install action. Incomplete, altered or
+  extra files/links: preserve evidence and restore original trusted support;
+  the installer refuses to overwrite/repair it. Native-load errors include
+  Node/N-API/platform: check x64, Node on PATH and Ubuntu/glibc compatibility.
+  Do not compile a replacement or run npm scripts to bypass verification.
+- Natural exit and confirmed **Stop and close** release the exact persisted
+  Page reservation only after native cleanup. An uncertain stop/save failure
+  does not prove release: use existing cleanup/Page review, never delete claims.
+  The independent host may remain up to 30 seconds to serve final output.
+- Verified native candidate environment: Ubuntu 24.04.5 x64 userspace on WSL2,
+  Xvfb, Obsidian 1.15.1, Electron 43.8.9, renderer Node 24.22.1 and independent
+  Node 22.14.0. Disposable-vault acceptance used the real UI installer and
+  candidate loader: keyboard I/O, spaces/Unicode cwd, process-reported resize,
+  natural exit/Stop, persisted claim removal and child/host termination.
+  Offline verification/loading also ran with networking isolated. Other
+  Ubuntu/Node/Obsidian combinations are unverified; the Node 18+ minimum does
+  not mean every version passed acceptance. Other Linux distributions and
+  Linux ARM64 are outside initial support. Windows/macOS pins are unchanged;
+  their native GUI acceptance was not rerun for this change.
 
 El editor ofrece `CLI task (interactive)` con un selector `Harness`: OpenCode 1,
 OpenCode 2, Codex CLI, GitHub Copilot CLI y Claude Code CLI. Se guarda/exporta como

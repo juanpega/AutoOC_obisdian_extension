@@ -5,6 +5,18 @@ const runtime=require('../autooc-runtime.cjs');
 const source=require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../finish-work.ts')],bundle:true,platform:'node',format:'cjs',write:false});
 const mod={exports:{}};new Function('require','module','exports',source.outputFiles[0].text)(require,mod,mod.exports);
 const helper=mod.exports;
+test('Linux finish review refuses foreign fallback Git while preserving native folder previews',async()=>{
+  await require('./helpers/foreign-page-finish.cjs')(path.join(__dirname,'../main.js'));
+});
+test('native POSIX finish review preserves foreign lookalikes and history without access',{skip:process.platform==='win32'},()=>{
+  execFileSync(process.execPath,[path.join(__dirname,'helpers/foreign-page-finish.cjs'),path.join(__dirname,'../main.js')],{stdio:'pipe'});
+});
+test('Linux session review retains foreign Page and proof reservations before any filesystem or Git probes',()=>{
+  require('./helpers/foreign-page-sessions.cjs')(path.join(__dirname,'../main.js'));
+});
+test('native POSIX session review preserves foreign lookalikes and history without probes',{skip:process.platform==='win32'},()=>{
+  execFileSync(process.execPath,[path.join(__dirname,'helpers/foreign-page-sessions.cjs'),path.join(__dirname,'../main.js')],{stdio:'pipe'});
+});
 const git=(cwd,...args)=>execFileSync('git',['-c','safe.directory='+cwd.replace(/\\/g,'/'),...args],{cwd,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 function plugin(vault,platform=process.platform){
   const mod={exports:{}},obsidian=Object.fromEntries(['Plugin','Notice','Modal','Setting','ItemView','PluginSettingTab','WorkspaceLeaf'].map(k=>[k,class{}]));

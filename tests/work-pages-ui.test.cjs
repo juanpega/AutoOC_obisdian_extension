@@ -3,6 +3,9 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=r
 const realPages={exports:{}};
 new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../work-pages.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,realPages,realPages.exports);
 const cleanups=[];
+test('Restore handler binds stored and asynchronously re-read Page identities',async()=>{
+  await require('./helpers/page-identity-boundaries.cjs')({only:'restore'});
+});
 afterEach(()=>{for(const cleanup of cleanups.splice(0))cleanup();});
 function harness(failPrepare=false) {
   const doc={activeElement:null};
@@ -123,7 +126,8 @@ test('real New Page submission creates one independent worktree beside a missing
 });
 
 function refreshHarness(archived=true) {
-  const h=harness(),selected=[],page={id:'p',name:'Feature',objective:'Goal',directory:'/repo/p',kind:'worktree',branch:'feat/p',archived,taskIds:[],workflowIds:[]};
+  const h=harness(),selected=[],page={id:'p',name:'Feature',objective:'Goal',directory:'/repo/p',kind:'worktree',repository:'/repo',branch:'feat/p',archived,taskIds:[],workflowIds:[]};
+  h.helper.describePageFolder=async()=>({directory:page.directory,kind:page.kind,repository:page.repository,branch:page.branch});
   h.host.settings.workPages=[page,{...page,id:'other',name:'Other'}];
   const catalog=[];
   h.api.renderWorkPages(h.root,h.app,h.host,'p',id=>selected.push(id),()=>h.effects.push('cli'),parent=>{
@@ -169,7 +173,7 @@ test('restore does not activate a worktree changed while folder validation was p
   h.helper.describePageFolder=()=>new Promise(resolve=>{validated=resolve;});
   const restoring=h.find('Restore page').onclick();
   h.host.settings.workPages=[{...h.page,worktreeRemoval:{status:'pending'}}];
-  validated({});await restoring;h.refresh();
+  validated({directory:h.page.directory,kind:h.page.kind,repository:h.page.repository,branch:h.page.branch});await restoring;h.refresh();
   assert.equal(h.host.settings.workPages[0].archived,true);
   assert.equal(h.find('CLI in this page').disabled,true);assert.equal(h.effects.includes('save'),false);
   assert.ok(h.notices.length);

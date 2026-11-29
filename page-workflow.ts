@@ -85,9 +85,10 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       const page = selectWorkPage(config, options.pageId!);
       if (page.worktreeRemoval) throw new Error("This worktree has been removed or its removal needs review. Page history remains available.");
       if (page.archived && !options.resumeRunId) throw new Error("Restore this page before starting work");
+      // Reject historical foreign paths before terminal overlap can probe them.
+      await verifyWorkPageEnvironment(page);
       assertNoPageTerminal(config, page.directory, true);
       if ([...config.tasks, ...config.workflows].some((item: any) => item.status === "running" && !coordinator.knows(item.runtimeExecution?.runId))) throw new Error("Catalog has unresolved running activity");
-      await verifyWorkPageEnvironment(page);
       const sourceId = options.taskId || options.workflowId!, task = !!options.taskId;
       let definition: PreparedWorkflow;
       if (options.resumeRunId) {
@@ -147,7 +148,11 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
           const baseline = options.catalogVersion?.() || coordinator.catalogVersion;
           if (baseline?.textHash && baseline.textHash === baseline.valueHash) await reader.adoptConfirmed(location.configurationFile, baseline, () => true);
           const current: any = await reader.loadAsync(location.configurationFile);
-          if (pageIdentityHash(selectWorkPage(current, page.id)) !== pageIdentityHash(page)) throw new Error("Page changed during execution; checkpoint preserved");
+          const latest = selectWorkPage(current, page.id);
+          // Compare stored context before hashing can physically resolve a replacement.
+          if (latest.directory !== page.directory || latest.kind !== page.kind || latest.repository !== page.repository ||
+              latest.branch !== page.branch || latest.archived !== page.archived || latest.worktreeRemoval ||
+              pageIdentityHash(latest) !== pageIdentityHash(page)) throw new Error("Page changed during execution; checkpoint preserved");
           const row: PageRun = { pageId: page.id, sourceId, task, runId: checkpoint.runId, workflowId: checkpoint.workflowId,
             name: definition.workflow.name || sourceId, phase: checkpoint.phase, revision: checkpoint.revision, createdAt: checkpoint.createdAt || "",
             uncertain: checkpointUncertainties(checkpoint).length > 0 };

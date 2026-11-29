@@ -181,7 +181,7 @@ Task fields:
 - prompt: required, non-empty complete direct instruction for the selected engine. Every task must include it, including taskKind "code"; for code tasks, mirror the code here for compatibility.
 - interactiveTerminal: true is required for taskKind "cli"; for legacy AI tasks it opens OpenCode 1 for taskKind "opencode", OpenCode 2 mini for "opencode2", or the ChatGPT/Codex app for taskKind "codex".
 - Interactive OpenCode tasks and all generic taskKind "cli" providers, including workflow steps, use the vault's CLI terminal destination setting (integrated in Obsidian, external window, or Windows-only shared external terminal). Do not export cliTerminalDestination as a task/workflow field. Shared external uses independent tabs in the named Windows Terminal AutoOC window and requires wt.exe; it is not a new task provider. Integrated tasks require a loaded Obsidian plugin; autonomous execution without that host rejects before starting workflow steps. Interactive CLI completion only confirms terminal launch, not the human task result. Background tasks, Code, background Copilot and the Codex app are unchanged.
-- Integrated PTY requires explicitly installed terminal support and Node.js 18+ on Windows x64 or macOS Intel/Apple Silicon. Linux integrated PTY is not available. Terminal support is installed separately on each computer; updating the plugin does not install it automatically. CLI executables and authentication must already be configured locally.
+- Integrated PTY requires explicitly installed terminal support and Node.js 18+ on Windows x64, macOS Intel/Apple Silicon or Ubuntu x64. Ubuntu uses the fixed Linux-only node-pty 1.2.0-beta.18 package; Windows/macOS retain 1.1.0. Linux ARM64 is unavailable. Terminal support is installed separately on each computer; updating the plugin does not install it automatically. CLI executables and authentication must already be configured locally.
 - reasoningEffort: optional for taskKind "codex"; use "minimal", "low", "medium", "high", "xhigh", "max", or "ultra" when requested. Also optional for taskKind "cli" with cliProvider "codex", where the value must be supported by the selected native CLI/model.
 - code, codeLang, codeInputVar, codeOutputVar, codeAllowVault, codeAllowFiles, codeAllowTerminal: only for taskKind "code".
 - scheduleType: "manual" | "once" | "daily" | "weekly" | "monthly" | "interval".
@@ -1754,6 +1754,9 @@ export default class AutoOCPlugin extends Plugin {
       if(row.pageId===pageId || !row.directory)return true;
       try {
         const proof=page.worktreeRemoval?.proof;
+        // Historical catalog locations cannot establish native session independence.
+        if(![row.directory,page.directory,...(proof ? [proof.directory,proof.repository,proof.commonDirectory,proof.gitDirectory] : [])]
+          .every(directory=>path.isAbsolute(directory)))return true;
         if(proof && proof.directory===page.directory && !fs.existsSync(page.directory)) {
           if(samePhysicalPath(row.directory,proof.repository))return false;
           const relative=path.relative(fs.realpathSync(row.directory),proof.directory);

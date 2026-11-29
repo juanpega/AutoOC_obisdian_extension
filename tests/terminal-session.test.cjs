@@ -5,7 +5,7 @@ const {EventEmitter} = require('node:events');
 const ts = require('typescript');
 
 // Real loopback transport; only the child/PTY owner is simulated.
-async function harness(t) {
+async function harness(t, config={pluginDirectory:process.cwd(),file:'synthetic.exe',args:['literal prompt pointer'],options:{cwd:process.cwd()}}) {
   const state = {retained:false, ready:false, stops:0, commands:[], input:[], sequence:0};
   let token;
   const server = http.createServer(async (request,response) => {
@@ -40,7 +40,7 @@ async function harness(t) {
     require(id){if(id==='child_process')return{spawn(...args){launches.push(args);return child;}};
       if(id==='./terminal-environment')return{terminalEnvironment:(_file,env)=>({...env})};return require(id);},
   });
-  const session=await module.exports.createTerminalSession({pluginDirectory:process.cwd(),file:'synthetic.exe',args:['literal prompt pointer'],options:{cwd:process.cwd()}});
+  const session=await module.exports.createTerminalSession(config);
   t.after(async()=>{session.disconnect();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
   return{state,child,launches,session};
 }
@@ -82,4 +82,14 @@ test('large Unicode pastes are sent in order without splitting characters or rep
   h.session.write(paste);h.session.write('tail');await received;
   assert.equal(h.state.input.join(''),paste+'tail');
   assert.ok(h.state.input.every(part=>Buffer.byteLength(JSON.stringify({data:part}))<65536));
+});
+
+test('independent transport retains literal Ubuntu launch configuration (child double)',async t=>{
+  const config={pluginDirectory:'/home/qa/Vault/.obsidian/plugins/auto-oc',file:'/bin/bash',
+    args:['literal $(no) café'],options:{cwd:'/home/qa/Page café',env:{PATH:'/usr/bin:/bin'},cols:107,rows:41,name:'xterm'}};
+  const h=await harness(t,config);
+  assert.equal(h.state.config.file,config.file);assert.deepEqual(h.state.config.args,config.args);
+  assert.equal(h.state.config.options.cwd,config.options.cwd);assert.equal(h.state.config.options.env.PATH,config.options.env.PATH);
+  assert.equal(h.state.config.options.cols,107);assert.equal(h.state.config.options.rows,41);
+  await h.session.kill();assert.equal(h.state.stops,1);assert.equal(h.launches.length,1);
 });

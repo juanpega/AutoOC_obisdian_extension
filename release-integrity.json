@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "version": "1.7.33",
+  "version": "1.7.34",
   "sha256": {
-    "main.js": "f23b54780eb5055ede87307d2c8f36e9a1f489e2463325bf7c8019b19ad193c3",
-    "manifest.json": "67141dbd96d21ec12499aef689e42e5be6aa72001422241779c251a08550f386",
+    "main.js": "8ce3831fd3d14f2c12c90ab2c6c4351c705dc6d9a84f0a467bfe36d82dcc775d",
+    "manifest.json": "095f7c66ba8cabede696bef43b1deb330d1741c4fff9f8724770b3fa6a8f413d",
     "styles.css": "12092f7424ee05cd7bab3ffa3446c04d21a55d19d727531a5b19151ba2464772",
-    "autooc-cli.cjs": "e75ebf9ecd84cdbd40a7f029e372520ad8554efdc8aa2e67a65741c61308d6b8",
-    "autooc-runtime.cjs": "2b7c2f6e43e531e8bfe47c7f4c464fc2aa7de2d59dbd00dfc2577ba2decf6063",
-    "skills/autooc-runtime/SKILL.md": "f3dbc9dfdf20d71a3b7b0072730d5ff5686c4de3e497f000d383db911af4940b"
+    "autooc-cli.cjs": "f64144f7bb8a34119217cbe44ab5bb28b61b6962d0b74246bf503ea0eb706733",
+    "autooc-runtime.cjs": "b14bbfc9f9ed51e13556813c9ea8132673e876a1fce1011620b0364637b44d6e",
+    "skills/autooc-runtime/SKILL.md": "3015708b7ecae100914aa40a29164548eb959b36a1804cf6b0f3ac361229d3b1"
   }
 }

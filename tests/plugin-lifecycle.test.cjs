@@ -55,6 +55,29 @@ async function engineUnavailable(p, loading, expected) {
   if(expected)assert.match(p.startupError, expected);
   else assert.equal(typeof p.startupError, 'string');
 }
+test('real settings persistence reopens archived Windows Pages twice without replay (mock Obsidian)',{timeout:15000},async t=>{
+  timers(t);
+  for(const proof of [false,true]) {
+    const f=fixture(t),file=path.join(f.directory,'data.json');
+    const config={tasks:[],workflows:[],workPages:[require('./helpers/archived-pages.cjs')(proof)],custom:{preserved:'synthetic'}};
+    const history=require('./helpers/copied-history.cjs')(f.runtime,config,
+      {pageId:config.workPages[0].id,workflowId:'@page:'+config.workPages[0].id+':workflow:portable'});
+    fs.writeFileSync(file,JSON.stringify(config));
+    for(let opening=1;opening<=2;opening++){
+      const p=f.create();delete p.loadSettings; // Exercise the installed bundle's actual settings path.
+      try{
+        await p.onload();assert.equal(p.ready,true,p.startupError);assert.equal(p.panelAvailable,true);
+        assert.deepEqual(p.settings.workPages,config.workPages);assert.deepEqual(p.settings.pageRuns,config.pageRuns);
+        await p.saveSettings(false);
+      }finally{await p.onunload();}
+      const saved=JSON.parse(fs.readFileSync(file));
+      assert.deepEqual(saved.workPages,config.workPages);assert.deepEqual(saved.pageRuns,config.pageRuns);
+      assert.deepEqual(saved.custom,config.custom);history.assertUnchanged(assert);
+      assert.equal(fs.existsSync(path.join(f.runtime,'execution.lock')),false);
+      assert.deepEqual(fs.readdirSync(f.runtime).filter(n=>/^[a-f0-9-]+\.json$/.test(n)),[history.state.runId+'.json']);
+    }
+  }
+});
 function timers(t){
   const old=global.window,st=global.setTimeout;const callbacks=[];
   global.window={setInterval:()=>1,clearInterval(){},setTimeout:fn=>{callbacks.push(fn);return 1;},clearTimeout(){}};
