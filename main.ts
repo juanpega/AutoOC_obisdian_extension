@@ -1754,6 +1754,9 @@ export default class AutoOCPlugin extends Plugin {
       if(row.pageId===pageId || !row.directory)return true;
       try {
         const proof=page.worktreeRemoval?.proof;
+        // Historical catalog locations cannot establish native session independence.
+        if(![row.directory,page.directory,...(proof ? [proof.directory,proof.repository,proof.commonDirectory,proof.gitDirectory] : [])]
+          .every(directory=>path.isAbsolute(directory)))return true;
         if(proof && proof.directory===page.directory && !fs.existsSync(page.directory)) {
           if(samePhysicalPath(row.directory,proof.repository))return false;
           const relative=path.relative(fs.realpathSync(row.directory),proof.directory);

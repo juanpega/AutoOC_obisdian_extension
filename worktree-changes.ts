@@ -1,4 +1,5 @@
 import {execFile} from "child_process";
+import * as path from "path";
 
 export interface WorktreeFile {
   path:string;
@@ -36,6 +37,7 @@ export function parseWorktreeStatus(text:string):WorktreeFile[] {
 
 /** Keep the leading index/worktree status spaces and NUL delimiters intact. */
 export function readWorktreeStatus(cwd:string,ignored=false):Promise<string> {
+  if(!path.isAbsolute(cwd))return Promise.reject(new Error("Git file review requires a native absolute path"));
   return new Promise((resolve,reject)=>execFile("git",["--no-optional-locks","-c","core.fsmonitor=false","status","--porcelain=v1","-z",
     "--untracked-files=all","--ignore-submodules=none",...(ignored?["--ignored=matching"]:[])],
     {cwd,encoding:"utf8",windowsHide:true,timeout:30000,maxBuffer:4*1024*1024},(error,stdout,stderr)=>{

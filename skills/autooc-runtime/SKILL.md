@@ -59,6 +59,33 @@ continuation or reconciliation checks before execution. Real Ubuntu/Obsidian
 opening observations must be recorded separately from synthetic startup fixtures,
 build results and ZIP integrity; those checks do not prove native GUI behavior.
 
+## Archived Windows Pages on Linux (development candidate)
+
+The archived-Page catalog fix is separate from the execution-journal portability
+validated in published **1.7.33**. That published build can read copied journals
+yet still reject an archived Page's Windows directory or removal-proof paths.
+Do not identify the fix by version number alone: verify artifact hashes.
+
+This candidate reads Windows drive-absolute paths on archived Pages, including
+deleted-Page history and valid completed worktree-removal evidence. It preserves
+the original strings, IDs, assignments and history; it does not migrate paths.
+Relative/drive-relative paths and inconsistent removal evidence remain invalid.
+Active Pages and terminal reservations retain native-path validation.
+
+Readability does not authorize execution, a terminal, restore, Git, removal,
+discard or recovery against the historical location. A Windows path is not a
+local Linux destination, even if a lookalike folder exists. Pending removal is
+retained for review, never automatically replayed. Native environment, ownership,
+session and current-review guards still apply.
+
+For a copied vault, consult the selected installed CLI's absolute `version` and
+`help`, then read-only `pages --vault ABS_VAULT`. Diagnose failures on synthetic
+copies; do not delete history, rewrite stored paths, erase locks or accept unknown
+effects merely to open the vault. Catalog/CLI tests and mocked lifecycle tests
+are distinct from real Ubuntu/Obsidian two-opening observations. Record the
+baseline and candidate artifact hashes, OS/app versions and actual native results
+separately; the journal result alone does not establish this catalog regression.
+
 ## Inicio: instalación, alcance y siguiente acción
 
 Esta guía acompaña al paquete; no activa un supervisor ni ejecuta workflows al

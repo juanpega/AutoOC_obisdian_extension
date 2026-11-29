@@ -955,10 +955,16 @@ function renderPageControls(parent:HTMLElement,app:App,host:WorkPagesHost,page:W
       host.assertPagesEditable();
       const current = {...selectWorkPage(host.settings,page.id)};
       if (current.worktreeRemoval) throw new Error("This worktree is unavailable. Keep its page history and link a new environment instead.");
-      await describePageFolder(current.directory,current.kind === "worktree");
+      if (!path.isAbsolute(current.directory) || current.repository !== undefined && !path.isAbsolute(current.repository))
+        throw new Error("Page operations require a native absolute path");
+      const observed = await describePageFolder(current.directory,current.kind === "worktree");
+      if (observed.directory !== current.directory || observed.kind !== current.kind ||
+          observed.repository !== current.repository || observed.branch !== current.branch)
+        throw new Error("Page repository or branch changed; review its environment before restoring it.");
       host.assertPagesEditable();
       const latest = selectWorkPage(host.settings,page.id);
-      if (latest.worktreeRemoval || latest.directory !== current.directory || latest.kind !== current.kind)
+      if (latest.worktreeRemoval || latest.directory !== current.directory || latest.kind !== current.kind ||
+          latest.repository !== current.repository || latest.branch !== current.branch || latest.archived !== current.archived)
         throw new Error("This page changed while its folder was checked. Review the page before restoring it.");
       await saveField(host,"workPages",host.settings.workPages!.map(p=>p.id===page.id?{...p,archived:false}:p));
       refresh();

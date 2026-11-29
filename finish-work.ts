@@ -47,12 +47,15 @@ export async function registrations(repository: string): Promise<Record<string,s
   })));
 }
 export function assertRemovalScope(page: WorkPage, protectedDirectories: string[], pages: WorkPage[]): void {
+  if(!path.isAbsolute(page.directory))throw new Error("Removal scope requires a native absolute path.");
   for (const target of protectedDirectories) {
+    if(!path.isAbsolute(target))throw new Error("Protected removal scope requires a native absolute path.");
     const resolved = exists(target) ? physicalPath(target) : path.resolve(target);
     if (within(page.directory,resolved)) throw new Error("This folder contains Main workspace or the AutoOC installation and cannot be removed.");
   }
   for (const other of pages) {
     if (other.id === page.id || other.worktreeRemoval?.status === "removed") continue;
+    if(!path.isAbsolute(other.directory))throw new Error(`Page "${other.name}" (${other.id}) has an unverifiable folder; removal scope requires a native absolute path. Keep the worktree.`);
     const resolved = exists(other.directory) ? physicalPath(other.directory) : path.resolve(other.directory);
     if (within(page.directory,resolved)) throw new Error("Another page uses this folder or a folder inside it. Keep the worktree.");
   }

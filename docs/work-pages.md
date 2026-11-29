@@ -6,6 +6,68 @@ Las definiciones de Tasks y WorkFlows siguen siendo compartidas.
 Todas aparecen automáticamente en cada página, con el mismo Dashboard de áreas que
 Main workspace. No hay que importar copias ni elegir cuáles enlazar.
 
+## Archived Windows paths on Linux (development candidate)
+
+An archived Page may retain its original Windows drive-absolute directory when
+the vault is copied to Linux. The candidate preserves that string, Page identity,
+assignments, requirement metadata and execution history, including deleted-Page
+history and consistent completed removal proof. It does not rewrite or restore
+the original environment. Invalid relative paths and malformed proofs still fail
+without replacing the saved catalog.
+
+Historical paths are data, not filesystem targets or permission to execute,
+launch a terminal, restore, run Git, remove or discard. Native-path, ownership and
+live-environment checks remain mandatory. Pending removal never automatically
+resumes on opening a vault; do not remove its proof, rewrite paths or delete
+history/locks as a workaround.
+
+Valid pending removal evidence is also readable on an archived Page, but still
+blocks deletion and does not make the Page runnable. Historical admission covers
+drive-absolute forms such as `C:\project\page` and `C:/project/page`, not
+drive-relative `C:project` paths. The proof's directory, repository and branch
+must still agree with the Page; admitting foreign path strings does not relax
+those consistency checks.
+
+An archived foreign Page whose resource ownership cannot be verified can also
+block preparation of another Page or removal of a native worktree. Directory
+admission and removal-scope checks reject that foreign claim before probing its
+path; they do not assume it is independent or release it merely because it is
+archived. Existing completed-removal exclusions remain unchanged. Keep the
+worktree when its removal scope cannot be verified; do not rewrite the historical
+Page or erase its reservations to make another operation proceed.
+
+Session review also keeps a listed session as a blocker when its directory, the
+selected Page directory or any removal-proof location is non-native. It does not
+probe those foreign locations to establish independence, even with completed
+removal evidence. A Main helper may therefore remain listed for a foreign
+archived Page; the independent-worktree exception requires verifiable native
+locations. Review the exact session through the supported controls and confirm
+its end only when actually established. Do not erase reservations or alter
+historical paths to clear the review.
+
+Finish review does not run fallback Git status against a non-native historical
+directory, including an archived folder or a worktree without removal proof.
+An unavailable diff or empty file list is not evidence that the historical folder
+is clean or eligible for removal. Native folder change previews remain available;
+ordinary folders still cannot be removed as worktrees.
+
+If a Page's stored directory, kind, repository, branch, archived state or removal
+state changes during execution, checkpoint publication rejects the changed
+context before physically resolving a replacement historical location or saving
+new Page progress against it. The durable checkpoint remains preserved. Review
+the exact attempt and changed Page; do not rewrite its identity or retry work
+automatically to clear this rejection.
+
+Published 1.7.33's Windows-origin **execution-journal** portability is a separate
+contract and did not establish archived-Page **catalog** portability. Verify
+candidate artifacts by hash, not the unchanged version number. Read-only installed
+CLI `pages --vault ABS_VAULT`, catalog round trips, mocked lifecycle reopen tests
+and real Ubuntu/Obsidian two-opening tests provide different evidence. Native
+results must identify the OS/app versions, baseline/candidate artifacts and both
+openings for archived fixtures with and without completed removal proof; a build
+or a copied journal alone is not native GUI verification. Test only synthetic
+vaults, never the original vault.
+
 ## Empezar una funcionalidad
 
 1. Activa **Settings → Execution → Git worktrees (developers)**.
@@ -102,10 +164,14 @@ areas. **Page executions** keeps its expanded/collapsed state. Unchanged regions
 are not rebuilt; focus stays on a surviving action or moves to an enabled Page
 control or the history summary if the focused action disappears.
 
-After **Restore page** validates the folder and saves successfully, the open
-Page's archived label and controls update in place. Failed validation or saving
-does not activate the Page. If its folder, kind or removal state changes during
-validation, review the Page before retrying. Pending or completed worktree removal
+After **Restore page** validates the native folder and saves successfully, the
+open Page's archived label and controls update in place. Stored directory and
+repository locations must be native absolute paths before inspection. The
+observed folder/kind and, for a worktree, repository/branch must match the stored
+identity. Failed validation or saving does not activate the Page. If its folder,
+kind, repository, branch, archived state or removal state changes during
+validation, review the Page before retrying; Restore does not rewrite metadata to
+force agreement. Pending or completed worktree removal
 keeps execution blocked and does not offer Restore; refresh never recreates a
 removed environment. This describes the development candidate, not a verified
 installed or published version.

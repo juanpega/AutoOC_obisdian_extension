@@ -6,6 +6,180 @@ const runtime=require('../autooc-runtime.cjs');
 const build=require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../work-pages.ts')],bundle:true,platform:'node',format:'cjs',write:false});
 const helper={exports:{}};new Function('require','module','exports',build.outputFiles[0].text)(require,helper,helper.exports);
 const pages=helper.exports;
+// Exercise the Linux path contract even when the developer host is Windows.
+const linuxHelper={exports:{}};
+new Function('require','module','exports',build.outputFiles[0].text)(
+  name=>name==='path'||name==='node:path'?path.posix:require(name),linuxHelper,linuxHelper.exports);
+const linuxPages=linuxHelper.exports,archivedPage=require('./helpers/archived-pages.cjs');
+test('Linux checkpoint re-read rejects changed Page identity before access or progress publication',async()=>{
+  await require('./helpers/page-identity-boundaries.cjs')({only:'checkpoint'});
+});
+test('native POSIX checkpoint and Restore identity boundaries preserve local lookalikes',{skip:process.platform==='win32'},()=>{
+  execFileSync(process.execPath,[path.join(__dirname,'helpers/page-identity-boundaries.cjs'),'--native'],{encoding:'utf8',timeout:60000});
+});
+test('Linux catalog round trips archived Windows Pages and completed removal proof without rewriting history',()=>{
+  for(const proof of [false,true])for(const deleted of [false,true]) {
+    const page=archivedPage(proof),settings={custom:{preserved:1},workPages:deleted?[]:[page],
+      deletedWorkPages:deleted?[{page,deletedAt:'2026-11-28T00:00:00.000Z'}]:[],
+      pageRuns:[{pageId:page.id,sourceId:'portable',task:false,runId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        workflowId:'@page:'+page.id+':workflow:portable',name:'Historical run',phase:'completed',
+        revision:2,createdAt:'2026-11-27T00:00:00.000Z',uncertain:false}]};
+    const original=JSON.stringify(settings);
+    for(let opening=0;opening<2;opening++) {
+      const loaded=JSON.parse(original);linuxPages.validateWorkPages(loaded);
+      assert.equal(JSON.stringify(loaded),original);
+      assert.deepEqual(JSON.parse(JSON.stringify(loaded)),settings);
+      if(!deleted)assert.equal(linuxPages.summarizeWorkPages(loaded,'/synthetic/vault')[1].directory,page.directory);
+    }
+  }
+});
+test('Linux historical admission retains relative-path, active-Page and proof consistency rejection',()=>{
+  const page=archivedPage(true);
+  for(const directory of ['C:/synthetic/archive','d:\\synthetic\\archive']) {
+    assert.doesNotThrow(()=>linuxPages.validateWorkPages({workPages:[{...page,directory,worktreeRemoval:undefined}]}));
+  }
+  for(const directory of ['relative/worktree','C:relative','\\root-relative','C:\\bad\0path']) {
+    const bad={...page,directory,worktreeRemoval:undefined};
+    assert.throws(()=>linuxPages.validateWorkPages({workPages:[bad]}),/Invalid work page/);
+  }
+  assert.throws(()=>linuxPages.validateWorkPages({workPages:[{...page,archived:false,worktreeRemoval:undefined}]}),/Invalid work page/);
+  for(const key of ['directory','repository','commonDirectory','gitDirectory','branch']) {
+    const bad=JSON.parse(JSON.stringify(page));bad.worktreeRemoval.proof[key]='relative';
+    assert.throws(()=>linuxPages.validateWorkPages({workPages:[bad]}),/Invalid worktree removal evidence/);
+  }
+  for(const key of ['directory','repository','branch']) {
+    const bad=JSON.parse(JSON.stringify(page));bad.worktreeRemoval.proof[key]=key==='branch'?'feat/other':'D:\\different\\absolute';
+    assert.throws(()=>linuxPages.validateWorkPages({workPages:[bad]}),/Invalid worktree removal evidence/);
+  }
+  assert.throws(()=>linuxPages.validateWorkPages({pageTerminalClaims:[{id:'terminal',pageId:page.id,
+    directory:page.directory,createdAt:'2026-11-27T00:00:00.000Z'}]}),/Invalid page terminal reservations/);
+  for(const field of ['token','ownerToken','requestedAt','completedAt']) {
+    const bad=JSON.parse(JSON.stringify(page));bad.worktreeRemoval[field]='bad';
+    assert.throws(()=>linuxPages.validateWorkPages({workPages:[bad]}),/Invalid worktree removal evidence/);
+  }
+});
+test('Linux operations reject historical paths before resolving, probing or spawning Git',async()=>{
+  const page=archivedPage(true),before=JSON.stringify(page);
+  assert.throws(()=>linuxPages.pageResourcePath(page.directory),/native absolute/);
+  await assert.rejects(linuxPages.verifyWorkPageEnvironment(page),/native absolute/);
+  await assert.rejects(linuxPages.gitIn(page.directory,['status']),/native absolute/);
+  await assert.rejects(linuxPages.pageChanges(page),/native absolute/);
+  assert.equal(JSON.stringify(page),before);
+});
+test('Linux resume and reconcile reject foreign archived Pages before terminal overlap or identity probes',async()=>{
+  const esbuild=require('esbuild'),page=archivedPage(),calls=[];
+  const denied=location=>{calls.push(location);throw Error('Unexpected historical filesystem access');};
+  denied.native=denied;
+  const module={exports:{}};
+  new Function('require','module','exports',build.outputFiles[0].text)(name=>
+    name==='path'?path.posix:name==='fs'?{...fs,realpathSync:denied,statSync:denied,lstatSync:denied}:
+    name==='child_process'?{...require(name),execFile:denied}:require(name),module,module.exports);
+  const config={tasks:[],workflows:[],workPages:[page],pageRuns:[],
+    pageTerminalClaims:[{id:'local-terminal',pageId:'main',directory:'/synthetic/local',createdAt:'2026-11-27T00:00:00.000Z'}]};
+  const before=JSON.stringify(config),admission={exports:{}};
+  const stubs={
+    './work-pages':module.exports,
+    './installed-workflow-location':{resolveInstalledWorkflowLocation:()=>({runtimeDirectory:'/synthetic/runtime',configurationFile:'/synthetic/data.json'}),ensureInstalledWorkflowRuntime(){}},
+    './path-identity':{physicalPath:p=>p},
+    './execution-coordinator':{executionCoordinator:()=>({knows:()=>false,admit:denied})},
+    './catalog-transaction':{catalogTransaction:async(file,fn)=>fn()},
+    fs:{existsSync:()=>false,mkdirSync(){}},path:path.posix
+  };
+  const source=esbuild.transformSync(fs.readFileSync(path.join(__dirname,'../page-workflow.ts'),'utf8'),{loader:'ts',format:'cjs'}).code;
+  new Function('require','module','exports',source)(name=>stubs[name]||(name.startsWith('./')?{}:require(name)),admission,admission.exports);
+  for(const reconcile of [false,true]) {
+    await assert.rejects(admission.exports.runPageWorkflow({
+      pageId:page.id,workflowId:'portable',resumeRunId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',reconcile,
+      vault:'/synthetic',lease:{directory:'/synthetic/runtime',assertOwned(){}},
+      catalogWriter:{loadAsync:async()=>config}
+    }),/native absolute/);
+    assert.deepEqual(calls,[]);assert.equal(JSON.stringify(config),before);
+  }
+});
+test('POSIX installed resume and reconcile never probe a foreign Page or its local lookalike',{skip:process.platform==='win32'},()=>{
+  execFileSync(process.execPath,[path.join(__dirname,'helpers/foreign-page-admission.cjs'),path.join(__dirname,'../autooc-runtime.cjs')],{stdio:'pipe'});
+});
+test('Linux mixed-Page ownership and removal review reject foreign claims without filesystem or Git probes',async()=>{
+  const foreign=archivedPage(),calls=[],processes=[];
+  const observed=p=>typeof p==='string' && p.includes('C:');
+  const check=(name,p)=>{if(observed(p)){calls.push([name,p]);throw Error('Foreign filesystem probe');}};
+  const realpath=p=>{check('realpathSync',p);return p;};realpath.native=realpath;
+  const filesystem={...fs,realpathSync:realpath,
+    lstatSync(p){check('lstatSync',p);return {isDirectory:()=>true,isSymbolicLink:()=>false};},
+    statSync(p){check('statSync',p);return {isDirectory:()=>true};}};
+  const load=file=>{
+    const text=require('esbuild').buildSync({entryPoints:[path.join(__dirname,'..',file)],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
+    const module={exports:{}};
+    new Function('require','module','exports',text)(name=>name==='path'?path.posix:name==='fs'?filesystem:
+      name==='child_process'?{...require(name),execFile(){processes.push('git');throw Error('Unexpected Git');}}:require(name),module,module.exports);
+    return module.exports;
+  };
+  const guarded=load('work-pages.ts'),finish=load('finish-work.ts');
+  const native={id:'native',name:'Native worktree',objective:'',kind:'worktree',directory:'/synthetic/native',
+    repository:'/synthetic/repository',branch:'feat/native',workflowIds:[],taskIds:[]};
+  for(const other of [foreign,{...archivedPage(true),worktreeRemoval:{...archivedPage(true).worktreeRemoval,status:'pending'}}]) {
+    const settings={workPages:[native,other]},before=JSON.stringify(settings);
+    guarded.validateWorkPages(settings);
+    for(const target of [undefined,'/synthetic/new']) {
+      assert.throws(()=>guarded.assertPageDirectoryAvailable(settings,target),e=>e.code==='PAGE_DIRECTORY_UNAVAILABLE' && e.pageId===other.id);
+      assert.deepEqual(calls,[],'Directory admission must not probe foreign claims');
+    }
+    await assert.rejects(finish.inspectWorktreeRemoval(native,[],settings.workPages),/native absolute/);
+    assert.deepEqual(calls,[],'Native removal review must not probe foreign claims');
+    assert.deepEqual(processes,[]);
+    assert.equal(JSON.stringify(settings),before);
+  }
+  assert.throws(()=>finish.assertRemovalScope(foreign,[],[foreign]),/native absolute/);
+  assert.throws(()=>finish.assertRemovalScope(native,[foreign.directory],[native]),/native absolute/);
+  assert.deepEqual(calls,[]);
+  // Local claims, including pending removal, must still reserve descendants.
+  for(const worktreeRemoval of [undefined,{status:'pending'}]) {
+    const child={...native,id:'child',directory:'/synthetic/native/child',worktreeRemoval};
+    assert.throws(()=>finish.assertRemovalScope(native,[],[native,child]),/Another page uses/);
+  }
+  finish.assertRemovalScope(native,[],[native,{...foreign,worktreeRemoval:{status:'removed'}}]);
+});
+test('POSIX mixed-Page installed removal and directory admission preserve a real local lookalike',{skip:process.platform==='win32'},t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'autooc-ownership-source-')),file=path.join(root,'work-pages.cjs');
+  t.after(()=>{assert.match(path.basename(root),/^autooc-ownership-source-/);fs.rmSync(root,{recursive:true,force:true});});
+  fs.writeFileSync(file,build.outputFiles[0].text);
+  execFileSync(process.execPath,[path.join(__dirname,'helpers/foreign-page-ownership.cjs'),path.join(__dirname,'../main.js'),file],{stdio:'pipe'});
+});
+test('Linux historical and pending removal records grant no filesystem, Git, restore or discard authority',async()=>{
+  let effects=0;
+  const denied=()=>{effects++;throw Error('Historical location reached an operating-system boundary');};
+  const guardedFs={...fs,lstatSync:denied,statSync:denied,realpathSync:denied};
+  const load=file=>{
+    const built=require('esbuild').buildSync({entryPoints:[path.join(__dirname,'..',file)],bundle:true,platform:'node',format:'cjs',write:false});
+    const module={exports:{}};
+    new Function('require','module','exports',built.outputFiles[0].text)(name=>{
+      if(name==='path')return path.posix;
+      if(name==='fs')return guardedFs;
+      if(name==='child_process')return {...require(name),execFile:denied,execFileSync:denied};
+      return require(name);
+    },module,module.exports);
+    return module.exports;
+  };
+  const guardedPages=load('work-pages.ts'),finish=load('finish-work.ts'),discard=load('discard-work.ts');
+  for(const status of ['removed','pending']) {
+    const page=archivedPage(true);page.worktreeRemoval.status=status;
+    const before=JSON.stringify(page);
+    guardedPages.validateWorkPages({workPages:[page]});
+    assert.equal(guardedPages.summarizeWorkPages({workPages:[page]},'/synthetic')[1].worktreeRemoval,status);
+    assert.throws(()=>guardedPages.pageResourcePath(page.directory),/native absolute/);
+    await assert.rejects(guardedPages.verifyWorkPageEnvironment(page),/native absolute/);
+    await assert.rejects(guardedPages.describePageFolder(page.directory,page.kind==='worktree'),/absolute folder/); // Restore's actual check.
+    await assert.rejects(guardedPages.gitIn(page.directory,['status']),/native absolute/);
+    await assert.rejects(finish.inspectWorktreeRemoval(page,[],[page]),/absolute/);
+    await assert.rejects(finish.inspectRemovalOutcome(page.worktreeRemoval.proof),/absolute/);
+    await assert.rejects(discard.inspectDiscardOutcome({...page.worktreeRemoval.proof,
+      discard:{treeHash:'c'.repeat(64),comparisonBase:'d'.repeat(40)}}),/absolute/);
+    const review=await discard.reviewWorkPageDiscard(page,[],[page]);
+    assert.ok(review.blockers.length);assert.equal(review.proof,undefined);
+    assert.equal(JSON.stringify(page),before);
+  }
+  assert.equal(effects,0,'Admission and rejected operations must never reach filesystem/Git boundaries');
+});
 test('archived deletion permits only resolved non-uncertain history and completed removal evidence',()=>{
   const page={id:'p',archived:true};
   for(const phase of ['completed','failed','abandoned']){

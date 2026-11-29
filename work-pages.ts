@@ -35,6 +35,10 @@ export interface WorkPageSettings {
   pageTerminalClaims?: PageTerminalClaim[]; worktreeNoticeDismissed?: string[];
 }
 
+/** Historical catalog admission is not permission to use a location on this host. */
+function catalogAbsolutePath(directory:string, archived:boolean):boolean {
+  return path.isAbsolute(directory) || archived && /^[a-zA-Z]:[\\/]/.test(directory) && !directory.includes("\0");
+}
 export function validateWorkPages(settings: WorkPageSettings): void {
   if (settings.worktreesEnabled !== undefined && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
   if (settings.workPages !== undefined && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
@@ -47,7 +51,7 @@ export function validateWorkPages(settings: WorkPageSettings): void {
   for (const page of [...(settings.workPages || []),...(settings.deletedWorkPages || []).map(entry=>entry.page)]) {
     if (!page || !/^[a-zA-Z0-9-]{1,80}$/.test(page.id) || ["main", "general"].includes(page.id) || ids.has(page.id) ||
         typeof page.name !== "string" || !page.name.trim() || typeof page.objective !== "string" ||
-        typeof page.directory !== "string" || !path.isAbsolute(page.directory) || !["folder", "worktree"].includes(page.kind) ||
+        typeof page.directory !== "string" || !catalogAbsolutePath(page.directory,page.archived===true) || !["folder", "worktree"].includes(page.kind) ||
         !Array.isArray(page.workflowIds) || !Array.isArray(page.taskIds) || [...page.workflowIds, ...page.taskIds].some(id => typeof id !== "string" || !id)) {
       throw new Error("Invalid work page; existing data has been preserved");
     }
@@ -63,7 +67,7 @@ export function validateWorkPages(settings: WorkPageSettings): void {
         typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) ||
         typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) ||
         removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) ||
-        !removal.proof || ["directory","repository","commonDirectory","gitDirectory"].some(key=>typeof (removal.proof as any)[key] !== "string" || !path.isAbsolute((removal.proof as any)[key])) ||
+        !removal.proof || ["directory","repository","commonDirectory","gitDirectory"].some(key=>typeof (removal.proof as any)[key] !== "string" || !catalogAbsolutePath((removal.proof as any)[key],page.archived===true)) ||
         ["branch","head","directoryIdentity","gitIdentity"].some(key=>typeof (removal.proof as any)[key] !== "string" || !(removal.proof as any)[key]) ||
         removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
       throw new Error("Invalid worktree removal evidence; existing data has been preserved");
@@ -122,6 +126,7 @@ export class PageDirectoryError extends Error {
 }
 /** Resolve existing ancestry without treating a dangling link or denied probe as absence. */
 export function pageResourcePath(directory:string):string {
+  if(!path.isAbsolute(directory))throw new Error("Page resources require a native absolute path");
   let current=path.resolve(directory);
   const missing:string[]=[];
   for(;;) {
@@ -153,6 +158,7 @@ export function assertPageDirectoryAvailable(settings:WorkPageSettings,directory
     if(page.id===exceptId || page.archived===true && page.worktreeRemoval?.status==="removed")continue;
     let resolved:string;
     try {
+      if(!path.isAbsolute(page.directory))throw new Error("Page ownership requires a native absolute path");
       resolved=target===undefined ? physicalPath(page.directory) : pageResourcePath(page.directory);
       if(target===undefined && !fs.statSync(resolved).isDirectory())throw new Error("Not a directory");
     }
@@ -224,6 +230,7 @@ export function assertNoPageTerminal(settings: WorkPageSettings, directory: stri
   }
 }
 export function gitIn(directory: string, args: string[]): Promise<string> {
+  if(!path.isAbsolute(directory))return Promise.reject(new Error("Page Git operations require a native absolute path"));
   return new Promise((resolve, reject) => execFile("git", ["-c", "safe.directory=" + directory.replace(/\\/g, "/"), ...args],
     { cwd: directory, encoding: "utf8", windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
     (error, stdout, stderr) => error ? reject(Object.assign(new Error("Git: " + String(stderr || error.message).trim()), {gitExitCode: error.code})) : resolve(stdout.trim())));
@@ -322,6 +329,7 @@ export async function describePageFolder(directory: string, worktree: boolean): 
 
 /** Shared by workflow execution and new manual CLI sessions; never changes Git state. */
 export async function verifyWorkPageEnvironment(page: WorkPage): Promise<void> {
+  if(!path.isAbsolute(page.directory) || page.repository!==undefined && !path.isAbsolute(page.repository))throw new Error("Page operations require a native absolute path");
   if (physicalPath(page.directory) !== page.directory || !fs.statSync(page.directory).isDirectory()) throw new Error("Page folder is unavailable or changed");
   if(page.requirementFile){
     validateWorkPages({workPages:[page]});regularPath(page.directory,".autooc/requirement.md");
