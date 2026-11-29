@@ -278,7 +278,8 @@ test('the actual shipped creator prompt contains a valid example for each engine
     assert.match(prompt,/interrupting follow does not cancel the run/);
     assert.match(prompt,/queued with created:false/);
     assert.match(prompt,/CLI request fields, not new task\/workflow schema fields/);
-    assert.match(prompt,/macOS Intel\/Apple Silicon/);assert.match(prompt,/Linux integrated PTY is not available/);
+    assert.match(prompt,/macOS Intel\/Apple Silicon/);assert.match(prompt,/Ubuntu x64/);
+    assert.match(prompt,/Linux ARM64 is unavailable/);assert.doesNotMatch(prompt,/Linux integrated PTY is not available/);
     assert.match(prompt,/Do not include model IDs in the JSON/);
     assert.match(prompt,/workflow-local alias, not its identity or a cached task name/);
     assert.match(prompt,/Omit the step name unless a distinct alias is useful/);

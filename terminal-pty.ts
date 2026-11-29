@@ -73,27 +73,37 @@ interface WindowsPty110 {
 // Pin de confianza del codigo, NO obtenido del registro durante la instalacion.
 export const TERMINAL_SUPPORT = Object.freeze({
     package: 'node-pty',
-    version: '1.1.0',
+    version: process.platform === 'linux' ? '1.2.0-beta.18' : '1.1.0',
     license: 'MIT',
-    url: 'https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz',
-    integrity: 'sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==',
+    url: process.platform === 'linux'
+        ? 'https://registry.npmjs.org/node-pty/-/node-pty-1.2.0-beta.18.tgz'
+        : 'https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz',
+    integrity: process.platform === 'linux'
+        ? 'sha512-3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg=='
+        : 'sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==',
 });
 
 // Both Darwin architectures are shipped together: Obsidian and the independent
 // Node host can have different architectures when Rosetta is in use.
 function supportDirectory(): string {
+    if (process.platform === 'linux') return 'node-pty-1.2.0-beta.18-linux-x64';
     return process.platform === 'darwin' ? 'node-pty-1.1.0-darwin' : 'node-pty-1.1.0-win32-x64';
 }
 const DARWIN_FILES = ['darwin-arm64', 'darwin-x64'].flatMap(host =>
     [`prebuilds/${host}/pty.node`, `prebuilds/${host}/spawn-helper`]);
+// Complete runtime dependency closure of the pinned beta's POSIX entry point.
+// Linux uses forkpty in pty.node; spawn-helper is shipped/used only on Darwin.
+const LINUX_FILES = ['package.json', 'LICENSE', 'lib/index.js', 'lib/utils.js',
+    'lib/unixTerminal.js', 'lib/terminal.js', 'lib/eventEmitter2.js', 'prebuilds/linux-x64/pty.node'];
 const ARCHIVE = 'source.tgz';
 const MAX_DOWNLOAD = 48 * 1024 * 1024;
 const MAX_UNPACKED = 96 * 1024 * 1024;
 
 function supportedHost(): void {
     if (!(process.platform === 'win32' && process.arch === 'x64') &&
+        !(process.platform === 'linux' && process.arch === 'x64') &&
         !(process.platform === 'darwin' && ['x64', 'arm64'].includes(process.arch))) {
-        throw new Error(`Terminal PTY: soporta Windows x64 y macOS Intel/Apple Silicon; host ${process.platform}/${process.arch}. No se descargara ni compilara otro binario.`);
+        throw new Error(`Terminal PTY: soporta Windows x64, macOS Intel/Apple Silicon y Ubuntu x64; host ${process.platform}/${process.arch}. Linux ARM64 no disponible; usa un destino externo. No se descargara ni compilara otro binario.`);
     }
     const version = release().split('.').map(Number);
     // node-pty 1.1.0 usa este umbral para seleccionar ConPTY, incluso con useConpty.
@@ -187,7 +197,8 @@ async function contents(archive: Buffer): Promise<Map<string, Buffer>> {
             throw new Error('Terminal PTY: formato tar no admitido; no se extraeran enlaces ni rutas arbitrarias.');
         }
         const relative = name.slice('package/'.length);
-        const selected = relative === 'package.json' || relative === 'LICENSE' ||
+        const selected = process.platform === 'linux' ? LINUX_FILES.includes(relative) :
+            relative === 'package.json' || relative === 'LICENSE' ||
             (relative.startsWith('lib/') && relative.endsWith('.js') && !relative.endsWith('.test.js')) ||
             (process.platform === 'darwin' ? DARWIN_FILES.includes(relative) :
             relative === 'deps/winpty/LICENSE' ||
@@ -200,10 +211,11 @@ async function contents(archive: Buffer): Promise<Map<string, Buffer>> {
         }
         offset += 512 + Math.ceil(size / 512) * 512;
     }
-    for (const required of ['package.json', 'LICENSE', 'lib/index.js', ...(process.platform === 'darwin'
+    for (const required of (process.platform === 'linux' ? LINUX_FILES :
+        ['package.json', 'LICENSE', 'lib/index.js', ...(process.platform === 'darwin'
         ? ['lib/unixTerminal.js', ...DARWIN_FILES] : ['lib/worker/conoutSocketWorker.js',
         'prebuilds/win32-x64/conpty.node', 'prebuilds/win32-x64/conpty/conpty.dll',
-        'prebuilds/win32-x64/conpty/OpenConsole.exe'])]) {
+        'prebuilds/win32-x64/conpty/OpenConsole.exe'])])) {
         if (!result.has(required)) throw new Error(`Terminal PTY: paquete incompleto, falta ${required}.`);
     }
     const metadata = JSON.parse(result.get('package.json')!.toString('utf8'));
@@ -333,6 +345,14 @@ export async function loadTerminalPty(pluginDirectory: string): Promise<Terminal
             return createPosixTerminalBackend(nativeRequire(path.join(directory, 'lib/index.js')));
         } catch (error) {
             throw new Error(`Terminal PTY: no se pudo cargar el soporte macOS ${process.arch} (Node ${process.versions.node}, N-API ${process.versions.napi}). Comprueba Node.js 18+ y los permisos de spawn-helper. No se intentara node-gyp. ${String(error)}`);
+        }
+    }
+    if (process.platform === 'linux') {
+        try {
+            nativeRequire(path.join(directory, 'prebuilds/linux-x64/pty.node'));
+            return createPosixTerminalBackend(nativeRequire(path.join(directory, 'lib/index.js')));
+        } catch (error) {
+            throw new Error(`Terminal PTY: no se pudo cargar el soporte Ubuntu x64 (Node ${process.versions.node}, N-API ${process.versions.napi}). Comprueba Node.js 18+, glibc y la arquitectura x64 del host independiente. Linux no usa spawn-helper. No se intentara node-gyp. ${String(error)}`);
         }
     }
     let conpty: unknown;
