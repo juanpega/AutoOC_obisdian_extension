@@ -1,0 +1,34 @@
+name: QA 78 - exact Windows distribution
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  distribution:
+    if: github.head_ref == 'qa/78-windows-1735'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: qa-tools
+      - uses: actions/checkout@v4
+        with:
+          ref: fbafcec8642b63cff6ff5dfa1aa5faab47d2266f
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.2
+      - name: Materialize published Git blobs without checkout conversion or build
+        working-directory: candidate
+        run: |
+          git config core.autocrlf false
+          git checkout-index -a -f
+          node scripts/package-release.mjs
+      - name: Verify exact archive and autonomous workflow in a fresh synthetic vault
+        working-directory: candidate
+        run: node ../qa-tools/qa/temporary-windows-rc.cjs
