@@ -7155,7 +7155,7 @@ var require_manifest = __commonJS({
     module2.exports = {
       id: "auto-oc",
       name: "AutoOC \u2014 OpenCode Task Scheduler",
-      version: "1.7.34",
+      version: "1.7.35",
       minAppVersion: "1.0.0",
       description: "Schedule and run OpenCode CLI tasks and visual workflows from Obsidian.",
       author: "JuanPe",
@@ -21107,12 +21107,14 @@ async function executeTimedWorkflow(options) {
       return resumed.snapshot();
     }
     const journal = await catalogTransaction(lease.directory + "/journal-admission", async () => {
-      var _a2, _b2, _c2;
+      var _a2, _b2, _c2, _d2;
       for (const file of fs41.readdirSync(lease.directory)) {
         if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
         if (fs41.lstatSync(lease.directory + "/" + file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
-        const prior = JSON.parse(fs41.readFileSync(lease.directory + "/" + file, "utf8"));
-        ExecutionJournal.open(lease, file.slice(0, -5), prior.definitionHash);
+        const prior = readExecutionCheckpoint(lease.directory, file.slice(0, -5));
+        if (prior.disposition && (prior.workflowId === definition.workflow.id || ((_a2 = options.dependentRunIds) == null ? void 0 : _a2.includes(prior.runId)))) {
+          assertDispositionApplicable(lease.directory, prior);
+        }
         const resolved = prior.phase === "abandoned" || prior.disposition || ["completed", "failed"].includes(prior.phase) && !checkpointUncertainties(prior).length;
         if (prior.runId !== options.resumeRunId && !resolved && !admission.permitsPending(prior)) {
           throw new Error(`Previous execution requires continuation or reconciliation (run ${prior.runId}, workflow ${prior.workflowId}, step ${prior.nextStepId}). No new task was started.`);
@@ -21136,12 +21138,12 @@ async function executeTimedWorkflow(options) {
           if (visited.has(id2)) continue;
           visited.add(id2);
           const i = steps.findIndex((s) => s.id === id2), step = steps[i];
-          if (!step || step.stepKind !== "code" || previous.some((s) => s.stepId === id2) || ((_a2 = plan.scopes.get(id2)) == null ? void 0 : _a2.boundary) || ((_b2 = definition.workflows) == null ? void 0 : _b2.length))
+          if (!step || step.stepKind !== "code" || previous.some((s) => s.stepId === id2) || ((_b2 = plan.scopes.get(id2)) == null ? void 0 : _b2.boundary) || ((_c2 = definition.workflows) == null ? void 0 : _c2.length))
             throw new Error("Recovery route leaves the pending Code steps");
           const edges = step.transitions || [];
           if (edges.some((t) => t.mode === "eval")) throw new Error("Recovery cannot invoke a provider");
           for (const edge of edges) {
-            if (edge.mode === "conditional" && !edge.forceContinue && ((_c2 = edge.condition) == null ? void 0 : _c2.trim()) === "false") continue;
+            if (edge.mode === "conditional" && !edge.forceContinue && ((_d2 = edge.condition) == null ? void 0 : _d2.trim()) === "false") continue;
             if (steps.findIndex((s) => s.id === edge.toStepId) <= i) throw new Error("Recovery requires forward-only Code routes");
             pending.push(edge.toStepId);
           }
@@ -21602,9 +21604,10 @@ async function runPageWorkflow(options) {
       if (terminal2.destination === "integrated" && !terminal2.launch && definition2.tasks.some(interactivePageTask)) throw new Error("Integrated CLI tasks need the open Obsidian plugin");
       admission = coordinator.admit(definition2, page2.directory, options.resumeRunId, { directory: physicalPath(page2.directory), worktree: page2.kind === "worktree" });
       if (((_a2 = config.pageTerminalClaims) == null ? void 0 : _a2.length) && admission.resources.exclusive) throw new Error("Exclusive execution must wait for page terminals to finish.");
-      return { page: { ...page2 }, sourceId: sourceId2, task: task2, definition: definition2, terminal: terminal2, historyPolicy: captureExecutionHistoryPolicy(config, location) };
+      const dependentRunIds2 = (config.pageRuns || []).filter((run2) => run2.pageId === page2.id).map((run2) => run2.runId);
+      return { page: { ...page2 }, sourceId: sourceId2, task: task2, definition: definition2, terminal: terminal2, dependentRunIds: dependentRunIds2, historyPolicy: captureExecutionHistoryPolicy(config, location) };
     });
-    const { page, sourceId, task, definition, terminal, historyPolicy } = prepared;
+    const { page, sourceId, task, definition, terminal, dependentRunIds, historyPolicy } = prepared;
     let activeRunId = options.resumeRunId;
     if (terminal.launch) {
       const launch = terminal.launch;
@@ -21638,6 +21641,7 @@ async function runPageWorkflow(options) {
       admission,
       timing: options.timing,
       historyPolicy,
+      dependentRunIds,
       resumeRunId: options.resumeRunId,
       reconcile: options.reconcile,
       maxSteps: options.maxSteps,
@@ -21980,9 +21984,15 @@ async function runInstalledWorkflow(options) {
         }
       }
       admission = coordinator == null ? void 0 : coordinator.admit(definition2, vault, options.resumeRunId);
-      return { definition: definition2, replaceCompletedRunId: replaceCompletedRunId2, terminal: terminal2, historyPolicy: captureExecutionHistoryPolicy(config, location) };
+      const selectedWorkflows = /* @__PURE__ */ new Set([definition2.workflow.id, ...(definition2.workflows || []).map((w) => w.id)]);
+      const selectedTasks = new Set(definition2.tasks.map((t) => t.id));
+      const dependentRunIds2 = [matches[0], ...config.tasks.filter((t) => selectedTasks.has(t.id)), ...config.workflows.filter((w) => selectedWorkflows.has(w.id))].map((item) => {
+        var _a3;
+        return (_a3 = item.runtimeExecution) == null ? void 0 : _a3.runId;
+      }).filter((id2) => typeof id2 === "string");
+      return { definition: definition2, replaceCompletedRunId: replaceCompletedRunId2, dependentRunIds: dependentRunIds2, terminal: terminal2, historyPolicy: captureExecutionHistoryPolicy(config, location) };
     });
-    const { definition, replaceCompletedRunId, terminal, historyPolicy } = prepared;
+    const { definition, replaceCompletedRunId, dependentRunIds, terminal, historyPolicy } = prepared;
     const presentation = executionPresentation(definition.workflow, options.taskId);
     let activeRunId = options.resumeRunId;
     const acknowledged = activeRunId ? readStopRequest(runtimeDirectory, activeRunId) : void 0;
@@ -22011,6 +22021,7 @@ async function runInstalledWorkflow(options) {
         admission,
         timing: options.timing,
         historyPolicy,
+        dependentRunIds,
         publicationRecovery: options.publicationRecovery,
         resumeRunId: options.resumeRunId,
         reconcile: options.reconcile,

@@ -115,6 +115,28 @@ If support is missing, use the explicit install action; opening a Page does not 
 
 Solo las sesiones cuya salida al navegador se haya confirmado sobreviven a la descarga del plugin. Cerrar la pestaña del navegador desconecta la vista, no detiene el proceso; conserva la pestaña o su URL para volver a acceder. Usa **Detener sesión** para terminarlo. Si la apertura falla, mantén Obsidian abierto y vuelve a usar **↗**: no lances otra tarea. Las sesiones iniciadas con la arquitectura anterior no se transfieren en caliente; tampoco hay reintegración automática tras recargar el plugin. Esta capacidad en las fuentes no acredita instalación, publicación ni validación visual en Obsidian.
 
+## Saved integrated CLI tasks and copied history (development candidate)
+
+On Ubuntu, launch a saved interactive CLI task with **Integrated in Obsidian**
+selected using **Tasks → ▶** or a Page's **Run task here**. Unrelated, valid
+Windows-origin disposition history no longer blocks a new attempt with
+`Disposition installation identity changed`: admission inspects that history
+without operationally opening the old run. The attempt gets its own run identity
+and uses the selected task/Page working directory.
+
+This is not permission to resume or replace historical work, reuse its resources,
+or release retained reservations. Preserve journals, snapshots and locks when a
+continuity or ownership check blocks execution; do not delete history to launch.
+A disposition needed to replace a selected/referenced binding or reuse the same
+Page must still match the physical installation; a new run or source ID does not
+make a foreign decision applicable.
+A completed launch acknowledgement proves only that the terminal opened. Verify
+visible input/output and actual exit separately. Confirm session-claim cleanup;
+zero live terminals does not prove the global engine is idle or authorize recovery.
+See the [runtime guide](skills/autooc-runtime/SKILL.md#new-saved-integrated-cli-tasks-with-copied-history-development-candidate)
+for the admission and historical-authority boundary. This describes the development
+candidate, not availability in a published package.
+
 ## Create from a description
 
 In **New Task** and **New Workflow**, **Create with AI** opens a form where you describe the objective and choose an engine and model. It uses the integrated **WF Builder Prompt** and the configured CLI session; generation can be canceled.

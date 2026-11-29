@@ -128,9 +128,14 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
     }
   }
   admission=coordinator?.admit(definition,vault,options.resumeRunId);
-  return {definition,replaceCompletedRunId,terminal,historyPolicy:captureExecutionHistoryPolicy(config,location)};
+  // Include referenced task/workflow bindings, not only the root being replaced.
+  const selectedWorkflows = new Set([definition.workflow.id,...(definition.workflows || []).map(w=>w.id)]);
+  const selectedTasks = new Set(definition.tasks.map(t=>t.id));
+  const dependentRunIds = [matches[0],...config.tasks.filter((t:any)=>selectedTasks.has(t.id)),...config.workflows.filter((w:any)=>selectedWorkflows.has(w.id))]
+    .map((item:any)=>item.runtimeExecution?.runId).filter((id:unknown):id is string=>typeof id==="string");
+  return {definition,replaceCompletedRunId,dependentRunIds,terminal,historyPolicy:captureExecutionHistoryPolicy(config,location)};
   });
-   const {definition,replaceCompletedRunId,terminal,historyPolicy}=prepared;
+   const {definition,replaceCompletedRunId,dependentRunIds,terminal,historyPolicy}=prepared;
   const presentation=executionPresentation(definition.workflow,options.taskId);
   // Only the frozen selected definition is needed while the host is suspended.
   // Do not retain unrelated large workflows through every checkpoint.
@@ -152,7 +157,7 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
   timer.unref?.();
   try {
   const result = await runCodeWorkflowHost({
-    definition, runtimeDirectory, vaultBase:vault, admission,timing:options.timing,historyPolicy,
+    definition, runtimeDirectory, vaultBase:vault, admission,timing:options.timing,historyPolicy,dependentRunIds,
     publicationRecovery:options.publicationRecovery, resumeRunId:options.resumeRunId, reconcile:options.reconcile,
     maxSteps:options.maxSteps, signal:controller.signal, redact:options.redact,
     lease:options.lease || ownedLease,

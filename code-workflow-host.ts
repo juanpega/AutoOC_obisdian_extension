@@ -5,7 +5,7 @@ import { assertWorkflowDependencies } from "./retired-dependency";
 import { samePhysicalPath } from "./path-identity";
 import * as fs from "fs";
 import { acquireExecutionLease, type ExecutionLease } from "./execution-lease";
-import { ExecutionJournal, checkpointUncertainties, type RunCheckpoint } from "./execution-journal";
+import { ExecutionJournal, readExecutionCheckpoint, checkpointUncertainties, assertDispositionApplicable, type RunCheckpoint } from "./execution-journal";
 import { prepareWorkflowDefinition, type PreparedWorkflow } from "./workflow-definition";
 import { advanceWorkflowSession } from "./workflow-session";
 import { executeCodeAsync, CodeExecutionError } from "./code-runtime";
@@ -66,6 +66,8 @@ export async function runCodeWorkflowHost(options: {
   onTaskOutput?: (event:WorkflowTaskOutput) => void;
   lease?: ExecutionLease;
   admission?: ExecutionAdmission;
+  // Catalog bindings and Page history identify dependencies beyond workflow ID.
+  dependentRunIds?: readonly string[];
   vaultMutations?: VaultMutationBatchFactory;
 }): Promise<RunCheckpoint> {
   return withExecutionTiming(options.runtimeDirectory,{runId:options.resumeRunId},timing=>executeTimedWorkflow({...options,timing,onCheckpoint:checkpoint=>options.onCheckpoint?.(checkpoint,timing) || Promise.resolve()}),options.timing);
@@ -141,8 +143,15 @@ async function executeTimedWorkflow(options:Parameters<typeof runCodeWorkflowHos
     for (const file of fs.readdirSync(lease.directory)) {
       if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
       if (fs.lstatSync(lease.directory + "/" + file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
-      const prior = JSON.parse(fs.readFileSync(lease.directory + "/" + file, "utf8"));
-      ExecutionJournal.open(lease, file.slice(0, -5), prior.definitionHash);
+      // Inspect validated historical evidence, without acquiring authority over
+      // that run. Operational resume/recovery and retained-reservation release
+      // still require the original physical disposition identity.
+      const prior = readExecutionCheckpoint(lease.directory, file.slice(0, -5));
+      // Resolving a binding or reusing a Page is not unrelated observation.
+      // A new owner/run ID cannot make the old decision physically applicable.
+      if (prior.disposition && (prior.workflowId === definition.workflow.id || options.dependentRunIds?.includes(prior.runId))) {
+        assertDispositionApplicable(lease.directory, prior);
+      }
       const resolved=prior.phase==='abandoned' || prior.disposition || ["completed","failed"].includes(prior.phase) && !checkpointUncertainties(prior).length;
       if (prior.runId !== options.resumeRunId && !resolved && !admission.permitsPending(prior)) {
         throw new Error(`Previous execution requires continuation or reconciliation (run ${prior.runId}, workflow ${prior.workflowId}, step ${prior.nextStepId}). No new task was started.`);

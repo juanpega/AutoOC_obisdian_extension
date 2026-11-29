@@ -112,9 +112,11 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       if (terminal.destination === "integrated" && !terminal.launch && definition.tasks.some(interactivePageTask)) throw new Error("Integrated CLI tasks need the open Obsidian plugin");
       admission = coordinator.admit(definition, page.directory, options.resumeRunId, { directory: physicalPath(page.directory), worktree: page.kind === "worktree" });
       if (config.pageTerminalClaims?.length && admission.resources.exclusive) throw new Error("Exclusive execution must wait for page terminals to finish.");
-      return { page: { ...page }, sourceId, task, definition, terminal, historyPolicy:captureExecutionHistoryPolicy(config,location) };
+      // All sources on this Page reuse its resource, even with a fresh owner.
+      const dependentRunIds = (config.pageRuns || []).filter((run:PageRun)=>run.pageId===page.id).map((run:PageRun)=>run.runId);
+      return { page: { ...page }, sourceId, task, definition, terminal, dependentRunIds, historyPolicy:captureExecutionHistoryPolicy(config,location) };
     });
-    const { page, sourceId, task, definition, terminal, historyPolicy } = prepared;
+    const { page, sourceId, task, definition, terminal, dependentRunIds, historyPolicy } = prepared;
     let activeRunId = options.resumeRunId;
     if (terminal.launch) {
       const launch = terminal.launch;
@@ -132,7 +134,7 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
       catch (error) { stopError = error; abort(); }
     }, 100); timer.unref?.();
     const result = await runCodeWorkflowHost({
-      definition, runtimeDirectory: location.runtimeDirectory, vaultBase: page.directory, lease, admission,timing:options.timing,historyPolicy,
+      definition, runtimeDirectory: location.runtimeDirectory, vaultBase: page.directory, lease, admission,timing:options.timing,historyPolicy,dependentRunIds,
       resumeRunId: options.resumeRunId, reconcile: options.reconcile, maxSteps: options.maxSteps,
       signal: controller.signal, redact: options.redact, onTaskOutput: options.onTaskOutput,
       tasks: createWorkflowTaskAdapter(definition, page.directory, undefined, terminal),
