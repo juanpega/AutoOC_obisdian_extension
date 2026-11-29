@@ -146,7 +146,7 @@ test('official disposition clears only the resolved retained reservation',async 
 
 function definition(task,extra={}){return runtime.prepareWorkflowDefinition({id:'@task:'+task.id,steps:[{id:'s',stepKind:'task',taskId:task.id}]},[task],extra);}
 
-test('copied disposition cannot resolve a retained admission, resume, or admit new effects',async t=>{
+test('copied disposition cannot resolve a retained admission or authorize resume',async t=>{
   const f=fixture(t),dir=path.join(f.directory,'runtime'),config={tasks:[],workflows:[]};
   const history=require('./helpers/copied-history.cjs')(dir,config);
   const lease=runtime.acquireExecutionLease(dir);f.dispose=()=>lease.release();
@@ -161,7 +161,12 @@ test('copied disposition cannot resolve a retained admission, resume, or admit n
   await assert.rejects(runtime.runCodeWorkflowHost({...options,definition:original,resumeRunId:history.state.runId}),/installation identity/i);
   const newOwner=path.join(f.vault,'new-owner','runtime');fs.mkdirSync(newOwner,{recursive:true});
   for(const file of [history.journal,history.snapshot])fs.copyFileSync(file,path.join(newOwner,path.basename(file)));
-  await assert.rejects(runtime.runCodeWorkflowHost({...options,lease:undefined,runtimeDirectory:newOwner,definition:next}),/installation identity/i);
+  let freshEffects=0;
+  const fresh=await runtime.runCodeWorkflowHost({...options,lease:undefined,runtimeDirectory:newOwner,definition:next,
+    tasks:{supports:()=>true,execute:async()=>{freshEffects++;return {succeeded:true,output:'new independent attempt'};}}});
+  assert.equal(fresh.phase,'completed');assert.notEqual(fresh.runId,history.state.runId);assert.equal(freshEffects,1);
+  // Observing the copied history did not release the original retained owner.
+  assert.throws(()=>coordinator.admit(next,f.vault),/reservation retained|reconciliation/);
   assert.equal(effects,0);history.assertUnchanged(assert);
 });
 

@@ -10,6 +10,38 @@ La concurrencia se admite en `execution-coordinator.ts` dentro de un único host
 
 El plugin mantiene una colección de sesiones; la parada, aprobación y salida se buscan por identidad. El buzón CLI anuncia `concurrentExecutions: 2` y mantiene publicaciones y cancelaciones por requestId. La descarga bloquea la admisión, cancela y drena todas las sesiones y conserva la reserva global ante incertidumbre. El límite es compartido entre scheduler, Play y CLI delegada. Una instalación con propietario CLI externo permite consultar el catálogo guardado, sin transferencia automática de ejecución.
 
+### Historical inspection versus operational authority (development candidate)
+
+Before creating a fresh journal, `code-workflow-host.ts:executeTimedWorkflow`
+uses `readExecutionCheckpoint` to classify prior local evidence. The reader checks
+checkpoint structure, run identity and associated snapshot integrity without
+operationally opening the historical run. This allows unrelated, valid copied
+Windows disposition history to remain readable during new saved-task admission.
+It does not migrate historical paths or transfer the old installation's authority.
+
+Installed execution passes historical run dependencies from the selected and
+referenced task/workflow bindings; Page execution passes prior runs on the same
+Page, including other sources. Before creating any new journal, shared-host
+admission calls `assertDispositionApplicable` for dispositions on these dependencies
+or the same workflow identity. A fresh owner or missing binding does not authorize
+same-workflow reuse. Unrelated copied history remains readable without granting
+authority to replace bindings or release Page resources.
+
+Explicit operational opens still use `ExecutionJournal.open`, which calls
+`assertDispositionApplicable` against the selected physical runtime. Coordinator
+reservations and definition/binding checks remain separate requirements; historical
+readability is not authorization to replace a binding, reuse an old resource, or
+release another owner's reservation. New attempts have their own run identity.
+Unfinished or uncertain undisposed work and invalid evidence still block unsafe
+effects. A different task ID alone is not proof of independence.
+
+Interactive task completion records a launch acknowledgement, not the provider's
+functional result. Terminal exit/close and successful session-claim cleanup must
+be observed independently. Even zero live sessions and terminal claims do not
+establish global idle: pending writes or retained execution ownership can still
+require reconciliation. Neither this admission change nor terminal cleanup
+authorizes deleting locks or historical evidence.
+
 ### Separación de consulta, ejecución y mantenimiento (1.7.2)
 
 `execution-files.ts` agrupa los auxiliares de OpenCode en `<workingDirectory>/.autooc/auxiliary/{interactive,runtime}-<id>`. Mantiene los prompts dentro del directorio de trabajo y conserva el CWD del motor. Solo este subdirectorio tiene reglas Git propias; no se cambia ningún catálogo o configuración de `.autooc`, ni el `.gitignore` del proyecto. Las rutas administradas rechazan enlaces y junctions.

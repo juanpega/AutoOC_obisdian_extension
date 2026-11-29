@@ -207,6 +207,29 @@ confirmed history-deletion option remains optional, never a prerequisite for
 inspection. Build/package preparation is not native-platform or desktop-GUI
 acceptance evidence.
 
+## New saved integrated CLI tasks with copied history (development candidate)
+
+In Ubuntu, a new saved interactive CLI task with Integrated destination can start
+from **Tasks → ▶** or a Page's **Run task here** despite unrelated, valid copied
+Windows disposition history. Admission validates the local journal and snapshot
+read-only; it does not operationally open, resume, migrate or rewrite the old run.
+The new attempt receives its own run identity and uses the selected task/Page cwd.
+
+This does not make a copied decision local authority. Explicit resume,
+reconciliation, disposition and retained-reservation release still require their
+original physical identity checks. Admission also requires physical applicability
+when a disposition resolves a selected/referenced task or workflow binding, the
+same workflow identity, or previous work on the same Page (even another source).
+A fresh owner or run ID does not authorize that dependent reuse. Active, unfinished, uncertain undisposed,
+malformed and unknown-owner work remains guarded; a different task ID alone does
+not establish independence from a live or retained reservation. Preserve history
+and unrelated claims rather than deleting them to make a task start.
+
+The journal's completed launch acknowledgement means only that the terminal
+opened, not that the provider succeeded. Check actual visible input/output and
+process exit separately. A Page terminal claim remains until observed exit/close
+and successful cleanup; an unobserved session is not proof of release.
+
 ## External workflow authoring and UI import
 
 Choose the artifact before opening an editor:

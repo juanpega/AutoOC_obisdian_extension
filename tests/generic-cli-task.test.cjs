@@ -253,6 +253,125 @@ for (const nested of [false, true]) test(`generic integrated ${nested ? 'nested'
   assert.equal(fs.existsSync(f.runtime), false); assert.equal(fs.existsSync(path.join(root, 'effect.txt')), false); assert.deepEqual(h.external, []);
 }));
 
+for (const foreign of [false, true]) test(`saved integrated task starts a distinct run with ${foreign ? 'copied Windows' : 'local'} history`, () => fixture(async (root, settings) => {
+  const h = harness(), f = installation(root, settings, taskOf());
+  const history = foreign ? require('./helpers/copied-history.cjs')(f.runtime, f.catalog) : undefined;
+  fs.writeFileSync(f.file, JSON.stringify(f.catalog));
+  const requests = [];
+  const result = await h.load('installed-workflow-host').runInstalledWorkflow({vault: root, taskId: 'cli-task', redact: s => s,
+    launchInteractiveTerminal: async request => { requests.push(request); }});
+  assert.equal(result.phase, 'completed');
+  assert.equal(result.workflowId, '@task:cli-task');
+  assert.notEqual(result.runId, history?.state.runId);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].cwd, root);
+  assert.equal(result.steps[0].output, acknowledgement);
+  assert.ok(fs.existsSync(path.join(f.runtime, result.runId + '.json')));
+  history?.assertUnchanged(assert);
+  assert.deepEqual(h.external, []);
+}));
+
+for (const damage of ['snapshot', 'identity', 'unfinished', 'uncertain']) test(`fresh saved CLI admission rejects ${damage} historical evidence without launching`, () => fixture(async (root, settings) => {
+  const h = harness(), f = installation(root, settings, taskOf());
+  const history = require('./helpers/copied-history.cjs')(f.runtime, f.catalog);
+  if (damage === 'snapshot') fs.appendFileSync(history.snapshot, ' ');
+  else {
+    const state = JSON.parse(fs.readFileSync(history.journal));
+    if (damage === 'identity') { delete state.disposition; state.runId = 'bbbb'; }
+    else {
+      delete state.disposition;
+      if (damage === 'unfinished') {
+        state.phase = 'in_flight'; state.nextStepId = 'a'; state.steps[0].status = 'in_flight';
+        delete state.steps[0].result; delete state.steps[0].output;
+      }
+    }
+    fs.writeFileSync(history.journal, JSON.stringify(state));
+  }
+  fs.writeFileSync(f.file, JSON.stringify(f.catalog));
+  const before = [history.journal, history.snapshot].map(file => fs.readFileSync(file));
+  const journals = fs.readdirSync(f.runtime).filter(file => file.endsWith('.json'));
+  await assert.rejects(h.load('installed-workflow-host').runInstalledWorkflow({vault: root, taskId: 'cli-task', redact: s => s,
+    launchInteractiveTerminal: async () => assert.fail('unsafe launch')}),
+  /snapshot changed|identity changed|requires continuation or reconciliation/);
+  assert.deepEqual(fs.readdirSync(f.runtime).filter(file => file.endsWith('.json')), journals);
+  [history.journal, history.snapshot].forEach((file, i) => assert.deepEqual(fs.readFileSync(file), before[i]));
+  assert.deepEqual(h.external, []);
+}));
+
+for (const route of ['bound task', 'referenced task', 'unbound workflow', 'same Page/source', 'unbound Page/source', 'same Page/other source', 'independent Page']) {
+  for (const decision of ['foreign', 'absent', 'local']) test(`${route} admission with ${decision} disposition preserves authority`, () => fixture(async (root, settings) => {
+    const h = harness(), f = installation(root, settings, taskOf());
+    const page = route.includes('Page');
+    const pageId = 'test-page', directory = path.join(root, 'page');
+    if (page) {
+      fs.mkdirSync(directory);
+      f.catalog.workPages = [{id: pageId, name: 'Test Page', objective: '', directory, kind: 'folder',
+        taskIds: ['cli-task'], workflowIds: ['portable']}];
+    }
+    const workflowId = page ? h.load('work-pages').pageExecutionId(
+      route === 'independent Page' ? 'old-page' : pageId, 'portable') : 'portable';
+    const history = require('./helpers/copied-history.cjs')(f.runtime, f.catalog,
+      {workflowId, ...(page ? {pageId: route === 'independent Page' ? 'old-page' : pageId} : {})});
+    const historicalTask = f.catalog.tasks.find(task => task.id === 'portable-task');
+    // Keep its historical binding, but select an interactive replacement definition.
+    Object.assign(historicalTask, taskOf(), {id: 'portable-task'});
+    let options = {taskId: 'portable-task', newExecution: true};
+    if (route === 'referenced task') {
+      f.catalog.workflows.push(flow('replacement', [{id: 'launch', stepKind: 'task', taskId: 'portable-task'}]));
+      options = {workflowId: 'replacement'};
+    } else if (route === 'unbound workflow') {
+      options = {workflowId: 'portable'};
+      delete f.catalog.workflows.find(workflow => workflow.id === 'portable').runtimeExecution;
+      delete historicalTask.runtimeExecution;
+    } else if (page) {
+      options = route.endsWith('Page/source') ? {pageId, workflowId: 'portable'} : {pageId, taskId: 'cli-task'};
+      if (route === 'unbound Page/source') f.catalog.pageRuns = [];
+    }
+    const state = JSON.parse(fs.readFileSync(history.journal));
+    if (decision === 'absent') delete state.disposition;
+    if (decision === 'local') Object.assign(state.disposition, h.load('execution-journal').dispositionLocation({
+      vault: root, installationDirectory: f.directory, runtimeDirectory: f.runtime}));
+    fs.writeFileSync(history.journal, JSON.stringify(state));
+    fs.writeFileSync(f.file, JSON.stringify(f.catalog));
+    const before = [history.journal, history.snapshot, f.file].map(file => fs.readFileSync(file));
+    const journals = fs.readdirSync(f.runtime).filter(file => /^[a-f0-9-]+\.json$/.test(file));
+    const lease = h.load('execution-lease').acquireExecutionLease(f.runtime);
+    const coordinator = h.load('execution-coordinator').executionCoordinator(lease);
+    const requests = [];
+    try {
+      const pending = h.load('installed-workflow-host').runInstalledWorkflow({vault: root, ...options, lease,
+        redact: s => s, launchInteractiveTerminal: async request => { requests.push(request); }});
+      const allowed = decision === 'local' || route === 'independent Page' && decision === 'foreign';
+      if (allowed) {
+        const result = await pending;
+        assert.equal(result.phase, 'completed'); assert.notEqual(result.runId, history.state.runId);
+        assert.equal(requests.length, 1); assert.equal(requests[0].cwd, page ? directory : root);
+      } else {
+        await assert.rejects(pending, /installation identity changed|requires continuation or reconciliation/);
+        assert.equal(requests.length, 0);
+        assert.deepEqual(fs.readdirSync(f.runtime).filter(file => /^[a-f0-9-]+\.json$/.test(file)), journals);
+        assert.deepEqual(fs.readFileSync(f.file), before[2], 'no binding, Page progress or terminal claim published');
+        assert.equal(coordinator.sessions.size, 0, 'no admission reservation leaked');
+      }
+      [history.journal, history.snapshot].forEach((file, i) => assert.deepEqual(fs.readFileSync(file), before[i]));
+      assert.deepEqual(h.external, []);
+    } finally { lease.release(); }
+  }));
+}
+
+test('foreign history remains read-only for resume and reconciliation after a fresh task', () => fixture(async (root, settings) => {
+  const h = harness(), f = installation(root, settings, taskOf());
+  const history = require('./helpers/copied-history.cjs')(f.runtime, f.catalog);
+  fs.writeFileSync(f.file, JSON.stringify(f.catalog));
+  const host = h.load('installed-workflow-host').runInstalledWorkflow;
+  await host({vault: root, taskId: 'cli-task', redact: s => s, launchInteractiveTerminal: async () => {}});
+  for (const reconcile of [false, true]) {
+    await assert.rejects(host({vault: root, workflowId: 'portable', resumeRunId: history.state.runId, reconcile,
+      redact: s => s}), /installation identity/i);
+    history.assertUnchanged(assert);
+  }
+}));
+
 test('installed generic callback receives real Code handoff and native defaults', () => fixture(async (root, settings) => {
   const h = harness(), f = installation(root, settings, taskOf('claude')); let request;
   const result = await h.load('installed-workflow-host').runInstalledWorkflow({vault: root, workflowId: 'parent', redact: s => s,
