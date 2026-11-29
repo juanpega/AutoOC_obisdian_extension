@@ -213,9 +213,14 @@ test('plugin page entry points preserve the host vault and load independent hist
     assert.equal(opened[0].page.pageId,'a');assert.equal(opened[0].page.claimId,p.settings.pageTerminalClaims[0].id);
     const ended={...opened[0].page};
     await p.pageTerminalExited(ended);assert.equal(p.settings.pageTerminalClaims.length,0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.file)).pageTerminalClaims,[]);
     p.settings.pageTerminalClaims=[{id:'new-session',pageId:'a',directory:f.a,createdAt:new Date().toISOString()}];
     await p.saveSettings(false);
+    const persisted=fs.readFileSync(f.file);
+    await p.pageTerminalExited({pageId:'b',claimId:'new-session'});
+    assert.deepEqual(fs.readFileSync(f.file),persisted,'mismatched Page cannot release persisted claim');
     await p.pageTerminalExited(ended);assert.equal(p.settings.pageTerminalClaims.length,1); // stale exit must not release a newer session
+    assert.equal(JSON.parse(fs.readFileSync(f.file)).pageTerminalClaims[0].id,'new-session');
     p.cliTerminals.sessions=[{page:{pageId:'a',claimId:'new-session'},exited:false}];
     await assert.rejects(p.confirmPageTerminal('new-session'),/still tracked/);
     p.cliTerminals.sessions[0].exited=true;

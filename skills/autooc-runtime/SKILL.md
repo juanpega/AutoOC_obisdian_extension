@@ -966,9 +966,9 @@ ni consultar proveedores automáticamente. Comprobar hashes/carga del candidato.
 terminal integrada o ventana externa para sesiones manuales y tareas CLI
 interactivas de todos los harness, tambien dentro de workflows. No cambia tareas en
 segundo plano, Code ni la apertura de la aplicacion Codex. Las integradas
-requieren Windows x64 o macOS Intel/Apple Silicon, Node.js 18+, soporte PTY
-instalado expresamente en ese ordenador y AutoOC cargado. Linux aun no dispone
-de PTY integrado. En Mac, Terminals > Download and install terminal support
+require Windows x64, macOS Intel/Apple Silicon or Ubuntu x64, Node.js 18+,
+explicitly installed PTY support on that computer and a loaded AutoOC plugin.
+Linux ARM64 is unavailable. En Mac, Terminals > Download and install terminal support
 instala los prebuilds verificados de ambas arquitecturas y configura el permiso
 ejecutable de spawn-helper, sin npm scripts ni compilacion local. El host Node
 elige el binario de su propia arquitectura, aunque Obsidian use otra via Rosetta.
@@ -978,6 +978,50 @@ ni se modifica el entorno global. La CLI se lanza directamente con argumentos
 literales, sin PowerShell. Stop solicita SIGHUP a su instancia y espera salida
 nativa y limpieza; un timeout conserva la observacion y no acredita fin del proceso.
 Actualizar el plugin no instala automaticamente el soporte opt-in.
+
+### Ubuntu x64 integrated terminal (development candidate)
+
+- Prerequisites: Ubuntu x64/glibc, an independent Node.js 18+ executable on the
+  desktop application's PATH, and a locally installed/authenticated CLI.
+  Set its absolute executable path in **Settings > AutoOC > Harnesses**.
+- In **Settings > AutoOC > Terminals**, click **Download and install terminal
+  support**. This opt-in action downloads only the code-pinned
+  `node-pty@1.2.0-beta.18` npm archive with SHA-512
+  `3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==`.
+  Windows/macOS remain on `1.1.0` with their unchanged hashes/layouts.
+- Support is local to
+  `<plugin>/terminal-support/node-pty-1.2.0-beta.18-linux-x64/`.
+  It contains only eight runtime files plus `source.tgz` for local verification.
+  Linux's native module uses forkpty and has no `spawn-helper`; macOS retains
+  its helper execution-permission checks. No lifecycle scripts, global npm
+  install, local compilation or node-gyp runs.
+- Select **Integrated in Obsidian** in **CLI terminal destination** (or just in
+  the launcher), select a Page, click **CLI in this page**, then confirm.
+  The process uses that Page's directory, not the currently viewed Page later.
+  Keyboard input, output and panel resize use the same running process.
+- Only installation needs HTTPS access to `registry.npmjs.org`. Verification
+  and native loading work offline afterwards. Without support, launch is
+  unavailable: no automatic download, external fallback or durable reservation.
+  Explicitly choose an external destination if that is what you want.
+- Missing support: use the explicit install action. Incomplete, altered or
+  extra files/links: preserve evidence and restore original trusted support;
+  the installer refuses to overwrite/repair it. Native-load errors include
+  Node/N-API/platform: check x64, Node on PATH and Ubuntu/glibc compatibility.
+  Do not compile a replacement or run npm scripts to bypass verification.
+- Natural exit and confirmed **Stop and close** release the exact persisted
+  Page reservation only after native cleanup. An uncertain stop/save failure
+  does not prove release: use existing cleanup/Page review, never delete claims.
+  The independent host may remain up to 30 seconds to serve final output.
+- Verified native candidate environment: Ubuntu 24.04.5 x64 userspace on WSL2,
+  Xvfb, Obsidian 1.15.1, Electron 43.8.9, renderer Node 24.22.1 and independent
+  Node 22.14.0. Disposable-vault acceptance used the real UI installer and
+  candidate loader: keyboard I/O, spaces/Unicode cwd, process-reported resize,
+  natural exit/Stop, persisted claim removal and child/host termination.
+  Offline verification/loading also ran with networking isolated. Other
+  Ubuntu/Node/Obsidian combinations are unverified; the Node 18+ minimum does
+  not mean every version passed acceptance. Other Linux distributions and
+  Linux ARM64 are outside initial support. Windows/macOS pins are unchanged;
+  their native GUI acceptance was not rerun for this change.
 
 El editor ofrece `CLI task (interactive)` con un selector `Harness`: OpenCode 1,
 OpenCode 2, Codex CLI, GitHub Copilot CLI y Claude Code CLI. Se guarda/exporta como

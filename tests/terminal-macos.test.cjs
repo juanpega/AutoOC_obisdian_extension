@@ -135,7 +135,7 @@ for(const arch of ['arm64','x64'])test(`macOS ${arch} installs verified dual-arc
       requests++;const req=new EventEmitter(),res=new EventEmitter();res.statusCode=200;req.destroy=e=>req.emit('error',e);
       queueMicrotask(()=>{callback(res);res.emit('data',body);res.emit('end');req.emit('close');});return req;
     }},
-  },{process:{platform:'darwin',arch,versions:{napi:'8',node:'22.0.0'}}},source=>source.replace(/sha512-[A-Za-z0-9+/=]+/,digest));
+  },{process:{platform:'darwin',arch,versions:{napi:'8',node:'22.0.0'}}},source=>source.replace('sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==',digest));
   await api.installTerminalSupport(pluginDirectory);
   // supportRoot anchors to realpath (e.g. /var -> /private/var on macOS).
   const installed=path.join(await fs.promises.realpath(pluginDirectory),'terminal-support','node-pty-1.1.0-darwin');

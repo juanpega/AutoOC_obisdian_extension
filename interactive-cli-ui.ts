@@ -68,7 +68,7 @@ export function addInteractiveCliSettings(root: HTMLElement, host: CliSettingsHo
     });
   if (host.installCliTerminalSupport) {
     const support = new Setting(root).setName("Integrated terminal support")
-      .setDesc("Windows x64 and macOS (Intel / Apple Silicon); Node.js 18+ required. On Mac, Homebrew and the configured CLI folder are also searched for Node. Sessions run with your user permissions. Sessions confirmed outside Obsidian via ↗ survive plugin unload; other integrated sessions stop. Explicit download from registry.npmjs.org: node-pty 1.1.0 (MIT), verified against a pinned SHA-512. No npm scripts are run. Linux integrated PTY is not available in this version.");
+      .setDesc("Windows x64, macOS (Intel / Apple Silicon) and Ubuntu x64; Node.js 18+ required. On Mac, Homebrew and the configured CLI folder are also searched for Node. Sessions run with your user permissions. Sessions confirmed outside Obsidian via ↗ survive plugin unload; other integrated sessions stop. Explicit download from registry.npmjs.org: node-pty Windows/macOS 1.1.0 or Linux-only 1.2.0-beta.18 (MIT), each verified against its pinned SHA-512. No npm scripts are run. Linux ARM64 is unavailable.");
     let installing = false;
     support.addButton(button => button.setButtonText("Download and install terminal support").onClick(async () => {
       if (installing || host.isLifecycleStopped()) return;

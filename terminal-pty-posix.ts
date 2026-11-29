@@ -8,7 +8,7 @@ interface PosixTerminal {
     kill(signal?: string): void;
     onData(listener: (data: string) => void): IDisposable;
     onExit(listener: (event: { exitCode: number; signal?: number }) => void): IDisposable;
-    // Pinned node-pty 1.1.0: onExit follows native waitpid AND socket close.
+    // Pinned Darwin 1.1.0 / Linux 1.2.0-beta.18: onExit follows native waitpid AND socket close.
     // Its queued writer also needs disposal after that confirmation.
     _writeStream: { dispose(): void };
 }
