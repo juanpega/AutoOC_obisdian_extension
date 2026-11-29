@@ -8,7 +8,7 @@ description: >-
 
 ## Candidate execution-history retention contract
 
-For the combined 1.7.33 candidate, **Settings → AutoOC → Logs → Keep resolved
+Since 1.7.33, **Settings → AutoOC → Logs → Keep resolved
 execution history** persists `retainResolvedExecutions` at the selected host
 installation/catalog. It applies to GUI, installed runtime/CLI, standalone
 task/workflow/Code-step and Page runs, not the active tab or task working folder.
@@ -59,7 +59,7 @@ continuation or reconciliation checks before execution. Real Ubuntu/Obsidian
 opening observations must be recorded separately from synthetic startup fixtures,
 build results and ZIP integrity; those checks do not prove native GUI behavior.
 
-## Archived Windows Pages on Linux (development candidate)
+## Archived Windows Pages on Linux (1.7.34)
 
 The archived-Page catalog fix is separate from the execution-journal portability
 validated in published **1.7.33**. That published build can read copied journals
@@ -89,8 +89,8 @@ separately; the journal result alone does not establish this catalog regression.
 ## Inicio: instalación, alcance y siguiente acción
 
 Esta guía acompaña al paquete; no activa un supervisor ni ejecuta workflows al
-leerla. Su contrato se ha contrastado con las fuentes y la CLI del candidato
-**1.7.32**. Una instalación anterior u otra revisión del mismo número puede carecer
+leerla. La guía del candidato **1.7.34** incluye Pages archivadas de Windows y
+terminal integrada en Ubuntu x64. Una instalación anterior u otra revisión del mismo número puede carecer
 de funciones descritas aquí: manda su `version`, su `help` y el propietario cargado.
 
 1. Resuelve el proyecto y lee su `AGENTS.md` e instrucciones aplicables. Recupera
@@ -174,7 +174,7 @@ Lee la sección correspondiente antes de mutar: [ejecutar](#seleccionar-y-ejecut
 Las recuperaciones y el mantenimiento tienen sus propias precondiciones; no son
 pasos rutinarios del inicio.
 
-## Inspecting history after moving a vault (candidate 1.7.33)
+## Inspecting history after moving a vault (since 1.7.33)
 
 Select the **current local vault**, not the historical paths stored in its runs.
 With the complete candidate package, valid Windows drive/UNC and POSIX absolute
@@ -1006,7 +1006,7 @@ literales, sin PowerShell. Stop solicita SIGHUP a su instancia y espera salida
 nativa y limpieza; un timeout conserva la observacion y no acredita fin del proceso.
 Actualizar el plugin no instala automaticamente el soporte opt-in.
 
-### Ubuntu x64 integrated terminal (development candidate)
+### Ubuntu x64 integrated terminal (1.7.34)
 
 - Prerequisites: Ubuntu x64/glibc, an independent Node.js 18+ executable on the
   desktop application's PATH, and a locally installed/authenticated CLI.

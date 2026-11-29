@@ -2022,6 +2022,9 @@ function catalogTransaction(file, operation, transaction) {
 // work-pages.ts
 var WORKTREE_FOLDER = ".autooc/worktrees";
 var WORKTREE_IGNORE = "/.autooc/worktrees/";
+function catalogAbsolutePath(directory2, archived) {
+  return path10.isAbsolute(directory2) || archived && /^[a-zA-Z]:[\\/]/.test(directory2) && !directory2.includes("\0");
+}
 function validateWorkPages(settings) {
   if (settings.worktreesEnabled !== void 0 && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
   if (settings.workPages !== void 0 && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
@@ -2031,14 +2034,14 @@ function validateWorkPages(settings) {
   }
   const ids = /* @__PURE__ */ new Set();
   for (const page of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
-    if (!page || !/^[a-zA-Z0-9-]{1,80}$/.test(page.id) || ["main", "general"].includes(page.id) || ids.has(page.id) || typeof page.name !== "string" || !page.name.trim() || typeof page.objective !== "string" || typeof page.directory !== "string" || !path10.isAbsolute(page.directory) || !["folder", "worktree"].includes(page.kind) || !Array.isArray(page.workflowIds) || !Array.isArray(page.taskIds) || [...page.workflowIds, ...page.taskIds].some((id) => typeof id !== "string" || !id)) {
+    if (!page || !/^[a-zA-Z0-9-]{1,80}$/.test(page.id) || ["main", "general"].includes(page.id) || ids.has(page.id) || typeof page.name !== "string" || !page.name.trim() || typeof page.objective !== "string" || typeof page.directory !== "string" || !catalogAbsolutePath(page.directory, page.archived === true) || !["folder", "worktree"].includes(page.kind) || !Array.isArray(page.workflowIds) || !Array.isArray(page.taskIds) || [...page.workflowIds, ...page.taskIds].some((id) => typeof id !== "string" || !id)) {
       throw new Error("Invalid work page; existing data has been preserved");
     }
     ids.add(page.id);
     if (page.requirementId !== void 0 && (typeof page.requirementId !== "string" || !page.requirementId.trim() || page.requirementId.length > 200) || page.requirementFile !== void 0 && (!page.requirementId || page.requirementFile?.path !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test(page.requirementFile?.sha256))) throw new Error("Invalid page requirement metadata");
     const removal = page.worktreeRemoval;
     if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!removal.proof?.discard || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && removal.proof?.discard !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
-    if (removal !== void 0 && (!removal || page.kind !== "worktree" || page.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !path10.isAbsolute(removal.proof[key])) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
+    if (removal !== void 0 && (!removal || page.kind !== "worktree" || page.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !catalogAbsolutePath(removal.proof[key], page.archived === true)) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
       throw new Error("Invalid worktree removal evidence; existing data has been preserved");
     }
   }
@@ -2092,6 +2095,7 @@ var PageDirectoryError = class extends Error {
   }
 };
 function pageResourcePath(directory2) {
+  if (!path10.isAbsolute(directory2)) throw new Error("Page resources require a native absolute path");
   let current = path10.resolve(directory2);
   const missing = [];
   for (; ; ) {
@@ -2129,6 +2133,7 @@ function assertPageDirectoryAvailable(settings, directory2, exceptId) {
     if (page.id === exceptId || page.archived === true && page.worktreeRemoval?.status === "removed") continue;
     let resolved;
     try {
+      if (!path10.isAbsolute(page.directory)) throw new Error("Page ownership requires a native absolute path");
       resolved = target === void 0 ? physicalPath(page.directory) : pageResourcePath(page.directory);
       if (target === void 0 && !fs7.statSync(resolved).isDirectory()) throw new Error("Not a directory");
     } catch {
@@ -2215,6 +2220,7 @@ function assertNoPageTerminal(settings, directory2, scopedWorkspace = false) {
   }
 }
 function gitIn(directory2, args) {
+  if (!path10.isAbsolute(directory2)) return Promise.reject(new Error("Page Git operations require a native absolute path"));
   return new Promise((resolve13, reject) => (0, import_child_process4.execFile)(
     "git",
     ["-c", "safe.directory=" + directory2.replace(/\\/g, "/"), ...args],
@@ -2307,6 +2313,7 @@ async function describePageFolder(directory2, worktree) {
   return { kind: "worktree", directory: resolved, repository, branch };
 }
 async function verifyWorkPageEnvironment(page) {
+  if (!path10.isAbsolute(page.directory) || page.repository !== void 0 && !path10.isAbsolute(page.repository)) throw new Error("Page operations require a native absolute path");
   if (physicalPath(page.directory) !== page.directory || !fs7.statSync(page.directory).isDirectory()) throw new Error("Page folder is unavailable or changed");
   if (page.requirementFile) {
     validateWorkPages({ workPages: [page] });
@@ -7202,9 +7209,9 @@ async function runPageWorkflow(options) {
       const page2 = selectWorkPage(config, options.pageId);
       if (page2.worktreeRemoval) throw new Error("This worktree has been removed or its removal needs review. Page history remains available.");
       if (page2.archived && !options.resumeRunId) throw new Error("Restore this page before starting work");
+      await verifyWorkPageEnvironment(page2);
       assertNoPageTerminal(config, page2.directory, true);
       if ([...config.tasks, ...config.workflows].some((item) => item.status === "running" && !coordinator.knows(item.runtimeExecution?.runId))) throw new Error("Catalog has unresolved running activity");
-      await verifyWorkPageEnvironment(page2);
       const sourceId2 = options.taskId || options.workflowId, task2 = !!options.taskId;
       let definition2;
       if (options.resumeRunId) {
@@ -7283,7 +7290,8 @@ async function runPageWorkflow(options) {
           const baseline = options.catalogVersion?.() || coordinator.catalogVersion;
           if (baseline?.textHash && baseline.textHash === baseline.valueHash) await reader.adoptConfirmed(location.configurationFile, baseline, () => true);
           const current = await reader.loadAsync(location.configurationFile);
-          if (pageIdentityHash(selectWorkPage(current, page.id)) !== pageIdentityHash(page)) throw new Error("Page changed during execution; checkpoint preserved");
+          const latest = selectWorkPage(current, page.id);
+          if (latest.directory !== page.directory || latest.kind !== page.kind || latest.repository !== page.repository || latest.branch !== page.branch || latest.archived !== page.archived || latest.worktreeRemoval || pageIdentityHash(latest) !== pageIdentityHash(page)) throw new Error("Page changed during execution; checkpoint preserved");
           const row = {
             pageId: page.id,
             sourceId,
@@ -8471,7 +8479,7 @@ function summarizeCliCatalog(config, includeStatus) {
 }
 
 // autooc-cli.ts
-var version = "1.7.33";
+var version = "1.7.34";
 async function main(args) {
   const [command, ...rest] = args;
   if (command === "share-workflows") {
