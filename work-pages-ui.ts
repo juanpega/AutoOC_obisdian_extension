@@ -1,12 +1,13 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import { randomUUID } from "crypto";
 import * as path from "path";
+import {PageHistoryError} from "./page-creation";
 import type { FinishWorkReview, BlockingPageSession } from "./finish-work";
 import type { WorktreeFile } from "./worktree-changes";
 import type { DiscardWorkReview } from "./discard-work";
 import type { DashboardItem } from "./dashboard-areas";
 import { mergeEditorUri, type MergeReview, type MergeCommand } from "./merge-review";
-import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, assertPageBranchAvailable, pageDeletionBlockers, type PagePreparationScope,
+import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, assertPageBranchAvailable, pageDeletionBlockers, PageDirectoryError, type PagePreparationScope,
   type WorkPage, type WorkPageSettings, type WorktreePreparation, type PageRun } from "./work-pages";
 
 export interface WorkPagesHost {
@@ -15,6 +16,7 @@ export interface WorkPagesHost {
   isLifecycleStopped(): boolean;
   assertPagesEditable(): void;
   reservePagePreparation(scope?:PagePreparationScope): () => void;
+  assertPagePreparationCurrent(scope:PagePreparationScope):void;
   runWorkPage(pageId: string, sourceId: string, task: boolean, runId?: string, reconcile?: boolean): Promise<unknown>;
   stopWorkPage(run: PageRun): Promise<unknown>;
   pageRunOutput(run: PageRun): string;
@@ -238,7 +240,8 @@ class NewPageModal extends Modal {
       try {
         const id = randomUUID();
         const scope=mode === "create" ? await inspectWorktreePreparation(directory) : undefined;
-        release = host.reservePagePreparation(scope ? {directory:path.join(scope.directory,id),repository:scope.repository,creating:true} : {directory});
+        const admission:PagePreparationScope=scope ? {directory:path.join(scope.directory,id),repository:scope.repository,branch,creating:true,pageId:id} : {directory,pageId:id};
+        release = host.reservePagePreparation(admission);
         assertPageDirectoryAvailable(host.settings,scope ? path.join(scope.directory,id) : directory);
         if (!name.trim()) throw new Error("Enter a page name.");
         if (mode !== "folder" && host.settings.worktreesEnabled !== true) throw new Error("Enable worktrees in Settings first.");
@@ -256,10 +259,15 @@ class NewPageModal extends Modal {
         } else environment = await describePageFolder(directory,mode === "link");
         if (host.isLifecycleStopped()) throw new Error("AutoOC closed during preparation.");
         const page: WorkPage = {id,name:name.trim(),objective,...environment,workflowIds:[],taskIds:[]};
-        await registerWorkPage(host.settings,page,()=>host.saveSettings());
+        host.assertPagePreparationCurrent(admission);
+        await registerWorkPage(host.settings,page,()=>host.saveSettings(),()=>host.assertPagePreparationCurrent(admission));
         this.select(page.id); this.close();
       } catch (error) {
-        feedback.setText(errorText(host,error) + (createdDirectory ? " Worktree retained at " + createdDirectory + ". Link this existing worktree after resolving the error." : preparedIgnore ? " The confirmed .gitignore preparation is retained." : ""));
+        const message=error instanceof PageHistoryError ? new PageHistoryError(error.code).message
+          : error instanceof PageDirectoryError ? errorText(host,error)
+          : ["Enter a page name.","Enable worktrees in Settings first.","AutoOC closed during preparation."].find(message=>(error as Error)?.message===message)
+            || "Page creation could not complete. Inspect the retained outcome before retrying; do not delete history or reservations.";
+        feedback.setText(message + (createdDirectory ? " The created worktree is retained. Inspect its outcome before any explicit registration; do not create another Page as a retry." : preparedIgnore ? " The confirmed .gitignore preparation is retained." : ""));
       } finally { release?.(); this.busy = false; create.disabled = false; }
     };
     root.createEl("button", {text:"Cancel"}).onclick = () => { if (!this.busy) this.close(); };

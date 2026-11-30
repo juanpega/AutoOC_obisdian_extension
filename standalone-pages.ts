@@ -35,13 +35,14 @@ async function withPageHost<T>(vault:string,action:(run:(options:InstalledWorkfl
     if(running && !runs.size)throw new Error("Wait for the foreground execution identity before submitting page creation");return [...runs];
   },
     assertOpen:()=>{lease.assertOwned();if(closed || pollFailure)throw new Error("Standalone page host is closed");},
-    reserve:scope=>{if(running || reserved)throw new Error("Standalone work is active");lease.assertOwned();if(!scope)throw new Error("Page creation requires a resource scope");preparationScope=scope;reserved=true;return()=>{reserved=false;preparationScope=undefined;};},
+    reserve:scope=>{if(running || reserved)throw new Error("Standalone work is active");lease.assertOwned();if(!scope)throw new Error("Page creation requires a resource scope");preparationScope={...scope,vault:location.vault};reserved=true;return()=>{reserved=false;preparationScope=undefined;};},
     catalog:async()=>{const config=await writer.loadAsync(location.configurationFile);if(!reserved || !preparationScope)throw new Error("Page creation reservation is missing");assertPageCreationIdle(location.runtimeDirectory,config,preparationScope);return config;},
     register:page=>catalogTransaction(location.configurationFile,async()=>{
       const config=await writer.loadAsync(location.configurationFile);
       lease.assertOwned();if(!reserved || !preparationScope)throw new Error("Page creation reservation is missing");
       assertPageCreationIdle(location.runtimeDirectory,config,preparationScope);
-      await registerWorkPage(config,page,()=>writer.save(location.configurationFile,()=>config));
+      await registerWorkPage(config,page,()=>writer.save(location.configurationFile,()=>config),
+        ()=>{lease.assertOwned();assertPageCreationIdle(location.runtimeDirectory,config,preparationScope!);});
       executionCoordinator(lease).catalogVersion=writer.confirmedVersion(location.configurationFile);
     }),
     launch:(selection,pageId,signal,onCheckpoint)=>run({vault,installationDirectory:location.installationDirectory,...selection,pageId,newExecution:true,redact:s=>s,signal,onCheckpoint}),

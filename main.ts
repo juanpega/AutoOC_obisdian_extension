@@ -1705,10 +1705,18 @@ export default class AutoOCPlugin extends Plugin {
     if(scope) {
       const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
       assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
-      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,scope);
+      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault});
     } else if (this.pageBlockingSessions().length) throw new Error("Confirm existing terminals have ended before preparing a worktree.");
     this.pagePreparation = true;
     return () => {this.pagePreparation = false;};
+  }
+
+  assertPagePreparationCurrent(scope:PagePreparationScope):void {
+    this.assertLifecycleOpen();this.pluginExecutionLease!.assertOwned();
+    if(!this.pagePreparation)throw new Error("Page preparation reservation is missing");
+    const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
+    assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
+    assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault});
   }
 
   private reservePageFinish(pageId:string):()=>void {
@@ -2948,6 +2956,7 @@ export default class AutoOCPlugin extends Plugin {
 
   private startCliRequests(): void {
     this.assertLifecycleOpen();
+    let creationScope:PagePreparationScope|undefined;
     const pages=createPageCreationService({lease:this.pluginExecutionLease!,location:this.selectedExecutionLocation(),
       assertOpen:()=>{
         this.assertLifecycleOpen();
@@ -2956,9 +2965,16 @@ export default class AutoOCPlugin extends Plugin {
       },
       activeRuns:()=>[...this.sharedWorkflowExecutions.values()].flatMap(execution=>execution.runId ? [execution.runId] : []),
       busy:()=>!!(this.pagePreparation || this.sharedWorkflowExecutions.size || this.definitionStarts?.size || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.settingsWriter.hasPendingWrites),
-      reserve:scope=>this.reservePagePreparation(scope),
+      reserve:scope=>{const release=this.reservePagePreparation(scope);creationScope=scope;return()=>{creationScope=undefined;release();};},
       catalog:async()=>{await this.saveSettings(false);return this.settings;},
-      register:async page=>{this.pluginExecutionLease!.assertOwned();assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{directory:page.directory,pageId:page.id});await registerWorkPage(this.settings,page,()=>this.saveSettings());this.refreshOpenViews();},
+      register:async page=>{
+        if(!creationScope)throw new Error("Page preparation scope is missing");
+        const scope=creationScope;
+        await catalogTransaction(this.selectedExecutionLocation().configurationFile,async transaction=>{
+          await registerWorkPage(this.settings,page,()=>this.saveSettings(true,undefined,transaction),()=>this.assertPagePreparationCurrent(scope));
+        });
+        this.refreshOpenViews();
+      },
       launch:async(selection,pageId,signal,progress)=>this.runSharedWorkflow(selection.taskId ? standaloneTaskWorkflow(selection.taskId).id : selection.workflowId!,undefined,false,true,selection.taskId,{signal,progress},undefined,pageId),
     });
     this.cliRequestHost = createPluginRequestHost(this.pluginExecutionLease!, async (request, signal, progress,timing) => {

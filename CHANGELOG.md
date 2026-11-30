@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.36] - Candidate preparation
+
+- New Git Page creation can read valid foreign disposition history without applying its authority, but only with verified Page/run/definition identity and independent local resources and declared dependencies.
+- CLI and UI report bounded history identity, evidence, dependency and resource denials. Preparation and registration repeat admission; pending claims, owner leases and operational recovery stay protected.
+- Journals, snapshots, reservations and foreign identities are preserved. Never delete or rewrite history, migrate a decision, or use `recover-page-request` to bypass a denial.
+- Candidate only: native Ubuntu/Obsidian acceptance must be recorded separately. Build/package checks do not mean publication, installation or approval.
+
 ## [1.7.20] - Candidato
 
 - En Ajustes, **Default OpenCode 2 model** aparece debajo de **Default AI engine**. **Refresh Models** carga los modelos de la CLI de OpenCode 2 configurada y permite elegir el predeterminado para tareas nuevas. Los ajustes de OpenCode 1 llevan su número de versión.

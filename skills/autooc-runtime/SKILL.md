@@ -6,6 +6,35 @@ description: >-
 
 # AutoOC desde un agente
 
+## New Page admission with copied history (1.7.36 candidate)
+
+Use the selected installation's `version` and `help` before acting. Candidate
+`create-page` and **New page → New Git worktree** can read foreign disposition
+history only for creation-specific independence assessment, never as authority
+to resume, release, replace or reuse historical work.
+
+Admission requires exact retained Page/run/definition identity, verified snapshot
+hashes, anchored historical identity and verifiable current repository-scoped
+resource claims. The requested Page, folder and branch must be fresh and independent.
+Unmapped foreign paths, unknown/Main identities, ambiguous/missing/altered evidence,
+referenced bindings, related pending effects and reservations remain blocked.
+Other unresolved creation requests are conservatively retained as dependency
+blockers. A new request/run/source ID alone is not proof.
+
+Inspect the durable receipt. Known history denials have fixed actionable messages
+and codes `PAGE_HISTORY_IDENTITY_UNPROVEN`, `PAGE_HISTORY_EVIDENCE_INVALID`,
+`PAGE_HISTORY_DEPENDENCY` and `PAGE_HISTORY_RESOURCE_CONFLICT`. Unknown errors keep
+a safe fallback. If a conflict appears after preparation, retained Git effects are
+not automatically replayed and the Page is not registered. Preserve that request's
+identity and inspect its actual outcome before any explicit follow-up.
+
+Do not delete journals, snapshots, locks or reservations, rewrite paths, migrate
+decisions, or use `recover-page-request` to bypass historical admission. Existing
+recovery and operational applicability checks stay strict. Creation does not
+authorize launch or establish a sandbox for trusted Code/external engines.
+Build/package checks and mocked UI tests do not establish native Ubuntu acceptance,
+publication or real-vault installation.
+
 ## Candidate execution-history retention contract
 
 Since 1.7.33, **Settings → AutoOC → Logs → Keep resolved

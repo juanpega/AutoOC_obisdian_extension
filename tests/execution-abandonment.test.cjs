@@ -261,6 +261,104 @@ test('foreign absolute history validates local snapshots and never probes histor
   }
 });
 
+test('new worktree admission reads independent foreign Page history without inheriting disposition authority',async t=>{
+  const vault=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-create-foreign-')));
+  t.after(()=>fs.rmSync(vault,{recursive:true,force:true}));
+  const runtime=path.join(vault,'.obsidian/plugins/auto-oc/runtime');fs.mkdirSync(runtime,{recursive:true});
+  const {assertPageCreationIdle,assertIdleJournals}=load('execution-idle');
+  const {readExecutionCheckpoint,ExecutionJournal}=load('execution-journal');
+  const {acquireExecutionLease}=load('execution-lease');
+  const sha=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  const historicalDirectory='C:\\historical\\vault\\project\\.autooc\\worktrees\\old';
+  const historicalIdentity=sha(JSON.stringify(['old',historicalDirectory,'worktree','C:\\historical\\vault\\project','feat/old']));
+  const definition=load('workflow-definition').prepareWorkflowDefinition({
+    id:'@page:old:workflow:child',workPage:{id:'old',identity:historicalIdentity,directory:historicalDirectory,objective:'PRIVATE_OBJECTIVE'},
+    steps:[{id:'a',stepKind:'code',code:'output="done";',codeAllowVault:true}]
+  },[],{workingDirectory:historicalDirectory});
+  const prior={schemaVersion:1,runId:'f0e1',workflowId:'@page:old:workflow:child',definitionHash:definition.hash,
+    revision:3,phase:'failed',nextStepId:null,steps:[{stepId:'a',status:'failed',output:'PRIVATE_HISTORY',
+      result:{succeeded:false,output:'PRIVATE_RESULT',cancelled:true}}]};
+  const original=JSON.stringify(prior),state={...prior,revision:4,disposition:{
+    at:'2026-11-28T00:00:00.000Z',reason:'PRIVATE_REASON',outcome:'unknown',acknowledgedUnknownEffects:true,
+    previousRevision:3,snapshot:'disposition-f0e1-3.snapshot',snapshotHash:sha(original),
+    vault:'C:\\historical\\vault',installationDirectory:'C:\\historical\\vault\\.obsidian\\plugins\\auto-oc',
+    runtimeDirectory:'C:\\historical\\vault\\.obsidian\\plugins\\auto-oc\\runtime',
+    vaultIdentity:'old-vault',installationIdentity:'old-installation',runtimeIdentity:'old-runtime',
+    workflowId:prior.workflowId,runId:prior.runId,definitionHash:prior.definitionHash,causes:['0:cancelled']}};
+  const files=[path.join(runtime,state.runId+'.json'),path.join(runtime,state.disposition.snapshot)];
+  const save=()=>{fs.writeFileSync(files[0],JSON.stringify(state));fs.writeFileSync(files[1],original);};save();
+  const hashes=()=>files.map(file=>sha(fs.readFileSync(file))),before=hashes();
+  const repo=path.join(vault,'project');fs.mkdirSync(repo);
+  const page={id:'old',name:'Old',objective:'PRIVATE_OBJECTIVE',kind:'worktree',archived:true,
+    directory:path.join(repo,'.autooc/worktrees/old'),repository:repo,branch:'feat/old',workflowIds:[],taskIds:[]};
+  const row={pageId:'old',sourceId:'child',task:false,runId:state.runId,workflowId:state.workflowId,name:'Old',
+    phase:state.phase,revision:state.revision,createdAt:'2026-11-28T00:00:00.000Z',uncertain:true};
+  const settings={tasks:[],workflows:[],workPages:[page],pageRuns:[row]};
+  const definitionFile=path.join(runtime,'page-definitions',state.runId+'.json');
+  fs.mkdirSync(path.dirname(definitionFile));
+  const definitionBytes=JSON.stringify({pageId:'old',sourceId:'child',task:false,pageIdentity:historicalIdentity,definition});
+  fs.writeFileSync(definitionFile,definitionBytes);
+  const scope={directory:path.join(repo,'.autooc/worktrees/new'),repository:repo,branch:'feat/new',creating:true,pageId:'new',vault};
+  const clean=path.join(vault,'clean-runtime');fs.mkdirSync(clean);
+  assert.doesNotThrow(()=>assertPageCreationIdle(clean,{tasks:[],workflows:[]},scope),'clean control');
+  // The same preserved evidence is readable, but never operationally applicable.
+  assert.deepEqual(readExecutionCheckpoint(runtime,state.runId),state);
+  assert.throws(()=>assertIdleJournals(runtime),/installation identity/i);
+  const owner=acquireExecutionLease(runtime);
+  try {assert.throws(()=>ExecutionJournal.open(owner,state.runId,state.definitionHash),/installation identity/i);}
+  finally {owner.release();}
+  assert.doesNotThrow(()=>assertPageCreationIdle(runtime,settings,scope));
+  assert.deepEqual(hashes(),before);
+  const lease=acquireExecutionLease(runtime);
+  const pages=load('page-creation').createPageCreationService({lease,
+    location:{runtimeDirectory:runtime},busy:()=>true,activeRuns:()=>[state.runId],
+    assertOpen:()=>lease.assertOwned(),reserve:()=>()=>{},catalog:async()=>settings,register:async()=>{},launch:async()=>{throw Error('unused');}});
+  try {
+    await pages.submit({requestId:'pending-history-child',name:'Pending',mode:'folder',directory:repo});
+    assert.throws(()=>assertPageCreationIdle(runtime,settings,scope),error=>error.code==='PAGE_HISTORY_DEPENDENCY',
+      'pending creation depending on historical run is not independent');
+    assert.deepEqual(hashes(),before);
+  }finally{pages.close();await pages.drain();lease.release();}
+  fs.unlinkSync(path.join(runtime,'page-requests',sha('pending-history-child')+'.json'));
+  const denials=[
+    ['missing history',s=>{s.pageRuns=[];}],
+    ['ambiguous history',s=>{s.pageRuns.push({...row});}],
+    ['wrong source',s=>{s.pageRuns[0].sourceId='other';}],
+    ['wrong task kind',s=>{s.pageRuns[0].task=true;}],
+    ['stale revision',s=>{s.pageRuns[0].revision--;}],
+    ['existing new Page identity',s=>{s.workPages.push({...page,id:'new',directory:scope.directory,branch:scope.branch});}],
+    ['deleted new Page identity',s=>{s.deletedWorkPages=[{page:{...page,id:'new',directory:scope.directory,branch:scope.branch},deletedAt:'2026-11-28T00:00:00.000Z'}];}],
+    ['referenced binding',s=>{s.tasks=[{id:'related',runtimeExecution:{runId:state.runId}}];}],
+    ['branch reservation',s=>{s.workPages[0].branch=scope.branch;}],
+    ['changed historical branch identity',s=>{s.workPages[0].branch='feat/not-the-retained-branch';}],
+    ['directory overlap',s=>{s.workPages[0].directory=scope.directory;}],
+    ['foreign resource identity',s=>{s.workPages[0].directory='C:\\historical\\vault\\old';}],
+    ['pending removal',s=>{s.workPages[0].worktreeRemoval={status:'pending'};}]
+  ];
+  for(const [label,mutate] of denials){
+    const changed=structuredClone(settings);mutate(changed);
+    assert.throws(()=>assertPageCreationIdle(runtime,changed,scope),undefined,label);
+    assert.deepEqual(hashes(),before,label);
+  }
+  for(const changed of [{...scope,creating:false},{...scope,branch:undefined},{...scope,pageId:'old'},
+    {...scope,directory:path.join(repo,'not-a-new-page')}])
+    assert.throws(()=>assertPageCreationIdle(runtime,settings,changed));
+  fs.appendFileSync(files[1],' ');
+  assert.throws(()=>assertPageCreationIdle(runtime,settings,scope));save();
+  fs.unlinkSync(files[1]);assert.throws(()=>assertPageCreationIdle(runtime,settings,scope));save();
+  fs.unlinkSync(definitionFile);
+  assert.throws(()=>assertPageCreationIdle(runtime,settings,scope),'missing dependency evidence');
+  fs.writeFileSync(definitionFile,definitionBytes);
+  const altered=JSON.parse(definitionBytes);altered.definition.workflow.steps[0].code='PRIVATE_FORGED_CODE';
+  fs.writeFileSync(definitionFile,JSON.stringify(altered));
+  assert.throws(()=>assertPageCreationIdle(runtime,settings,scope),'altered dependency evidence');
+  fs.writeFileSync(definitionFile,definitionBytes);
+  state.steps[0].branch={directory:'C:\\historical\\vault\\related',name:'related'};
+  fs.writeFileSync(files[0],JSON.stringify(state));
+  assert.throws(()=>assertPageCreationIdle(runtime,settings,scope),'inconsistent snapshot stays blocked');
+  assert.deepEqual(fs.readFileSync(files[1],'utf8'),original);
+});
+
 test('terminal disposition preserves exact historical bytes and only releases individually reviewed uncertainty',async t=>{
   const vault=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'autooc-disposition-')));
   t.after(()=>fs.rmSync(vault,{recursive:true,force:true}));
