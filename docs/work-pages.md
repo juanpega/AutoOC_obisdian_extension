@@ -8,6 +8,39 @@ Main workspace. No hay que importar copias ni elegir cuáles enlazar.
 
 ## Archived Windows paths on Linux (development candidate)
 
+### New Pages beside foreign disposition history (1.7.36 candidate)
+
+CLI `create-page` and **New page → New Git worktree** share creation-specific
+admission. A new Page may be prepared only when each valid foreign disposition
+maps to exactly one retained Page/run and hash-verified frozen definition, with
+verifiable current repository-scoped resource claims and an anchored historical
+Page identity. The new folder and branch must be independent. The original
+journal and snapshot bytes remain untouched.
+
+This is not universal portability or a history migration. An unmapped Windows
+folder, unknown/Main run, ambiguous identity, changed/missing snapshot or definition,
+referenced runtime binding, pending removal, branch effect or pending evaluation
+continues to block creation. Other unresolved creation requests are conservatively
+blocked until their dependencies/effects are classified. Declared folders and
+dependencies are checked; trusted Code and external engines are not sandboxed.
+Creating a Page grants no authority to resume historical work or execute a task.
+
+Admission is repeated before registration, after asynchronous branch ownership
+checks. If a new conflict appears after Git preparation, the worktree and evidence
+are retained without conflicting registration or automatic replay. Inspect the
+retained outcome before an explicit follow-up; do not submit a new request as retry.
+
+Known denials report `PAGE_HISTORY_IDENTITY_UNPROVEN`,
+`PAGE_HISTORY_EVIDENCE_INVALID`, `PAGE_HISTORY_DEPENDENCY` or
+`PAGE_HISTORY_RESOURCE_CONFLICT` with fixed guidance, not raw historical exceptions.
+Preserve history and reservations. Never delete locks/journals/snapshots, rewrite
+paths, migrate foreign decisions or use `recover-page-request` as a bypass.
+Operational recovery, release and existing-folder admission retain strict checks.
+Windows tests, plugin/DOM mocks and ZIP integrity are not native Ubuntu/Obsidian
+acceptance; candidate validation must identify the exact tested artifact hashes.
+
+### Retained foreign paths
+
 An archived Page may retain its original Windows drive-absolute directory when
 the vault is copied to Linux. The candidate preserves that string, Page identity,
 assignments, requirement metadata and execution history, including deleted-Page

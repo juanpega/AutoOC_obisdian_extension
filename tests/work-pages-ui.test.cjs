@@ -2,6 +2,8 @@ const {test,afterEach}=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
 const realPages={exports:{}};
 new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../work-pages.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,realPages,realPages.exports);
+const realCreation={exports:{}};
+new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../page-creation.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,realCreation,realCreation.exports);
 const cleanups=[];
 test('Restore handler binds stored and asynchronously re-read Page identities',async()=>{
   await require('./helpers/page-identity-boundaries.cjs')({only:'restore'});
@@ -38,6 +40,7 @@ function harness(failPrepare=false) {
     open(){opened.push(this);this.onOpen?.();} close(){this.onClose?.();}
   }
   const helper={
+    PageDirectoryError:realPages.exports.PageDirectoryError,
     pageDeletionBlockers:realPages.exports.pageDeletionBlockers,
     assertPageDirectoryAvailable(){},
     assertPageBranchAvailable:async()=>{},
@@ -52,10 +55,10 @@ function harness(failPrepare=false) {
   const source=fs.readFileSync(path.join(__dirname,'../work-pages-ui.ts'),'utf8');
   const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   vm.runInNewContext(js+'\nmodule.exports.testing={NewPageModal,PreparationModal};',{
-    module,exports:module.exports,require:id=>id==='obsidian'?{Modal,Setting,Notice:class{constructor(s){notices.push(s);}}}:id==='./work-pages'?helper:id==='./merge-review'?{mergeEditorUri:dir=>'vscode://file/'+dir}:id==='electron'?{clipboard:{writeText:text=>effects.push(text)},shell:{openExternal:async uri=>effects.push(uri)}}:require(id),console,process,setTimeout,clearTimeout
+    module,exports:module.exports,require:id=>id==='obsidian'?{Modal,Setting,Notice:class{constructor(s){notices.push(s);}}}:id==='./page-creation'?realCreation.exports:id==='./work-pages'?helper:id==='./merge-review'?{mergeEditorUri:dir=>'vscode://file/'+dir}:id==='electron'?{clipboard:{writeText:text=>effects.push(text)},shell:{openExternal:async uri=>effects.push(uri)}}:require(id),console,process,setTimeout,clearTimeout
   });
   const host={settings:{tasks:[],workflows:[],workingDirectory:'/repo'},saveSettings:async()=>effects.push('save'),
-    isLifecycleStopped:()=>false,assertPagesEditable(){},reservePagePreparation(){effects.push('reserve');return()=>effects.push('release');},
+    isLifecycleStopped:()=>false,assertPagesEditable(){},assertPagePreparationCurrent(){},reservePagePreparation(){effects.push('reserve');return()=>effects.push('release');},
     redactSecrets:s=>s,ownsExecution:()=>false};
   const app={vault:{adapter:{basePath:'/repo'}}},root=new Element();
   function field(modal,name,tag){return modal.contentEl.all().find(e=>e.name===name).all().find(e=>e.tag===tag);}
@@ -64,6 +67,38 @@ function harness(failPrepare=false) {
   return {api:module.exports,host,app,root,effects,opened,notices,field,button,create,helper,doc};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('New Page carries the fresh branch and identity and rechecks admission before registration',async()=>{
+  const h=harness();h.host.settings.worktreesEnabled=true;h.host.settings.worktreeNoticeDismissed=['repo-key'];
+  let reserved;
+  h.host.reservePagePreparation=scope=>{reserved=scope;return()=>h.effects.push('release');};
+  h.host.assertPagePreparationCurrent=scope=>{
+    assert.equal(scope,reserved);assert.equal(scope.branch,'feat/fresh');assert.ok(scope.pageId);
+    throw new realCreation.exports.PageHistoryError('PAGE_HISTORY_DEPENDENCY');
+  };
+  const modal=h.create();h.field(modal,'Name','input').change('New');
+  h.field(modal,'Environment','select').change('create');h.field(modal,'New branch','input').change('feat/fresh');
+  await h.button(modal,'Create page').onclick();
+  assert.equal(h.host.settings.workPages,undefined,'no catalog registration after a new claim');
+  assert.ok(modal.contentEl.all().some(e=>/Historical work has a referenced binding/.test(e.text)));
+  assert.ok(h.effects.includes('create'),'conflict introduced after preparation keeps the created worktree');
+  assert.ok(h.effects.includes('release'));
+});
+test('New Page history diagnostics are allowlisted and unknown exceptions do not expose private contents',async()=>{
+  for(const known of [true,false]){
+    const h=harness(),modal=h.create();h.field(modal,'Name','input').change('New');
+    h.host.reservePagePreparation=()=>{
+      const error=known ? new realCreation.exports.PageHistoryError('PAGE_HISTORY_EVIDENCE_INVALID') : Error('PRIVATE_SECRET raw exception');
+      if(known)error.message='PRIVATE_SECRET overridden message';
+      throw error;
+    };
+    await h.button(modal,'Create page').onclick();
+    const text=modal.contentEl.all().map(e=>e.text).join(' ');
+    assert.doesNotMatch(text,/PRIVATE_SECRET/);
+    assert.match(text,known ? /Preserve the journals and snapshots/ : /Page creation could not complete/);
+    assert.equal(h.host.settings.workPages,undefined);
+  }
+});
 
 test('real New Page submission creates one independent worktree beside a missing uncertain archive and renders conflicts',async t=>{
   const {execFileSync}=require('node:child_process'),os=require('node:os');
@@ -92,7 +127,18 @@ test('real New Page submission creates one independent worktree beside a missing
     const prep=await realPages.exports.inspectWorktreePreparation(repo);
     plugin.settings.worktreeNoticeDismissed=[prep.preferenceKey];
     const h=harness();Object.assign(h.helper,realPages.exports);
-    h.host.settings=plugin.settings;h.host.reservePagePreparation=plugin.reservePagePreparation.bind(plugin);h.host.saveSettings=()=>plugin.saveSettings(false);
+    const boundary=action=>(...args)=>{
+      try{return action(...args);}
+      catch(error){
+        // Separate esbuild/VM modules have separate constructor identities.
+        // Recreate the shared production boundary's typed directory diagnostic.
+        if(error.code && error.pageId && error.directory)
+          throw new realPages.exports.PageDirectoryError(error.code,error.pageId,error.directory,error.message);
+        throw error;
+      }
+    };
+    h.host.settings=plugin.settings;h.host.reservePagePreparation=boundary(plugin.reservePagePreparation.bind(plugin));
+    h.host.assertPagePreparationCurrent=boundary(plugin.assertPagePreparationCurrent.bind(plugin));h.host.saveSettings=()=>plugin.saveSettings(false);
     const modal=h.create();
     h.field(modal,'Name','input').change('Independent');
     h.field(modal,'Environment','select').change('create');

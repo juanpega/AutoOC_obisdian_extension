@@ -102,7 +102,7 @@ export function selectWorkPage(settings: WorkPageSettings, id: string): WorkPage
 }
 
 /** Shared registration boundary for the UI and CLI. A retry never replaces an existing page. */
-export async function registerWorkPage(settings:WorkPageSettings,page:WorkPage,save:()=>Promise<void>):Promise<void> {
+export async function registerWorkPage(settings:WorkPageSettings,page:WorkPage,save:()=>Promise<void>,assertAdmission?:()=>void):Promise<void> {
   validateWorkPages(settings);validateWorkPages({workPages:[page]});
   if(settings.deletedWorkPages?.some(entry=>entry.page.id===page.id))throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
   if(page.kind==="worktree") {
@@ -115,6 +115,7 @@ export async function registerWorkPage(settings:WorkPageSettings,page:WorkPage,s
     validateWorkPages(settings);
     if(settings.deletedWorkPages?.some(entry=>entry.page.id===page.id))throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
   }
+  assertAdmission?.();
   const previous=settings.workPages,existing=previous?.find(item=>item.id===page.id);
   if(existing){if(JSON.stringify(existing)!==JSON.stringify(page))throw new Error("Page ID already exists with different settings");return;}
   assertPageDirectoryAvailable(settings,page.directory);
@@ -188,7 +189,7 @@ async function assertPageBranchOwnership(settings:WorkPageSettings,repository:st
       `Page "${page.name}" (${page.id}) reserves branch ${branch} in ${repository}. Choose a new branch, or inspect that Page before reusing its resources.`);
   }
 }
-export interface PagePreparationScope {directory:string; repository?:string; creating?:boolean; pageId?:string;}
+export interface PagePreparationScope {directory:string; repository?:string; branch?:string; creating?:boolean; pageId?:string; vault?:string;}
 /** Page management changes only the selected working tree; Main's CLI can stay open. */
 export function assertPagePreparationTerminals(settings:WorkPageSettings,scope:PagePreparationScope):void {
   const target=scope.creating ? path.resolve(physicalPath(scope.repository!),WORKTREE_FOLDER,path.basename(scope.directory)) : physicalPath(scope.directory);

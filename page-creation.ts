@@ -12,6 +12,17 @@ import {createPageWorktree, describePageFolder, inspectWorktreePreparation, prep
   verifyWorkPageEnvironment, validateWorkPages, assertPageDirectoryAvailable, assertPageBranchAvailable, assertPagePreparationTerminals, PageDirectoryError,
   pageExecutionId, gitIn, WORKTREE_FOLDER, WORKTREE_IGNORE, type WorkPage, type PagePreparationScope} from "./work-pages";
 
+export class PageHistoryError extends Error {
+  constructor(readonly code:"PAGE_HISTORY_IDENTITY_UNPROVEN"|"PAGE_HISTORY_DEPENDENCY"|"PAGE_HISTORY_RESOURCE_CONFLICT"|"PAGE_HISTORY_EVIDENCE_INVALID") {
+    super({
+      PAGE_HISTORY_IDENTITY_UNPROVEN:"Historical Page independence could not be verified. Inspect the retained Page/run mapping and local resource identity; do not delete or rewrite history.",
+      PAGE_HISTORY_DEPENDENCY:"Historical work has a referenced binding or unresolved dependency. Reconcile that work in its owning installation; a new request does not release it.",
+      PAGE_HISTORY_RESOURCE_CONFLICT:"Historical work reserves a related folder or branch. Choose independent resources; do not reuse or release the historical reservation.",
+      PAGE_HISTORY_EVIDENCE_INVALID:"Historical execution evidence is missing, unsafe or inconsistent. Preserve the journals and snapshots and inspect their integrity before retrying."
+    }[code]);
+  }
+}
+
 export interface PageCreationRequest {
   requestId: string; name: string; objective?: string; requirementId?: string; requirementText?: string;
   mode: "create" | "link" | "folder"; repository?: string; branch?: string; base?: string; directory?: string;
@@ -93,6 +104,17 @@ function readRecord(file:string):PageCreationRecord {
         typeof intent.repository!=="string" || !path.isAbsolute(intent.repository) || intent.branch!==value.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit))throw new Error("Invalid page environment intent");
   }
   return value;
+}
+/** Read-only dependency inventory using the durable queue's normal validation. */
+export function readPageCreationRecords(runtime:string):PageCreationRecord[] {
+  const folder=directory(runtime);
+  if(!fs.existsSync(folder))return [];
+  return fs.readdirSync(folder).map(name=>{
+    if(!/^[a-f0-9]{64}\.json$/.test(name))throw new Error("Unreconciled page request evidence");
+    const record=readRecord(path.join(folder,name));
+    if(name!==hash(record.requestId)+".json")throw new Error("Page request identity changed");
+    return record;
+  });
 }
 function normalize(value:PageCreationRequest):PageCreationRequest {
   // Explicit order makes retries independent of JSON key order and omitted defaults.
@@ -183,7 +205,7 @@ export function createPageCreationService(host:PageCreationHost) {
     let release:(()=>void)|undefined;
     try {
       const preparedScope=request.mode==="create" ? await inspectWorktreePreparation(request.repository!) : undefined;
-      const scope:PagePreparationScope=preparedScope ? {directory:path.join(preparedScope.directory,record.pageId),repository:preparedScope.repository,creating:true,pageId:record.pageId} : {directory:request.directory!,pageId:record.pageId};
+      const scope:PagePreparationScope=preparedScope ? {directory:path.join(preparedScope.directory,record.pageId),repository:preparedScope.repository,branch:request.branch,creating:!record.registrationOnly,pageId:record.pageId} : {directory:request.directory!,pageId:record.pageId};
       assertOpen();release=host.reserve(scope);
       let config=await host.catalog();validateWorkPages(config);
       assertPagePreparationTerminals(config,scope);
@@ -276,9 +298,9 @@ export function createPageCreationService(host:PageCreationHost) {
     } catch(error) {
       // Never replay a partially observed Git operation or launch. Known environment
       // completion can be resubmitted explicitly to finish registration under a lease.
-      record.errorCode=error instanceof PageCreationError || error instanceof PageDirectoryError ? error.code : "PAGE_OPERATION_FAILED";
+      record.errorCode=error instanceof PageCreationError || error instanceof PageDirectoryError || error instanceof PageHistoryError ? error.code : "PAGE_OPERATION_FAILED";
       record.diagnostic=error instanceof PageDirectoryError ? {pageId:error.pageId,directory:error.directory} : undefined;
-      record.errorMessage=error instanceof PageDirectoryError ? error.message : undefined;
+      record.errorMessage=error instanceof PageHistoryError ? new PageHistoryError(error.code).message : error instanceof PageDirectoryError ? error.message : undefined;
       if(record.stage==="queued")record.stage="blocked";
       else if(record.stage!=="environment" && record.stage!=="created")record.stage="needs-review";
       await save(file,record);pending.delete(file);

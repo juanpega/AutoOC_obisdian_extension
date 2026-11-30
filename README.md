@@ -16,6 +16,13 @@ AutoOC is a desktop-only Obsidian plugin for scheduling and running OpenCode, Co
 
 **Páginas y worktrees (candidato):** [recorrido para desarrollar, usar la CLI y cerrar el trabajo](docs/work-pages.md).
 
+**1.7.36 candidate — copied execution history:** new Git Pages require a verified
+independence proof, not merely a fresh request ID. Ambiguous foreign paths,
+referenced bindings, pending dependencies and reserved folders/branches remain
+blocked. History is never deleted, rewritten or applied as recovery authority.
+See [candidate notes](RELEASE_NOTES_1.7.36.md) and [Page limits](docs/work-pages.md#new-pages-beside-foreign-disposition-history-1736-candidate).
+This is candidate preparation, not publication or native Ubuntu acceptance.
+
 ## Area dashboard
 
 **Nombres de tareas (1.7.24):** al renombrar una tarea, WorkFlows y Dashboard muestran el nombre actual en sus referencias. Los alias de paso se conservan y se muestran junto al nombre de la tarea. [Comportamiento y compatibilidad](docs/workflow-task-names.md).

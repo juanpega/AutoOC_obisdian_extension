@@ -2,25 +2,38 @@ import * as fs from "fs";
 import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
 import { performance } from "perf_hooks";
+import {createHash} from "crypto";
 import { readExecutionCheckpoint, assertDispositionApplicable, type RunCheckpoint } from "./execution-journal";
 import { validateProgressBinding } from "./workflow-progress";
 import { hashTextCooperatively, parseCooperatively } from "./cooperative-json";
 import { readSettingsTextAsync, settingsFingerprint, parseSettingsWriteLock } from "./settings-writer";
-import {assertPageDirectoryAvailable, pageResourcePath, pageResourcesOverlap, PageDirectoryError, validateWorkPages, type PagePreparationScope, type WorkPageSettings} from "./work-pages";
+import { prepareWorkflowDefinition } from "./workflow-definition";
+import {PageHistoryError, readPageCreationRecords} from "./page-creation";
+export {PageHistoryError} from "./page-creation";
+import {assertPageDirectoryAvailable, pageResourcePath, pageResourcesOverlap, PageDirectoryError, validateWorkPages, WORKTREE_FOLDER, type PagePreparationScope, type WorkPageSettings} from "./work-pages";
 
 // Read-only proof used before automatic recovery, release and installation.
 // A terminal label alone does not prove an external effect/evaluation ended.
 export function assertIdleJournals(runtime: string): Map<string, RunCheckpoint> {
   return assertJournals(runtime);
 }
-function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean):Map<string,RunCheckpoint> {
+function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean, foreign?:(state:RunCheckpoint)=>void):Map<string,RunCheckpoint> {
   if (fs.existsSync(path.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = new Map<string, RunCheckpoint>();
   for (const name of fs.readdirSync(runtime)) {
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
-    const state = readExecutionCheckpoint(runtime, name.slice(0, -5));
-    assertDispositionApplicable(runtime,state);
+    let state:RunCheckpoint;
+    try {state=readExecutionCheckpoint(runtime, name.slice(0, -5));}
+    catch(error) {if(foreign)throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");throw error;}
+    try {assertDispositionApplicable(runtime,state);}
+    catch(error) {
+      if(!foreign)throw error;
+      // Reading validated evidence grants no operational authority. Only the
+      // creation-specific proof may retain this claim without applying a decision.
+      foreign(state);
+      checkpoints.set(state.runId,state);continue;
+    }
     // A validated human abandonment accepts uncertainty explicitly. It is not
     // evidence of success or process termination, but releases orchestration.
     if (state.phase === "abandoned" || state.disposition) { checkpoints.set(state.runId, state); continue; }
@@ -33,13 +46,103 @@ function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>bool
   return checkpoints;
 }
 
+/** Fail closed when foreign history cannot be tied to one current local claim.
+ * No historical path is resolved, translated, rewritten or used as a target.
+ * Branch effects/approvals/pending evaluations have no complete dependency proof.
+ */
+function assertForeignPageIndependent(runtime:string,state:RunCheckpoint,settings:WorkPageSettings,scope:PagePreparationScope):void {
+  const deny=()=>{throw new PageHistoryError("PAGE_HISTORY_IDENTITY_UNPROVEN");};
+  const match=/^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+  if(!scope.creating || !scope.repository || !scope.branch || !scope.pageId || !scope.vault || !match || match[1]==="main" || match[1]===scope.pageId)deny();
+  if(settings.workPages?.some(page=>page.id===scope.pageId) ||
+    settings.deletedWorkPages?.some(entry=>entry.page.id===scope.pageId))deny();
+  const pages=settings.workPages?.filter(page=>page.id===match![1]) || [];
+  const rows=settings.pageRuns?.filter(row=>row.runId===state.runId) || [];
+  const page=pages[0],row=rows[0];
+  if(pages.length!==1 || rows.length!==1 || row.pageId!==page.id || row.workflowId!==state.workflowId ||
+    row.sourceId!==match![3] || row.task!==(match![2]==="task") || row.revision!==state.revision || row.phase!==state.phase ||
+    page.kind!=="worktree" || !path.isAbsolute(page.directory) || !page.repository || !path.isAbsolute(page.repository) || !page.branch)deny();
+  const catalog=settings as WorkPageSettings & {tasks?:any[];workflows?:any[]};
+  const refers=(value:any):boolean=>!!value && typeof value==="object" &&
+    (value.runtimeExecution?.runId===state.runId || Array.isArray(value.steps) && value.steps.some(refers));
+  if([...(catalog.tasks || []),...(catalog.workflows || [])].some(refers) ||
+    page.worktreeRemoval?.status==="pending" || state.steps.some(step=>step.branch || step.approval ||
+      step.evaluations?.some(item=>item.status!=="completed")))throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let requests:ReturnType<typeof readPageCreationRecords>;
+  try {requests=readPageCreationRecords(runtime);}
+  catch {throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");}
+  // Retained requests are dependency claims too. Do not release/replay them.
+  // Until another pending request's effects are fully classified, fail closed.
+  const resolved=(record:typeof requests[number])=>record.stage==="completed" ||
+    record.stage==="blocked" && !record.page && !record.preparedEnvironment && !record.registered && !record.launchRunId ||
+    record.stage==="created" && record.registered===true && !record.request.launch;
+  if(requests.some(record=>!resolved(record) &&
+    (record.waitForRuns.includes(state.runId) || record.pageId!==scope.pageId)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let resource:string,repository:string,target:string,currentRepository:string;
+  try {
+    resource=pageResourcePath(page.directory);repository=pageResourcePath(page.repository!);
+    target=pageResourcePath(scope.directory);currentRepository=pageResourcePath(scope.repository!);
+  }
+  catch {return deny();}
+  if(repository!==currentRepository || resource!==pageResourcePath(path.join(repository,WORKTREE_FOLDER,page.id)) ||
+    target!==pageResourcePath(path.join(currentRepository,WORKTREE_FOLDER,scope.pageId!)))deny();
+  // Reserving a branch never depends on the directory still being present.
+  // Conservatively reject matching names even across unverifiable repositories.
+  if(pageResourcesOverlap(resource,target) || page.branch===scope.branch)
+    throw new PageHistoryError("PAGE_HISTORY_RESOURCE_CONFLICT");
+  // The retained Page definition, not today's edited source IDs, describes the
+  // dependencies of the historical effects. Verify its hash as the run host does.
+  let snapshot:any,definition:ReturnType<typeof prepareWorkflowDefinition>;
+  try {
+    const directory=path.join(runtime,"page-definitions"),file=path.join(directory,state.runId+".json");
+    const parent=fs.lstatSync(directory),stat=fs.lstatSync(file);
+    if(!parent.isDirectory() || parent.isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.size>16*1024*1024)throw new Error();
+    snapshot=JSON.parse(fs.readFileSync(file,"utf8"));
+    const saved=snapshot.definition;
+    definition=prepareWorkflowDefinition(saved.workflow,saved.tasks,{...saved.settings,workflows:saved.workflows});
+    if(saved.hash!==state.definitionHash || definition.hash!==state.definitionHash ||
+      snapshot.pageId!==page.id || snapshot.sourceId!==row.sourceId || snapshot.task!==row.task ||
+      definition.workflow.id!==state.workflowId || definition.workflow.workPage?.id!==page.id ||
+      snapshot.pageIdentity!==definition.workflow.workPage?.identity)throw new Error();
+  } catch {throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");}
+  const d=state.disposition!,syntax=/^[a-zA-Z]:[\\/]|^\\\\/.test(d.vault) ? path.win32 : path.posix;
+  const historical=definition.workflow.workPage.directory;
+  const relative=typeof historical==="string" ? syntax.relative(d.vault,historical) : "..";
+  // Compare anchored relative identities only; never probe old installation paths
+  // and never publish translated bindings or use this to recover old execution.
+  if(!relative || syntax.isAbsolute(relative) || relative.split(syntax.sep).includes("..") ||
+    pageResourcePath(path.join(scope.vault!,...relative.split(syntax.sep)))!==resource)deny();
+  const repositoryRelative=path.relative(scope.vault!,currentRepository);
+  if(path.isAbsolute(repositoryRelative) || repositoryRelative.split(path.sep).includes(".."))deny();
+  const historicalRepository=syntax.join(d.vault,...repositoryRelative.split(path.sep));
+  if(syntax.normalize(historical)!==syntax.join(historicalRepository,WORKTREE_FOLDER,page.id))deny();
+  const identity:any[]=[page.id,historical,page.kind,historicalRepository,page.branch];
+  if(page.requirementId!==undefined || page.requirementFile!==undefined)
+    identity.push({requirementId:page.requirementId,requirementFile:page.requirementFile});
+  if(createHash("sha256").update(JSON.stringify(identity)).digest("hex")!==snapshot.pageIdentity)deny();
+  const inside=(directory:any)=>{
+    if(typeof directory!=="string" || !syntax.isAbsolute(directory))return false;
+    const rel=syntax.relative(historical,directory);
+    return !syntax.isAbsolute(rel) && !rel.split(syntax.sep).includes("..");
+  };
+  const workflows=[definition.workflow,...(definition.workflows || [])];
+  const prefix=`@page:${page.id}:workflow:`;
+  if(!inside(definition.settings.workingDirectory) ||
+    [...workflows,...workflows.flatMap(item=>item.steps),...definition.tasks].some(item=>item.branch || item.createBranch || item.handoffBranch ||
+      item.concurrency==="exclusive" || item.workingDirectory!==undefined && !inside(item.workingDirectory)) ||
+    workflows.some(item=>item!==definition.workflow && !item.id.startsWith(prefix)) ||
+    definition.tasks.some(item=>!item.id.startsWith(prefix) || item.interactiveTerminal || item.taskKind==="cli") ||
+    workflows.some(item=>item.steps.some((step:any)=>step.branch || step.createBranch)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+}
+
 /** Creation-only proof. Historical uncertainty keeps its resource claim, not a project-wide lock.
  * Hosts must still exclude live writers, preserve their lease and serialize catalog writes.
  * Unknown/Main executions and incomplete writes retain the strict idle requirement.
  */
 export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,scope:PagePreparationScope):void {
   validateWorkPages(settings);
-  assertPageDirectoryAvailable(settings,scope.directory,scope.pageId);
   const target=pageResourcePath(scope.directory);
   const checkpoints=assertJournals(runtime,state=>{
     const match=/^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
@@ -52,7 +155,10 @@ export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,
     catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",page.id,page.directory,`Page "${page.name}" (${page.id}) has an unverifiable resource: ${page.directory}. Inspect its folder identity before preparing a Page.`);}
     if(pageResourcesOverlap(resource,target))throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT",page.id,page.directory,`Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
     return true;
-  });
+  },state=>assertForeignPageIndependent(runtime,state,settings,scope));
+  // Classify foreign history before a local directory diagnostic can disclose
+  // its historical path. This does not bypass directory/resource admission.
+  assertPageDirectoryAvailable(settings,scope.directory,scope.pageId);
   // Page runs do not publish onto shared task/workflow definitions. Main bindings
   // and legacy execution state must still pass their original, stricter proof.
   assertIdleCatalog(settings,checkpoints);

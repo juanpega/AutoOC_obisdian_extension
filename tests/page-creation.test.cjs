@@ -23,12 +23,100 @@ function call(args){
     child.on('error',e=>{clearTimeout(timer);reject(e);});child.on('close',code=>{clearTimeout(timer);resolve({code,stdout,stderr,value:stdout.trim()?JSON.parse(stdout):undefined});});
   });
 }
+function foreignCreation(f,options){
+  const mod={exports:{}};
+  new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../workflow-definition.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
+  return require('./helpers/foreign-creation.cjs')(f,mod.exports.prepareWorkflowDefinition,options);
+}
+test('registration rechecks historical dependencies after asynchronous branch ownership and before catalog insertion',async t=>{
+  const f=fixture(t),old=foreignCreation(f),before=old.hashes(),mod={exports:{}};
+  const source=`export {registerWorkPage} from "./work-pages"; export {assertPageCreationIdle} from "./execution-idle";`;
+  new Function('require','module','exports',require('esbuild').buildSync({stdin:{contents:source,resolveDir:path.resolve(__dirname,'..'),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
+  const page={id:'new',name:'New',objective:'',kind:'worktree',repository:f.repo,branch:'feat/new',
+    directory:path.join(f.repo,'.autooc/worktrees/new'),workflowIds:[],taskIds:[]};
+  const scope={...page,creating:true,pageId:'new',vault:f.vault};
+  mod.exports.assertPageCreationIdle(path.dirname(old.files[0]),f.config,scope);
+  let saved=false;
+  const registration=mod.exports.registerWorkPage(f.config,page,async()=>{saved=true;},
+    ()=>mod.exports.assertPageCreationIdle(path.dirname(old.files[0]),f.config,scope));
+  f.config.tasks[0].runtimeExecution={runId:old.state.runId};
+  await assert.rejects(registration,error=>error.code==='PAGE_HISTORY_DEPENDENCY');
+  assert.equal(saved,false);assert.equal(f.config.workPages.length,1);assert.deepEqual(old.hashes(),before);
+});
+test('valid foreign snapshots with declared external step resources stay blocked',async t=>{
+  const f=fixture(t),old=foreignCreation(f,{workflow:w=>{w.steps[0].workingDirectory='C:\\private-related-resource';}}),before=old.hashes();
+  const result=await runtime.createStandalonePage(f.vault,f.request());
+  assert.equal(result.created,false);assert.equal(result.errorCode,'PAGE_HISTORY_DEPENDENCY');
+  assert.deepEqual(old.hashes(),before);assert.equal(f.git('branch','--list','feat/requirement'),'');
+});
+for(const [label,options,change,code] of [
+  ['Main run',{workflow:w=>{w.id='main-history';}},()=>{},'PAGE_HISTORY_IDENTITY_UNPROVEN'],
+  ['unknown Page',{workflow:w=>{w.id='@page:unknown:workflow:child';}},()=>{},'PAGE_HISTORY_IDENTITY_UNPROVEN'],
+  ['valid pending evaluation',{prior:p=>{p.steps[0].evaluations=[{key:'review',status:'in_flight'}];}},()=>{},'PAGE_HISTORY_DEPENDENCY'],
+  ['valid retained branch effect',{prior:p=>{p.steps[0].branch={directory:'C:\\historical\\vault\\related',name:'feat/shared'};}},()=>{},'PAGE_HISTORY_DEPENDENCY'],
+  ['referenced binding',{},f=>{f.config.tasks[0].runtimeExecution={runId:'f0e1'};f.write();},'PAGE_HISTORY_DEPENDENCY'],
+  ['changed branch identity',{},f=>{f.config.workPages[0].branch='feat/forged';f.write();},'PAGE_HISTORY_IDENTITY_UNPROVEN'],
+])test(`creation denies ${label} with valid foreign evidence and preserves all historical hashes`,async t=>{
+  const f=fixture(t),old=foreignCreation(f,options),before=old.hashes();change(f);
+  const result=await runtime.createStandalonePage(f.vault,f.request());
+  assert.equal(result.created,false);assert.equal(result.errorCode,code,JSON.stringify(result));
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_/);
+  assert.deepEqual(old.hashes(),before);assert.equal(f.git('branch','--list','feat/requirement'),'');
+});
+test('unverifiable foreign Page paths return history guidance without disclosing historical paths',async t=>{
+  const f=fixture(t),old=foreignCreation(f),before=old.hashes();
+  f.config.workPages[0].directory='Z:\\PRIVATE_HISTORY_PATH\\old';f.write();
+  const result=await runtime.createStandalonePage(f.vault,f.request());
+  assert.equal(result.created,false);assert.equal(result.errorCode,'PAGE_HISTORY_IDENTITY_UNPROVEN');
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_HISTORY_PATH/);
+  assert.deepEqual(old.hashes(),before);assert.equal(f.git('branch','--list','feat/requirement'),'');
+});
+test('standalone and loaded plugin create once beside independent foreign history without changing evidence',async t=>{
+  for(const plugin of [false,true]){
+    const f=fixture(t),old=foreignCreation(f),before=old.hashes();
+    if(!plugin){
+      const result=await runtime.createStandalonePage(f.vault,f.request());
+      assert.equal(result.status,'created',JSON.stringify(result));assert.equal(result.created,true);
+      const repeated=await runtime.createStandalonePage(f.vault,f.request());
+      assert.equal(repeated.pageId,result.pageId);
+    }else{
+      const bundle={exports:{}},obsidian=Object.fromEntries(['Plugin','Notice','Modal','Setting','ItemView','PluginSettingTab','WorkspaceLeaf'].map(k=>[k,class{}]));
+      vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8'),{module:bundle,exports:bundle.exports,require:n=>n==='obsidian'?obsidian:require(n),process,Buffer,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{setInterval,clearInterval,clearTimeout}});
+      const p=new bundle.exports.default();p.manifest={id:'auto-oc'};p.app={vault:{adapter:{basePath:f.vault},configDir:'.obsidian'},workspace:{getLeavesOfType:()=>[],detachLeavesOfType(){}}};
+      p.reservePluginExecution();let timer;
+      try{
+        await p.loadSettings();p.startCliRequests();let pollError;
+        timer=setInterval(()=>void p.cliRequestHost.poll().catch(e=>{pollError=e;}),10);
+        const input=path.join(f.vault,'request.json');fs.writeFileSync(input,JSON.stringify(f.request()));
+        await call(['create-page','--vault',f.vault,'--request',input]);
+        await p.cliRequestHost.poll();await p.cliRequestHost.drain();if(pollError)throw pollError;
+        assert.equal(f.inspect().status,'created',JSON.stringify(f.inspect()));
+        assert.equal(p.settings.workPages.length,2);
+      }finally{clearInterval(timer);p.cliRequestHost?.close();await p.cliRequestHost?.drain();p.releasePluginExecution(false);}
+    }
+    assert.equal(f.git('worktree','list','--porcelain').match(/^worktree /gm).length,2);
+    assert.deepEqual(old.hashes(),before);
+    assert.equal(JSON.parse(fs.readFileSync(f.file)).pageRuns.length,1,'no historical launch');
+  }
+});
 test('invalid requests are rejected before creating runtime files or changing Git',async t=>{
   const f=fixture(t),input=path.join(f.vault,'invalid.json'),before=fs.readFileSync(f.file);
   for(const changes of [{requestId:123},{repository:'relative/path'},{unknown:true},{launch:{taskId:'child-task',workflowId:'child'}},{launch:{workflowId:'child\n'}}]){
     fs.writeFileSync(input,JSON.stringify(f.request(changes)));assert.throws(()=>runtime.readPageCreationRequest(input),/Invalid page creation request/);
   }
   assert.deepEqual(fs.readFileSync(f.file),before);assert.equal(fs.existsSync(path.join(f.installation,'runtime')),false);assert.equal(fs.existsSync(path.join(f.repo,'.gitignore')),false);
+});
+
+test('CLI creation reports bounded history evidence diagnostics without exposing retained bytes',async t=>{
+  const f=fixture(t),directory=path.join(f.installation,'runtime');fs.mkdirSync(directory);
+  const file=path.join(directory,'f0e1.json'),bytes='{"PRIVATE_HISTORY_SECRET":"PRIVATE_PATH"}';
+  fs.writeFileSync(file,bytes);
+  const input=path.join(f.vault,'request.json');fs.writeFileSync(input,JSON.stringify(f.request()));
+  const result=await call(['create-page','--vault',f.vault,'--request',input]);
+  assert.equal(result.value.created,false);assert.equal(result.value.errorCode,'PAGE_HISTORY_EVIDENCE_INVALID');
+  assert.match(result.value.errorMessage,/Preserve the journals and snapshots/);
+  assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE_/);
+  assert.equal(fs.readFileSync(file,'utf8'),bytes);assert.equal(f.git('branch','--list','feat/requirement'),'');
 });
 test('requirement delivery refuses a linked snapshot directory without writing outside the page',async t=>{
   const f=fixture(t),folder=path.join(f.vault,'folder'),outside=path.join(f.vault,'outside');fs.mkdirSync(folder);fs.mkdirSync(outside);
@@ -279,7 +367,9 @@ test('creation-only journal proof preserves global checks and refuses unknown id
   const idle=mod.exports,runtimeDirectory=path.dirname(old.file),scope={directory:path.join(f.vault,'independent')};
   assert.doesNotThrow(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,scope));
   assert.throws(()=>idle.assertIdleJournals(runtimeDirectory),/uncertain effect/);
-  assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,{directory:old.page.directory}),error=>error.code==='PAGE_DIRECTORY_IN_USE');
+  assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,f.config,{directory:old.page.directory}),
+    error=>['PAGE_DIRECTORY_IN_USE','PAGE_EXECUTION_CONFLICT'].includes(error.code) &&
+      error.pageId===old.page.id && error.directory===old.page.directory);
   const changed=JSON.parse(JSON.stringify(f.config));changed.workPages=[];
   assert.throws(()=>idle.assertPageCreationIdle(runtimeDirectory,changed,scope),/uncertain effect/);
   const tmp=path.join(runtimeDirectory,'interrupted.tmp');fs.writeFileSync(tmp,'fixture');

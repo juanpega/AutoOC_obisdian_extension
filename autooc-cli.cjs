@@ -391,8 +391,8 @@ function samePhysicalPath(left, right) {
   return path3.relative(physicalPath(left), physicalPath(right)) === "";
 }
 function isWithinPhysicalPath(root, location) {
-  const relative8 = path3.relative(physicalPath(root), physicalPath(location));
-  return relative8 !== ".." && !relative8.startsWith(".." + path3.sep) && !path3.isAbsolute(relative8);
+  const relative9 = path3.relative(physicalPath(root), physicalPath(location));
+  return relative9 !== ".." && !relative9.startsWith(".." + path3.sep) && !path3.isAbsolute(relative9);
 }
 
 // execution-journal.ts
@@ -1441,8 +1441,8 @@ function historicalAbsolutePath(value) {
 function historicalDispositionLocation(d) {
   if (![d.vault, d.installationDirectory, d.runtimeDirectory].every(historicalAbsolutePath)) return false;
   const syntax = d.vault.startsWith("/") && !d.vault.startsWith("//") ? path6.posix : path6.win32;
-  const relative8 = syntax.relative(d.vault, d.installationDirectory);
-  return !syntax.isAbsolute(relative8) && !relative8.split(syntax.sep).includes("..") && syntax.relative(d.installationDirectory, d.runtimeDirectory) === "runtime";
+  const relative9 = syntax.relative(d.vault, d.installationDirectory);
+  return !syntax.isAbsolute(relative9) && !relative9.split(syntax.sep).includes("..") && syntax.relative(d.installationDirectory, d.runtimeDirectory) === "runtime";
 }
 function assertDispositionApplicable(directory2, state) {
   const d = state.disposition;
@@ -2058,7 +2058,7 @@ function selectWorkPage(settings, id) {
   if (matches.length !== 1) throw new Error("Work page is missing or ambiguous");
   return matches[0];
 }
-async function registerWorkPage(settings, page, save) {
+async function registerWorkPage(settings, page, save, assertAdmission) {
   validateWorkPages(settings);
   validateWorkPages({ workPages: [page] });
   if (settings.deletedWorkPages?.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
@@ -2071,6 +2071,7 @@ async function registerWorkPage(settings, page, save) {
     validateWorkPages(settings);
     if (settings.deletedWorkPages?.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
   }
+  assertAdmission?.();
   const previous = settings.workPages, existing = previous?.find((item) => item.id === page.id);
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(page)) throw new Error("Page ID already exists with different settings");
@@ -2228,9 +2229,9 @@ function gitIn(directory2, args) {
     (error, stdout, stderr) => error ? reject(Object.assign(new Error("Git: " + String(stderr || error.message).trim()), { gitExitCode: error.code })) : resolve13(stdout.trim())
   ));
 }
-function regularPath(root, relative8) {
+function regularPath(root, relative9) {
   let current = root;
-  for (const part of relative8.split("/")) {
+  for (const part of relative9.split("/")) {
     current = path10.join(current, part);
     try {
       if (fs7.lstatSync(current).isSymbolicLink()) throw new Error("Worktree preparation cannot follow symbolic links");
@@ -2339,6 +2340,17 @@ function pageIdentityHash(page) {
 var fs8 = __toESM(require("fs"));
 var path11 = __toESM(require("path"));
 var import_crypto9 = require("crypto");
+var PageHistoryError = class extends Error {
+  constructor(code) {
+    super({
+      PAGE_HISTORY_IDENTITY_UNPROVEN: "Historical Page independence could not be verified. Inspect the retained Page/run mapping and local resource identity; do not delete or rewrite history.",
+      PAGE_HISTORY_DEPENDENCY: "Historical work has a referenced binding or unresolved dependency. Reconcile that work in its owning installation; a new request does not release it.",
+      PAGE_HISTORY_RESOURCE_CONFLICT: "Historical work reserves a related folder or branch. Choose independent resources; do not reuse or release the historical reservation.",
+      PAGE_HISTORY_EVIDENCE_INVALID: "Historical execution evidence is missing, unsafe or inconsistent. Preserve the journals and snapshots and inspect their integrity before retrying."
+    }[code]);
+    this.code = code;
+  }
+};
 var requestId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 var hash = (text3) => (0, import_crypto9.createHash)("sha256").update(text3).digest("hex");
 var ownKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
@@ -2394,6 +2406,16 @@ function readRecord(file) {
     if (value.request.mode !== "create" || intent.kind !== "worktree" || typeof intent.directory !== "string" || !path11.isAbsolute(intent.directory) || typeof intent.repository !== "string" || !path11.isAbsolute(intent.repository) || intent.branch !== value.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit)) throw new Error("Invalid page environment intent");
   }
   return value;
+}
+function readPageCreationRecords(runtime) {
+  const folder = directory(runtime);
+  if (!fs8.existsSync(folder)) return [];
+  return fs8.readdirSync(folder).map((name) => {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error("Unreconciled page request evidence");
+    const record2 = readRecord(path11.join(folder, name));
+    if (name !== hash(record2.requestId) + ".json") throw new Error("Page request identity changed");
+    return record2;
+  });
 }
 function normalize(value) {
   return {
@@ -2525,7 +2547,7 @@ function createPageCreationService(host) {
     let release;
     try {
       const preparedScope = request.mode === "create" ? await inspectWorktreePreparation(request.repository) : void 0;
-      const scope = preparedScope ? { directory: path11.join(preparedScope.directory, record2.pageId), repository: preparedScope.repository, creating: true, pageId: record2.pageId } : { directory: request.directory, pageId: record2.pageId };
+      const scope = preparedScope ? { directory: path11.join(preparedScope.directory, record2.pageId), repository: preparedScope.repository, branch: request.branch, creating: !record2.registrationOnly, pageId: record2.pageId } : { directory: request.directory, pageId: record2.pageId };
       assertOpen();
       release = host.reserve(scope);
       let config = await host.catalog();
@@ -2606,7 +2628,7 @@ function createPageCreationService(host) {
         assertOpen();
         await verifyWorkPageEnvironment(record2.page);
         if (request.requirementText !== void 0) {
-          const relative8 = ".autooc/requirement.md", folder = path11.join(record2.page.directory, ".autooc"), target = path11.join(record2.page.directory, relative8);
+          const relative9 = ".autooc/requirement.md", folder = path11.join(record2.page.directory, ".autooc"), target = path11.join(record2.page.directory, relative9);
           if (!fs8.existsSync(folder)) fs8.mkdirSync(folder);
           if (fs8.lstatSync(folder).isSymbolicLink() || !fs8.statSync(folder).isDirectory()) throw new PageCreationError("UNSAFE_REQUIREMENT_PATH");
           const digest2 = hash(request.requirementText);
@@ -2622,7 +2644,7 @@ function createPageCreationService(host) {
               fs8.closeSync(fd);
             }
           }
-          record2.page.requirementFile = { path: relative8, sha256: digest2 };
+          record2.page.requirementFile = { path: relative9, sha256: digest2 };
           await save(file, record2);
         }
         await verifyWorkPageEnvironment(record2.page);
@@ -2655,9 +2677,9 @@ function createPageCreationService(host) {
       }
       pending.delete(file);
     } catch (error) {
-      record2.errorCode = error instanceof PageCreationError || error instanceof PageDirectoryError ? error.code : "PAGE_OPERATION_FAILED";
+      record2.errorCode = error instanceof PageCreationError || error instanceof PageDirectoryError || error instanceof PageHistoryError ? error.code : "PAGE_OPERATION_FAILED";
       record2.diagnostic = error instanceof PageDirectoryError ? { pageId: error.pageId, directory: error.directory } : void 0;
-      record2.errorMessage = error instanceof PageDirectoryError ? error.message : void 0;
+      record2.errorMessage = error instanceof PageHistoryError ? new PageHistoryError(error.code).message : error instanceof PageDirectoryError ? error.message : void 0;
       if (record2.stage === "queued") record2.stage = "blocked";
       else if (record2.stage !== "environment" && record2.stage !== "created") record2.stage = "needs-review";
       await save(file, record2);
@@ -3406,7 +3428,7 @@ function resolveInstalledWorkflowLocation(vaultPath, installationDirectory) {
   if (!path14.isAbsolute(vaultPath)) throw new Error("Explicit absolute vault required");
   const vault = physicalPath(vaultPath);
   regularDirectory2(vault);
-  let relative8 = path14.join(".obsidian", "plugins", "auto-oc");
+  let relative9 = path14.join(".obsidian", "plugins", "auto-oc");
   if (installationDirectory !== void 0) {
     if (typeof installationDirectory !== "string" || !installationDirectory || installationDirectory.includes("\0") || installationDirectory.split(/[\\/]/).some((part) => part === "." || part === "..")) {
       throw new Error("Invalid installation location");
@@ -3418,16 +3440,16 @@ function resolveInstalledWorkflowLocation(vaultPath, installationDirectory) {
         inspected = path14.join(inspected, part);
         regularDirectory2(inspected);
       }
-      relative8 = path14.relative(vault, physicalPath(inspected));
+      relative9 = path14.relative(vault, physicalPath(inspected));
     } else {
-      relative8 = path14.isAbsolute(installationDirectory) ? path14.relative(path14.resolve(vaultPath), installationDirectory) : installationDirectory;
+      relative9 = path14.isAbsolute(installationDirectory) ? path14.relative(path14.resolve(vaultPath), installationDirectory) : installationDirectory;
     }
-    if (!relative8 || path14.isAbsolute(relative8) || relative8.split(/[\\/]/).some((part) => part === ".." || part.includes(":"))) {
+    if (!relative9 || path14.isAbsolute(relative9) || relative9.split(/[\\/]/).some((part) => part === ".." || part.includes(":"))) {
       throw new Error("Installation must remain inside the vault");
     }
   }
   let directory2 = vault;
-  for (const part of relative8.split(/[\\/]/)) {
+  for (const part of relative9.split(/[\\/]/)) {
     if (!part) throw new Error("Invalid installation component");
     directory2 = path14.join(directory2, part);
     regularDirectory2(directory2);
@@ -3762,13 +3784,13 @@ var digest = (bytes) => (0, import_crypto12.createHash)("sha256").update(bytes).
 function tree(runtime) {
   const files2 = /* @__PURE__ */ new Map();
   const directories = /* @__PURE__ */ new Map();
-  const visit = (relative8) => {
-    const full = path16.join(runtime, relative8), st = fs15.lstatSync(full);
+  const visit = (relative9) => {
+    const full = path16.join(runtime, relative9), st = fs15.lstatSync(full);
     if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("History inventory requires regular runtime directories");
     const names3 = fs15.readdirSync(full).sort();
-    directories.set(relative8, JSON.stringify([st.dev, st.ino, names3]));
+    directories.set(relative9, JSON.stringify([st.dev, st.ino, names3]));
     for (const name of names3) {
-      const entry = path16.join(relative8, name);
+      const entry = path16.join(relative9, name);
       if (entry === "execution.lock") continue;
       const file = path16.join(runtime, entry), stat = fs15.lstatSync(file);
       if (stat.isSymbolicLink()) throw new Error("History inventory preserves linked evidence; inspect unsafe paths");
@@ -7702,17 +7724,31 @@ async function runInstalledWorkflow(options) {
 // execution-idle.ts
 var fs32 = __toESM(require("fs"));
 var path33 = __toESM(require("path"));
+var import_crypto16 = require("crypto");
 function assertIdleJournals(runtime) {
   return assertJournals(runtime);
 }
-function assertJournals(runtime, independent) {
+function assertJournals(runtime, independent, foreign) {
   if (fs32.existsSync(path33.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = /* @__PURE__ */ new Map();
   for (const name of fs32.readdirSync(runtime)) {
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
-    const state = readExecutionCheckpoint(runtime, name.slice(0, -5));
-    assertDispositionApplicable(runtime, state);
+    let state;
+    try {
+      state = readExecutionCheckpoint(runtime, name.slice(0, -5));
+    } catch (error) {
+      if (foreign) throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+      throw error;
+    }
+    try {
+      assertDispositionApplicable(runtime, state);
+    } catch (error) {
+      if (!foreign) throw error;
+      foreign(state);
+      checkpoints.set(state.runId, state);
+      continue;
+    }
     if (state.phase === "abandoned" || state.disposition) {
       checkpoints.set(state.runId, state);
       continue;
@@ -7724,9 +7760,77 @@ function assertJournals(runtime, independent) {
   }
   return checkpoints;
 }
+function assertForeignPageIndependent(runtime, state, settings, scope) {
+  const deny = () => {
+    throw new PageHistoryError("PAGE_HISTORY_IDENTITY_UNPROVEN");
+  };
+  const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+  if (!scope.creating || !scope.repository || !scope.branch || !scope.pageId || !scope.vault || !match || match[1] === "main" || match[1] === scope.pageId) deny();
+  if (settings.workPages?.some((page2) => page2.id === scope.pageId) || settings.deletedWorkPages?.some((entry) => entry.page.id === scope.pageId)) deny();
+  const pages = settings.workPages?.filter((page2) => page2.id === match[1]) || [];
+  const rows = settings.pageRuns?.filter((row2) => row2.runId === state.runId) || [];
+  const page = pages[0], row = rows[0];
+  if (pages.length !== 1 || rows.length !== 1 || row.pageId !== page.id || row.workflowId !== state.workflowId || row.sourceId !== match[3] || row.task !== (match[2] === "task") || row.revision !== state.revision || row.phase !== state.phase || page.kind !== "worktree" || !path33.isAbsolute(page.directory) || !page.repository || !path33.isAbsolute(page.repository) || !page.branch) deny();
+  const catalog = settings;
+  const refers = (value) => !!value && typeof value === "object" && (value.runtimeExecution?.runId === state.runId || Array.isArray(value.steps) && value.steps.some(refers));
+  if ([...catalog.tasks || [], ...catalog.workflows || []].some(refers) || page.worktreeRemoval?.status === "pending" || state.steps.some((step) => step.branch || step.approval || step.evaluations?.some((item) => item.status !== "completed"))) throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let requests;
+  try {
+    requests = readPageCreationRecords(runtime);
+  } catch {
+    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+  }
+  const resolved = (record2) => record2.stage === "completed" || record2.stage === "blocked" && !record2.page && !record2.preparedEnvironment && !record2.registered && !record2.launchRunId || record2.stage === "created" && record2.registered === true && !record2.request.launch;
+  if (requests.some((record2) => !resolved(record2) && (record2.waitForRuns.includes(state.runId) || record2.pageId !== scope.pageId)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let resource, repository, target, currentRepository;
+  try {
+    resource = pageResourcePath(page.directory);
+    repository = pageResourcePath(page.repository);
+    target = pageResourcePath(scope.directory);
+    currentRepository = pageResourcePath(scope.repository);
+  } catch {
+    return deny();
+  }
+  if (repository !== currentRepository || resource !== pageResourcePath(path33.join(repository, WORKTREE_FOLDER, page.id)) || target !== pageResourcePath(path33.join(currentRepository, WORKTREE_FOLDER, scope.pageId))) deny();
+  if (pageResourcesOverlap(resource, target) || page.branch === scope.branch)
+    throw new PageHistoryError("PAGE_HISTORY_RESOURCE_CONFLICT");
+  let snapshot, definition;
+  try {
+    const directory2 = path33.join(runtime, "page-definitions"), file = path33.join(directory2, state.runId + ".json");
+    const parent = fs32.lstatSync(directory2), stat = fs32.lstatSync(file);
+    if (!parent.isDirectory() || parent.isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024) throw new Error();
+    snapshot = JSON.parse(fs32.readFileSync(file, "utf8"));
+    const saved = snapshot.definition;
+    definition = prepareWorkflowDefinition(saved.workflow, saved.tasks, { ...saved.settings, workflows: saved.workflows });
+    if (saved.hash !== state.definitionHash || definition.hash !== state.definitionHash || snapshot.pageId !== page.id || snapshot.sourceId !== row.sourceId || snapshot.task !== row.task || definition.workflow.id !== state.workflowId || definition.workflow.workPage?.id !== page.id || snapshot.pageIdentity !== definition.workflow.workPage?.identity) throw new Error();
+  } catch {
+    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+  }
+  const d = state.disposition, syntax = /^[a-zA-Z]:[\\/]|^\\\\/.test(d.vault) ? path33.win32 : path33.posix;
+  const historical = definition.workflow.workPage.directory;
+  const relative9 = typeof historical === "string" ? syntax.relative(d.vault, historical) : "..";
+  if (!relative9 || syntax.isAbsolute(relative9) || relative9.split(syntax.sep).includes("..") || pageResourcePath(path33.join(scope.vault, ...relative9.split(syntax.sep))) !== resource) deny();
+  const repositoryRelative = path33.relative(scope.vault, currentRepository);
+  if (path33.isAbsolute(repositoryRelative) || repositoryRelative.split(path33.sep).includes("..")) deny();
+  const historicalRepository = syntax.join(d.vault, ...repositoryRelative.split(path33.sep));
+  if (syntax.normalize(historical) !== syntax.join(historicalRepository, WORKTREE_FOLDER, page.id)) deny();
+  const identity2 = [page.id, historical, page.kind, historicalRepository, page.branch];
+  if (page.requirementId !== void 0 || page.requirementFile !== void 0)
+    identity2.push({ requirementId: page.requirementId, requirementFile: page.requirementFile });
+  if ((0, import_crypto16.createHash)("sha256").update(JSON.stringify(identity2)).digest("hex") !== snapshot.pageIdentity) deny();
+  const inside = (directory2) => {
+    if (typeof directory2 !== "string" || !syntax.isAbsolute(directory2)) return false;
+    const rel = syntax.relative(historical, directory2);
+    return !syntax.isAbsolute(rel) && !rel.split(syntax.sep).includes("..");
+  };
+  const workflows = [definition.workflow, ...definition.workflows || []];
+  const prefix = `@page:${page.id}:workflow:`;
+  if (!inside(definition.settings.workingDirectory) || [...workflows, ...workflows.flatMap((item) => item.steps), ...definition.tasks].some((item) => item.branch || item.createBranch || item.handoffBranch || item.concurrency === "exclusive" || item.workingDirectory !== void 0 && !inside(item.workingDirectory)) || workflows.some((item) => item !== definition.workflow && !item.id.startsWith(prefix)) || definition.tasks.some((item) => !item.id.startsWith(prefix) || item.interactiveTerminal || item.taskKind === "cli") || workflows.some((item) => item.steps.some((step) => step.branch || step.createBranch)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+}
 function assertPageCreationIdle(runtime, settings, scope) {
   validateWorkPages(settings);
-  assertPageDirectoryAvailable(settings, scope.directory, scope.pageId);
   const target = pageResourcePath(scope.directory);
   const checkpoints = assertJournals(runtime, (state) => {
     const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
@@ -7742,7 +7846,8 @@ function assertPageCreationIdle(runtime, settings, scope) {
     }
     if (pageResourcesOverlap(resource, target)) throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT", page.id, page.directory, `Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
     return true;
-  });
+  }, (state) => assertForeignPageIndependent(runtime, state, settings, scope));
+  assertPageDirectoryAvailable(settings, scope.directory, scope.pageId);
   assertIdleCatalog(settings, checkpoints);
 }
 function assertIdleCatalog(settings, checkpoints) {
@@ -7828,7 +7933,7 @@ async function withPageHost(vault, action, installationDirectory) {
         if (running || reserved) throw new Error("Standalone work is active");
         lease.assertOwned();
         if (!scope) throw new Error("Page creation requires a resource scope");
-        preparationScope = scope;
+        preparationScope = { ...scope, vault: location.vault };
         reserved = true;
         return () => {
           reserved = false;
@@ -7846,7 +7951,15 @@ async function withPageHost(vault, action, installationDirectory) {
         lease.assertOwned();
         if (!reserved || !preparationScope) throw new Error("Page creation reservation is missing");
         assertPageCreationIdle(location.runtimeDirectory, config, preparationScope);
-        await registerWorkPage(config, page, () => writer.save(location.configurationFile, () => config));
+        await registerWorkPage(
+          config,
+          page,
+          () => writer.save(location.configurationFile, () => config),
+          () => {
+            lease.assertOwned();
+            assertPageCreationIdle(location.runtimeDirectory, config, preparationScope);
+          }
+        );
         executionCoordinator(lease).catalogVersion = writer.confirmedVersion(location.configurationFile);
       }),
       launch: (selection, pageId, signal, onCheckpoint) => run2({ vault, installationDirectory: location.installationDirectory, ...selection, pageId, newExecution: true, redact: (s) => s, signal, onCheckpoint })
@@ -7912,8 +8025,8 @@ async function createStandalonePage(vault, request, recover = false) {
 // settings-write-inspection.ts
 var fs34 = __toESM(require("fs"));
 var path34 = __toESM(require("path"));
-var import_crypto16 = require("crypto");
-var hash2 = (text3) => (0, import_crypto16.createHash)("sha256").update(text3).digest("hex");
+var import_crypto17 = require("crypto");
+var hash2 = (text3) => (0, import_crypto17.createHash)("sha256").update(text3).digest("hex");
 var identity = (s) => `${s.dev}:${s.ino}:${s.birthtimeMs}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
 var present = (file) => {
   try {
@@ -7959,7 +8072,7 @@ async function record(root, name) {
   const before = identity(regular(file)), handle = await fs34.promises.open(file, "r");
   try {
     if (identity(await handle.stat()) !== before) throw new Error("Settings evidence changed before reading");
-    const digest2 = (0, import_crypto16.createHash)("sha256"), buffer = Buffer.alloc(256 * 1024);
+    const digest2 = (0, import_crypto17.createHash)("sha256"), buffer = Buffer.alloc(256 * 1024);
     for (; ; ) {
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
       if (!bytesRead) break;
@@ -7972,15 +8085,15 @@ async function record(root, name) {
     await handle.close();
   }
 }
-function runtimeNames(root, relative8 = "runtime") {
-  const directory2 = path34.join(root, relative8), stat = present(directory2);
+function runtimeNames(root, relative9 = "runtime") {
+  const directory2 = path34.join(root, relative9), stat = present(directory2);
   if (!stat) return [];
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe settings runtime directory");
   const result = [];
   for (const name of fs34.readdirSync(directory2).sort()) {
-    if (relative8 === "runtime" && (name === "lease-recovery.lock" || name.startsWith("settings-write-explicit-"))) continue;
+    if (relative9 === "runtime" && (name === "lease-recovery.lock" || name.startsWith("settings-write-explicit-"))) continue;
     if (/secret|credential|^\.env(?:\.|$)/i.test(name)) throw new Error("Unexpected sensitive runtime evidence");
-    const next = relative8 + "/" + name, s = fs34.lstatSync(path34.join(root, next));
+    const next = relative9 + "/" + name, s = fs34.lstatSync(path34.join(root, next));
     if (s.isSymbolicLink()) throw new Error("Linked runtime evidence");
     if (s.isDirectory()) result.push(next, ...runtimeNames(root, next));
     else result.push(next);
@@ -8161,7 +8274,7 @@ async function recoverSettingsWrite(vault, decision) {
     };
     verify();
     stage = "archive";
-    const targetArchive = path34.join(location.runtimeDirectory, "settings-write-explicit-" + (0, import_crypto16.randomUUID)());
+    const targetArchive = path34.join(location.runtimeDirectory, "settings-write-explicit-" + (0, import_crypto17.randomUUID)());
     fs34.mkdirSync(targetArchive, { mode: 448 });
     archive = targetArchive;
     syncDirectory(location.runtimeDirectory);
@@ -8219,7 +8332,7 @@ async function recoverSettingsWrite(vault, decision) {
 // release-maintenance.ts
 var fs37 = __toESM(require("fs"));
 var path37 = __toESM(require("path"));
-var import_crypto18 = require("crypto");
+var import_crypto19 = require("crypto");
 
 // package-maintenance.ts
 var fs35 = __toESM(require("fs"));
@@ -8235,7 +8348,7 @@ function assertPackageMaintenanceSafe(directory2) {
 // release-update.ts
 var fs36 = __toESM(require("fs"));
 var path36 = __toESM(require("path"));
-var import_crypto17 = require("crypto");
+var import_crypto18 = require("crypto");
 var RELEASE_FILES = ["main.js", "manifest.json", "styles.css", "autooc-cli.cjs", "autooc-runtime.cjs", "skills/autooc-runtime/SKILL.md"];
 var RELEASE_DESCRIPTOR = "release-integrity.json";
 function verifyRelease(files2, expectedVersion) {
@@ -8244,16 +8357,16 @@ function verifyRelease(files2, expectedVersion) {
     throw new Error("Incomplete or incompatible AutoOC release");
   }
   for (const file of RELEASE_FILES) {
-    if (!Buffer.isBuffer(files2[file]) || (0, import_crypto17.createHash)("sha256").update(files2[file]).digest("hex") !== descriptor.sha256[file]) {
+    if (!Buffer.isBuffer(files2[file]) || (0, import_crypto18.createHash)("sha256").update(files2[file]).digest("hex") !== descriptor.sha256[file]) {
       throw new Error(`Release integrity mismatch: ${file}`);
     }
   }
   const manifest = JSON.parse(files2["manifest.json"].toString("utf8"));
   if (manifest.id !== "auto-oc" || manifest.version !== expectedVersion) throw new Error("Release manifest identity mismatch");
 }
-function regularPath2(root, relative8, create = false) {
+function regularPath2(root, relative9, create = false) {
   let current = root;
-  const parts = relative8.split("/");
+  const parts = relative9.split("/");
   for (let i = 0; i < parts.length; i++) {
     current = path36.join(current, parts[i]);
     let stat;
@@ -8263,7 +8376,7 @@ function regularPath2(root, relative8, create = false) {
       if (error.code !== "ENOENT") throw error;
     }
     if (stat && (stat.isSymbolicLink() || (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1))) {
-      throw new Error(`Unsafe release destination: ${relative8}`);
+      throw new Error(`Unsafe release destination: ${relative9}`);
     }
     if (!stat && i < parts.length - 1 && create) fs36.mkdirSync(current);
   }
@@ -8280,7 +8393,7 @@ function installRelease(options) {
   assertPackageMaintenanceSafe(directory2);
   const names3 = [...RELEASE_FILES, RELEASE_DESCRIPTOR];
   for (const name of names3) regularPath2(directory2, name);
-  const backup = path36.join(lease.directory, `update-backup-${(0, import_crypto17.randomUUID)()}`);
+  const backup = path36.join(lease.directory, `update-backup-${(0, import_crypto18.randomUUID)()}`);
   fs36.mkdirSync(backup);
   const previous = /* @__PURE__ */ new Map();
   for (const name of names3) {
@@ -8397,12 +8510,12 @@ async function maintainRelease(options) {
   try {
     lease.assertOwned();
     assertContext();
-    backup = path37.join(location.runtimeDirectory, "maintenance-backup-" + (0, import_crypto18.randomUUID)());
+    backup = path37.join(location.runtimeDirectory, "maintenance-backup-" + (0, import_crypto19.randomUUID)());
     fs37.mkdirSync(backup, { mode: 448 });
     const hashes = {};
-    const save = (relative8, bytes) => {
+    const save = (relative9, bytes) => {
       lease.assertOwned();
-      const target = path37.join(backup, relative8);
+      const target = path37.join(backup, relative9);
       fs37.mkdirSync(path37.dirname(target), { recursive: true, mode: 448 });
       const fd = fs37.openSync(target, "wx", 384);
       try {
@@ -8411,9 +8524,9 @@ async function maintainRelease(options) {
       } finally {
         fs37.closeSync(fd);
       }
-      const digest2 = (b) => (0, import_crypto18.createHash)("sha256").update(b).digest("hex");
+      const digest2 = (b) => (0, import_crypto19.createHash)("sha256").update(b).digest("hex");
       if (digest2(regular2(target)) !== digest2(bytes)) throw new Error("Maintenance backup verification failed");
-      hashes[relative8] = digest2(bytes);
+      hashes[relative9] = digest2(bytes);
     };
     for (const name of names3) save(name, regular2(path37.join(location.installationDirectory, name)));
     const catalog = regular2(location.configurationFile);
@@ -8487,7 +8600,7 @@ function summarizeCliCatalog(config, includeStatus) {
 }
 
 // autooc-cli.ts
-var version = "1.7.35";
+var version = "1.7.36";
 async function main(args) {
   const [command, ...rest] = args;
   if (command === "share-workflows") {

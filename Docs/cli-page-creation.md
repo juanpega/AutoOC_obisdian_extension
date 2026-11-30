@@ -108,6 +108,44 @@ admission rules. Recovery below is for an authorized partial creation, not routi
 preparation for another Page. See also the runtime skill's
 [independent-creation guidance](../skills/autooc-runtime/SKILL.md#independent-creation-and-genuine-conflicts-development-candidate).
 
+### Foreign disposition history (1.7.36 candidate)
+
+For `mode:"create"`, valid foreign disposition history is readable only to prove
+that a fresh Page, folder and branch are independent. Admission requires exact
+retained Page/run/frozen-definition identity, verified evidence and verifiable
+current repository-scoped resource and declared dependency claims. A fresh
+request/run/source ID alone proves nothing. Unmapped foreign paths, unknown/Main
+identities, referenced bindings, reservations and related pending effects remain
+blocked. Other unresolved creation requests are conservative dependency blockers.
+
+Known history denials return `errorCode` and a fixed actionable `errorMessage`:
+
+| Code | Meaning |
+| --- | --- |
+| `PAGE_HISTORY_IDENTITY_UNPROVEN` | Retained identity or local resource independence cannot be verified. |
+| `PAGE_HISTORY_EVIDENCE_INVALID` | Required history evidence is missing, unsafe or inconsistent. |
+| `PAGE_HISTORY_DEPENDENCY` | A referenced binding or unresolved dependency prevents admission. |
+| `PAGE_HISTORY_RESOURCE_CONFLICT` | Historical work reserves a related folder or branch. |
+
+Unlike ordinary directory conflicts described above, these history denials do
+not expose `diagnostic.pageId`, `diagnostic.directory` or raw historical exceptions.
+Unknown errors retain a safe fallback. Admission repeats after asynchronous Git
+ownership checks and before registration. A later conflict leaves prepared
+effects and the original request for inspection, not automatic replay or a new
+request ID as retry.
+
+Creation never applies a foreign decision as authority to resume, release,
+replace or reuse historical work. Preserve journals, snapshots, locks,
+reservations and original identities; do not delete evidence, rewrite historical
+paths, migrate decisions or use `recover-page-request` to bypass a history denial.
+Existing-folder admission, operational recovery and optional launch retain their
+own strict checks. See the [Page independence limits](../docs/work-pages.md#new-pages-beside-foreign-disposition-history-1736-candidate).
+This candidate contract does not imply publication, real-vault installation or
+native Ubuntu acceptance; those observations require separate artifact-identified
+evidence, not build/package checks or plugin/DOM mocks.
+
+### Explicit partial-registration recovery
+
 Para una creación cuyo worktree existe pero cuya Page no se registró, después de revisar sus efectos y autorizar la recuperación:
 
 ```text
