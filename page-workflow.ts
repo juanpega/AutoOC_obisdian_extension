@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import {captureExecutionHistoryPolicy} from "./execution-history";
 import {maintainExecutionHistory} from "./execution-history-cleanup";
 import * as path from "path";
@@ -64,6 +65,7 @@ export function preparePageDefinition(config: any, page: WorkPage, sourceId: str
 export async function runPageWorkflow(options: InstalledWorkflowOptions) {
   if (!options.pageId || options.pageId === "main" || options.stepId) throw new Error("Page execution requires a page and a complete task or workflow");
   const location = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
+  assertNoPageHistoryRotation(location.runtimeDirectory);
   const reader = options.catalogWriter || new SettingsWriter();
   ensureInstalledWorkflowRuntime(location);
   const owned = options.lease ? undefined : acquireExecutionLease(location.runtimeDirectory);
@@ -143,7 +145,8 @@ export async function runPageWorkflow(options: InstalledWorkflowOptions) {
         admission!.bind(checkpoint); activeRunId = checkpoint.runId;
         const snapshotPath = path.join(definitions, checkpoint.runId + ".json");
         if (!fs.existsSync(snapshotPath)) {
-          await atomicSettingsWrite(snapshotPath, { pageId: page.id, sourceId, task, pageIdentity: pageIdentityHash(page), definition },fs.promises,undefined,timing);
+          await atomicSettingsWrite(snapshotPath, { pageId: page.id, sourceId, task, pageIdentity: pageIdentityHash(page), definition },fs.promises,
+            async()=>admission!.assertOwned(lease,definition),timing);
         }
         await catalogTransaction(location.configurationFile, async transaction => {
           lease.assertOwned();

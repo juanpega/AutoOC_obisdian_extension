@@ -1,4 +1,5 @@
 import type { ObservedVersion } from "./settings-writer";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import * as fs from "fs";
 import * as path from "path";
 import { execFileSync } from "child_process";
@@ -19,6 +20,8 @@ const admissionDiagnostics=new Set([
   'Execution outcome requires continuation or reconciliation; reservation retained',
   'Exclusive execution must finish before shared execution',
   'Execution resource is occupied (workspace or Git repository)',
+  'Page history observation is in progress; wait before starting execution',
+  'Page history rotation requires inspection and recovery before starting or changing work',
   'Concurrent execution limit reached (2)',
   'Catalog has unresolved running activity; verify its owner before execution',
 ]);
@@ -98,9 +101,27 @@ export class ExecutionAdmission {
 export class ExecutionCoordinator {
   catalogVersion?:ObservedVersion;
   private sessions=new Set<ExecutionAdmission>();
+  private historyObservation?:symbol;
   constructor(readonly lease:ExecutionLease){}
+  /** Internal observation only: no historical claim is released or classified here. */
+  reserveHistoryObservation():{assertCurrent:()=>void;release:()=>void} {
+    this.lease.assertOwned();
+    if(this.historyObservation)throw new Error('Page history observation is already reserved');
+    // Includes provisional admissions and suspended sessions, not only advancing runs.
+    // Unlike admit(), observation must never prune a claim using a disposition.
+    if(this.sessions.size)throw new Error('Execution reservation prevents Page history observation');
+    const token=Symbol();this.historyObservation=token;
+    return {
+      assertCurrent:()=>{
+        this.lease.assertOwned();
+        if(this.historyObservation!==token || this.sessions.size)throw new Error('Page history observation reservation changed');
+      },
+      release:()=>{if(this.historyObservation===token)this.historyObservation=undefined;},
+    };
+  }
   assertOwned(session:ExecutionAdmission,lease:ExecutionLease):void {
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     if(lease!==this.lease || !this.sessions.has(session) || !session.advancing)throw new Error('Execution admission is not owned');
   }
   knows(runId:string):boolean {return [...this.sessions].some(s=>s.runId===runId && s.advancing);}
@@ -117,6 +138,8 @@ export class ExecutionCoordinator {
   }
   admit(definition:PreparedWorkflow,vault:string,resumeRunId?:string,workspace?:ExecutionWorkspace):ExecutionAdmission {
     this.lease.assertOwned();
+    assertNoPageHistoryRotation(this.lease.directory);
+    if(this.historyObservation)throw new Error('Page history observation is in progress; wait before starting execution');
     const requested=resources(definition,vault,workspace);
     for(const session of this.sessions) {
       if(session.advancing || !session.runId)continue;

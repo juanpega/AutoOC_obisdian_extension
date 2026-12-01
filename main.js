@@ -50,6 +50,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
 var __commonJS = (cb, mod) => function __require() {
   return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
 };
@@ -74,6 +77,5274 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// path-identity.ts
+function physicalPath(location) {
+  return process.platform === "win32" ? fs.realpathSync.native(location) : fs.realpathSync(location);
+}
+function samePhysicalPath(left, right) {
+  return path.relative(physicalPath(left), physicalPath(right)) === "";
+}
+function isWithinPhysicalPath(root, location) {
+  const relative18 = path.relative(physicalPath(root), physicalPath(location));
+  return relative18 !== ".." && !relative18.startsWith(".." + path.sep) && !path.isAbsolute(relative18);
+}
+var fs, path;
+var init_path_identity = __esm({
+  "path-identity.ts"() {
+    fs = __toESM(require("fs"));
+    path = __toESM(require("path"));
+  }
+});
+
+// catalog-transaction.ts
+function catalogTransaction(file, operation, transaction) {
+  const key = path2.join(physicalPath(path2.dirname(file)), path2.basename(file));
+  if (transaction) {
+    const current = owners.get(transaction);
+    if (!(current == null ? void 0 : current.active) || current.key !== key) return Promise.reject(new Error("Invalid or expired catalog transaction"));
+    return operation(transaction);
+  }
+  const result = (tails.get(key) || Promise.resolve()).then(async () => {
+    const state = { key, active: true };
+    const owner = Object.freeze({});
+    owners.set(owner, state);
+    try {
+      return await operation(owner);
+    } finally {
+      state.active = false;
+    }
+  });
+  const tail = result.then(() => {
+  }, () => {
+  });
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
+var path2, tails, owners;
+var init_catalog_transaction = __esm({
+  "catalog-transaction.ts"() {
+    init_path_identity();
+    path2 = __toESM(require("path"));
+    tails = /* @__PURE__ */ new Map();
+    owners = /* @__PURE__ */ new WeakMap();
+  }
+});
+
+// workspace-conflicts.ts
+function independentGitWorkspaces(a, b) {
+  try {
+    a = physicalPath(a);
+    b = physicalPath(b);
+    if (samePhysicalPath(a, b)) return false;
+    const git3 = (cwd, ...args) => (0, import_child_process.execFileSync)(
+      "git",
+      ["-c", "safe.directory=" + cwd.replace(/\\/g, "/"), ...args],
+      { cwd, encoding: "utf8", windowsHide: true, timeout: 5e3, stdio: ["ignore", "pipe", "pipe"] }
+    ).trim();
+    const identity3 = (cwd) => ({
+      root: physicalPath(git3(cwd, "rev-parse", "--show-toplevel")),
+      common: physicalPath(path3.resolve(cwd, git3(cwd, "rev-parse", "--git-common-dir"))),
+      gitDir: physicalPath(path3.resolve(cwd, git3(cwd, "rev-parse", "--git-dir")))
+    });
+    const left = identity3(a), right = identity3(b);
+    if (!samePhysicalPath(a, left.root) || !samePhysicalPath(b, right.root) || !samePhysicalPath(left.common, right.common) || samePhysicalPath(left.gitDir, right.gitDir)) return false;
+    const roots = git3(a, "worktree", "list", "--porcelain", "-z").split("\0").filter((field) => field.startsWith("worktree ")).map((field) => field.slice(9));
+    if (![a, b].every((root) => roots.some((entry) => samePhysicalPath(entry, root)))) return false;
+    const parent = isWithinPhysicalPath(a, b) ? a : isWithinPhysicalPath(b, a) ? b : void 0;
+    if (parent) {
+      const child = parent === a ? b : a;
+      git3(parent, "check-ignore", "--quiet", "--", path3.relative(parent, child).replace(/\\/g, "/") + "/");
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+var path3, import_child_process;
+var init_workspace_conflicts = __esm({
+  "workspace-conflicts.ts"() {
+    path3 = __toESM(require("path"));
+    import_child_process = require("child_process");
+    init_path_identity();
+  }
+});
+
+// work-pages.ts
+function catalogAbsolutePath(directory3, archived) {
+  return path4.isAbsolute(directory3) || archived && /^[a-zA-Z]:[\\/]/.test(directory3) && !directory3.includes("\0");
+}
+function validateWorkPages(settings) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  if (settings.worktreesEnabled !== void 0 && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
+  if (settings.workPages !== void 0 && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
+  if (settings.deletedWorkPages !== void 0 && !Array.isArray(settings.deletedWorkPages)) throw new Error("Invalid deleted page history; existing data has been preserved");
+  for (const entry of settings.deletedWorkPages || []) {
+    if (!entry || !entry.page || entry.page.archived !== true || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt)) || entry.page.worktreeRemoval && entry.page.worktreeRemoval.status !== "removed") throw new Error("Invalid deleted page evidence; existing data has been preserved");
+  }
+  const ids = /* @__PURE__ */ new Set();
+  for (const page of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
+    if (!page || !/^[a-zA-Z0-9-]{1,80}$/.test(page.id) || ["main", "general"].includes(page.id) || ids.has(page.id) || typeof page.name !== "string" || !page.name.trim() || typeof page.objective !== "string" || typeof page.directory !== "string" || !catalogAbsolutePath(page.directory, page.archived === true) || !["folder", "worktree"].includes(page.kind) || !Array.isArray(page.workflowIds) || !Array.isArray(page.taskIds) || [...page.workflowIds, ...page.taskIds].some((id3) => typeof id3 !== "string" || !id3)) {
+      throw new Error("Invalid work page; existing data has been preserved");
+    }
+    ids.add(page.id);
+    if (page.requirementId !== void 0 && (typeof page.requirementId !== "string" || !page.requirementId.trim() || page.requirementId.length > 200) || page.requirementFile !== void 0 && (!page.requirementId || ((_a = page.requirementFile) == null ? void 0 : _a.path) !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test((_b = page.requirementFile) == null ? void 0 : _b.sha256))) throw new Error("Invalid page requirement metadata");
+    const removal = page.worktreeRemoval;
+    if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!((_c = removal.proof) == null ? void 0 : _c.discard) || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && ((_d = removal.proof) == null ? void 0 : _d.discard) !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
+    if (removal !== void 0 && (!removal || page.kind !== "worktree" || page.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !catalogAbsolutePath(removal.proof[key], page.archived === true)) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
+      throw new Error("Invalid worktree removal evidence; existing data has been preserved");
+    }
+  }
+  for (const key of ["pageRuns", "pageTerminalClaims", "worktreeNoticeDismissed"]) {
+    if (settings[key] !== void 0 && !Array.isArray(settings[key])) throw new Error("Invalid " + key + "; existing data has been preserved");
+  }
+  if ((_e = settings.worktreeNoticeDismissed) == null ? void 0 : _e.some((key) => typeof key !== "string" || !key)) throw new Error("Invalid worktree notice preferences");
+  if ((_f = settings.pageTerminalClaims) == null ? void 0 : _f.some((claim) => !claim || typeof claim.id !== "string" || !claim.id || typeof claim.pageId !== "string" || typeof claim.directory !== "string" || !path4.isAbsolute(claim.directory) || typeof claim.createdAt !== "string" || claim.exclusive !== void 0 && typeof claim.exclusive !== "boolean")) throw new Error("Invalid page terminal reservations; existing data has been preserved");
+  if ((_g = settings.pageRuns) == null ? void 0 : _g.some((run2) => !run2 || typeof run2.runId !== "string" || !/^[a-f0-9-]+$/.test(run2.runId) || typeof run2.pageId !== "string" || typeof run2.sourceId !== "string" || typeof run2.task !== "boolean" || typeof run2.workflowId !== "string" || typeof run2.name !== "string" || typeof run2.createdAt !== "string" || typeof run2.uncertain !== "boolean" || !Number.isSafeInteger(run2.revision) || run2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(run2.phase))) throw new Error("Invalid page history; existing data has been preserved");
+}
+function pageDeletionBlockers(settings, page) {
+  var _a;
+  return [
+    ...!page.archived ? ["Archive this page before deleting it."] : [],
+    ...page.worktreeRemoval && page.worktreeRemoval.status !== "removed" ? ["Worktree removal is pending. Check its outcome before deleting this page."] : [],
+    ...((_a = settings.pageRuns) == null ? void 0 : _a.some((run2) => run2.pageId === page.id && (run2.uncertain || !["completed", "failed", "abandoned"].includes(run2.phase)))) ? ["This page has unfinished or uncertain executions. Review them before deleting it."] : []
+  ];
+}
+function selectWorkPage(settings, id3) {
+  validateWorkPages(settings);
+  const matches = (settings.workPages || []).filter((page) => page.id === id3);
+  if (matches.length !== 1) throw new Error("Work page is missing or ambiguous");
+  return matches[0];
+}
+async function registerWorkPage(settings, page, save, assertAdmission) {
+  var _a, _b;
+  validateWorkPages(settings);
+  validateWorkPages({ workPages: [page] });
+  if ((_a = settings.deletedWorkPages) == null ? void 0 : _a.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  if (page.kind === "worktree") {
+    for (; ; ) {
+      const observed = JSON.stringify(settings.workPages);
+      await assertPageBranchOwnership(settings, page.repository, page.branch, page.id);
+      if (observed === JSON.stringify(settings.workPages)) break;
+    }
+    validateWorkPages(settings);
+    if ((_b = settings.deletedWorkPages) == null ? void 0 : _b.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
+  }
+  assertAdmission == null ? void 0 : assertAdmission();
+  const previous = settings.workPages, existing = previous == null ? void 0 : previous.find((item) => item.id === page.id);
+  if (existing) {
+    if (JSON.stringify(existing) !== JSON.stringify(page)) throw new Error("Page ID already exists with different settings");
+    return;
+  }
+  assertPageDirectoryAvailable(settings, page.directory);
+  const next = [...previous || [], page];
+  settings.workPages = next;
+  try {
+    await save();
+  } catch (error) {
+    if (settings.workPages === next) settings.workPages = previous;
+    throw error;
+  }
+}
+function pageResourcePath(directory3) {
+  if (!path4.isAbsolute(directory3)) throw new Error("Page resources require a native absolute path");
+  let current = path4.resolve(directory3);
+  const missing = [];
+  for (; ; ) {
+    try {
+      fs2.lstatSync(current);
+      const resolved = physicalPath(current);
+      if (!fs2.statSync(resolved).isDirectory()) throw new Error("Not a directory");
+      return path4.join(resolved, ...missing);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      try {
+        fs2.lstatSync(current);
+        throw new Error("Unresolvable directory identity");
+      } catch (probe) {
+        if (probe.code !== "ENOENT") throw probe;
+      }
+      const parent = path4.dirname(current);
+      if (parent === current) throw error;
+      missing.unshift(path4.basename(current));
+      current = parent;
+    }
+  }
+}
+function pageResourcesOverlap(left, right) {
+  const within2 = (root, child) => {
+    const rel = path4.relative(root, child);
+    return rel !== ".." && !rel.startsWith(".." + path4.sep) && !path4.isAbsolute(rel);
+  };
+  return within2(left, right) || within2(right, left);
+}
+function assertPageDirectoryAvailable(settings, directory3, exceptId) {
+  var _a;
+  validateWorkPages(settings);
+  const target = directory3 === void 0 ? void 0 : pageResourcePath(directory3);
+  for (const page of settings.workPages || []) {
+    if (page.id === exceptId || page.archived === true && ((_a = page.worktreeRemoval) == null ? void 0 : _a.status) === "removed") continue;
+    let resolved;
+    try {
+      if (!path4.isAbsolute(page.directory)) throw new Error("Page ownership requires a native absolute path");
+      resolved = target === void 0 ? physicalPath(page.directory) : pageResourcePath(page.directory);
+      if (target === void 0 && !fs2.statSync(resolved).isDirectory()) throw new Error("Not a directory");
+    } catch (e) {
+      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.directory, `Page "${page.name}" (${page.id}) has an unavailable folder: ${page.directory}. Review this Page before preparing another one.`);
+    }
+    if (target !== void 0 && pageResourcesOverlap(resolved, target) && !independentGitWorkspaces(resolved, target))
+      throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE", page.id, page.directory, `Page "${page.name}" (${page.id}) reserves folder ${page.directory}. Choose an independent folder, or finish the owning Page's supported lifecycle operation before reusing it.`);
+  }
+}
+async function assertPageBranchAvailable(settings, repository, branch, exceptId) {
+  validateWorkPages(settings);
+  await gitIn(repository, ["check-ref-format", "--branch", branch]);
+  await assertPageBranchOwnership(settings, repository, branch, exceptId);
+  if ((await gitIn(repository, ["branch", "--list", branch])).trim()) throw new PageDirectoryError(
+    "ENVIRONMENT_COLLISION",
+    "main",
+    repository,
+    `Main workspace (${repository}) already contains branch ${branch}. Choose a new branch, or link its existing independent worktree instead of creating it again.`
+  );
+}
+async function assertPageBranchOwnership(settings, repository, branch, exceptId) {
+  const identity3 = async (directory3) => physicalPath(path4.resolve(directory3, await gitIn(directory3, ["rev-parse", "--git-common-dir"])));
+  for (const page of settings.workPages || []) {
+    if (page.id === exceptId || page.branch !== branch || !page.repository) continue;
+    let same4 = path4.relative(pageResourcePath(page.repository), pageResourcePath(repository)) === "";
+    if (!same4) {
+      try {
+        same4 = path4.relative(await identity3(page.repository), await identity3(repository)) === "";
+      } catch (e) {
+        throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.repository, `Page "${page.name}" (${page.id}) has unverifiable repository ${page.repository} for branch ${branch}. Inspect its Git identity or choose another branch.`);
+      }
+    }
+    if (same4) throw new PageDirectoryError(
+      "PAGE_BRANCH_IN_USE",
+      page.id,
+      page.directory,
+      `Page "${page.name}" (${page.id}) reserves branch ${branch} in ${repository}. Choose a new branch, or inspect that Page before reusing its resources.`
+    );
+  }
+}
+function assertPagePreparationTerminals(settings, scope) {
+  const target = scope.creating ? path4.resolve(physicalPath(scope.repository), WORKTREE_FOLDER, path4.basename(scope.directory)) : physicalPath(scope.directory);
+  if (scope.creating && path4.relative(target, scope.directory) !== "") throw new Error("Invalid new worktree directory");
+  const within2 = (root, child) => {
+    const rel = path4.relative(root, child);
+    return rel !== ".." && !rel.startsWith(".." + path4.sep) && !path4.isAbsolute(rel);
+  };
+  for (const claim of settings.pageTerminalClaims || []) {
+    let cwd;
+    try {
+      cwd = pageResourcePath(claim.directory);
+    } catch (e) {
+      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", claim.pageId, claim.directory, `A terminal folder is unavailable for Page ${claim.pageId}: ${claim.directory}. Review its session before preparing a Page.`);
+    }
+    if (scope.creating && claim.pageId === "main" && path4.relative(cwd, physicalPath(scope.repository)) === "") continue;
+    if (!within2(cwd, target) && !within2(target, cwd)) continue;
+    if (!scope.creating && independentGitWorkspaces(cwd, target)) continue;
+    throw new PageDirectoryError("PAGE_TERMINAL_CONFLICT", claim.pageId, claim.directory, `A terminal reserves the selected Page folder. Owner: ${claim.pageId === "main" ? "Main workspace" : `Page ${claim.pageId}`}; resource: ${claim.directory}. Close that session and confirm its exit through Page controls before preparing this folder, or choose an independent folder.`);
+  }
+}
+function pageExecutionId(pageId, sourceId, task = false) {
+  return "@page:" + pageId + ":" + (task ? "task:" : "workflow:") + sourceId;
+}
+function normalizePageSelection(id3) {
+  if (id3 === void 0 || id3 === "main") return void 0;
+  if (typeof id3 !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(id3) || id3 === "general") throw new Error("Invalid page ID; use pages --vault to list workspaces. Overview cannot execute work.");
+  return id3;
+}
+function directoriesOverlap(a, b) {
+  return isWithinPhysicalPath(a, b) || isWithinPhysicalPath(b, a);
+}
+function assertNoPageTerminal(settings, directory3, scopedWorkspace = false) {
+  for (const claim of settings.pageTerminalClaims || []) {
+    if (!claim || typeof claim.directory !== "string") throw new Error("Invalid terminal reservation; review existing sessions");
+    if (claim.exclusive) throw new Error("An exclusive page terminal reserves execution. Close its session before starting another writer.");
+    if (directoriesOverlap(claim.directory, directory3) && !(scopedWorkspace && independentGitWorkspaces(claim.directory, directory3))) throw new Error("A page terminal reserves this folder. Close the session and confirm its completion in the page before starting another writer.");
+  }
+}
+function gitIn(directory3, args) {
+  if (!path4.isAbsolute(directory3)) return Promise.reject(new Error("Page Git operations require a native absolute path"));
+  return new Promise((resolve23, reject) => (0, import_child_process2.execFile)(
+    "git",
+    ["-c", "safe.directory=" + directory3.replace(/\\/g, "/"), ...args],
+    { cwd: directory3, encoding: "utf8", windowsHide: true, timeout: 3e4, maxBuffer: 4 * 1024 * 1024 },
+    (error, stdout, stderr) => error ? reject(Object.assign(new Error("Git: " + String(stderr || error.message).trim()), { gitExitCode: error.code })) : resolve23(stdout.trim())
+  ));
+}
+async function readWorkspaceGitState(directory3) {
+  try {
+    return { kind: "branch", branch: await gitIn(directory3, ["symbolic-ref", "--quiet", "--short", "HEAD"]) };
+  } catch (error) {
+    if (error.gitExitCode === 1) {
+      return { kind: "detached", commit: await gitIn(directory3, ["rev-parse", "--short=8", "HEAD"]) };
+    }
+    if (/not a git repository/i.test(error instanceof Error ? error.message : String(error))) return { kind: "no-repository" };
+    throw error;
+  }
+}
+function regularPath(root, relative18) {
+  let current = root;
+  for (const part of relative18.split("/")) {
+    current = path4.join(current, part);
+    try {
+      if (fs2.lstatSync(current).isSymbolicLink()) throw new Error("Worktree preparation cannot follow symbolic links");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+}
+async function inspectWorktreePreparation(project) {
+  const repository = physicalPath(await gitIn(physicalPath(project), ["rev-parse", "--show-toplevel"]));
+  regularPath(repository, WORKTREE_FOLDER);
+  regularPath(repository, ".gitignore");
+  const ignoreFile = path4.join(repository, ".gitignore");
+  if (fs2.existsSync(ignoreFile) && !fs2.statSync(ignoreFile).isFile()) throw new Error(".gitignore is not a regular file");
+  if ((await gitIn(repository, ["ls-files", "--", WORKTREE_FOLDER])).length) throw new Error("The worktree folder contains tracked files. .gitignore cannot untrack them; review the location first.");
+  let excluded = false;
+  try {
+    excluded = !!await gitIn(repository, ["check-ignore", "--no-index", "--", WORKTREE_FOLDER + "/autooc-probe"]);
+  } catch (error) {
+    if (error.gitExitCode !== 1) throw error;
+  }
+  const directory3 = path4.join(repository, WORKTREE_FOLDER);
+  return { repository, ignoreFile, directory: directory3, excluded, preferenceKey: repository + "\n" + directory3 + "\n" + WORKTREE_IGNORE };
+}
+async function prepareWorktreeIgnore(observed, assertAdmission) {
+  assertAdmission == null ? void 0 : assertAdmission();
+  return catalogTransaction(observed.ignoreFile, async () => {
+    const current = await inspectWorktreePreparation(observed.repository);
+    assertAdmission == null ? void 0 : assertAdmission();
+    if (current.preferenceKey !== observed.preferenceKey) throw new Error("Worktree location changed; review it again");
+    if (current.excluded) return current;
+    const exists5 = fs2.existsSync(current.ignoreFile);
+    const before = exists5 ? fs2.readFileSync(current.ignoreFile) : Buffer.alloc(0);
+    const text3 = before.toString("utf8"), newline = text3.includes("\r\n") ? "\r\n" : "\n";
+    const addition = (before.length && !text3.endsWith("\n") ? newline : "") + WORKTREE_IGNORE + newline;
+    const temporary = current.ignoreFile + ".autooc-" + (0, import_crypto3.randomUUID)() + ".tmp";
+    const bytes = Buffer.concat([before, Buffer.from(addition, "utf8")]);
+    assertAdmission == null ? void 0 : assertAdmission();
+    fs2.writeFileSync(temporary, bytes, { flag: "wx", mode: exists5 ? fs2.statSync(current.ignoreFile).mode : 384 });
+    regularPath(current.repository, ".gitignore");
+    if (exists5 !== fs2.existsSync(current.ignoreFile) || exists5 && !fs2.readFileSync(current.ignoreFile).equals(before)) {
+      throw new Error(".gitignore changed during preparation; original edits and the prepared temporary file were preserved. Review and retry.");
+    }
+    assertAdmission == null ? void 0 : assertAdmission();
+    if (exists5) fs2.renameSync(temporary, current.ignoreFile);
+    else {
+      fs2.writeFileSync(current.ignoreFile, bytes, { flag: "wx", mode: 384 });
+      fs2.unlinkSync(temporary);
+    }
+    const verified = await inspectWorktreePreparation(current.repository);
+    if (!verified.excluded) throw new Error("Worktree folder is not effectively ignored; no worktree was created");
+    return verified;
+  });
+}
+async function createPageWorktree(prepared, pageId, branch, base2, assertAdmission) {
+  assertAdmission == null ? void 0 : assertAdmission();
+  if (!/^[a-zA-Z0-9-]{1,80}$/.test(pageId) || !branch.trim() || !base2.trim()) throw new Error("A page ID, branch and base are required");
+  return catalogTransaction(path4.join(prepared.repository, ".autooc-worktree-preparation"), async () => {
+    const verified = await inspectWorktreePreparation(prepared.repository);
+    if (!verified.excluded || verified.preferenceKey !== prepared.preferenceKey) throw new Error("Prepare the worktree location first");
+    await gitIn(verified.repository, ["check-ref-format", "--branch", branch]);
+    const baseCommit = await gitIn(verified.repository, ["rev-parse", "--verify", "--end-of-options", base2 + "^{commit}"]);
+    assertAdmission == null ? void 0 : assertAdmission();
+    regularPath(verified.repository, WORKTREE_FOLDER);
+    fs2.mkdirSync(verified.directory, { recursive: true });
+    const directory3 = path4.join(verified.directory, pageId);
+    if (fs2.existsSync(directory3)) throw new Error("Page folder already exists; link it instead");
+    assertAdmission == null ? void 0 : assertAdmission();
+    await gitIn(verified.repository, ["worktree", "add", "-b", branch, "--", directory3, baseCommit]);
+    return { kind: "worktree", directory: physicalPath(directory3), repository: verified.repository, branch, baseCommit };
+  });
+}
+async function describePageFolder(directory3, worktree) {
+  if (!path4.isAbsolute(directory3)) throw new Error("Choose an absolute folder path");
+  const resolved = physicalPath(directory3);
+  if (!fs2.statSync(resolved).isDirectory()) throw new Error("The selected path is not a folder");
+  if (!worktree) return { directory: resolved, kind: "folder" };
+  const top = physicalPath(await gitIn(resolved, ["rev-parse", "--show-toplevel"]));
+  if (top !== resolved || !fs2.statSync(path4.join(top, ".git")).isFile()) throw new Error("Select the root of an existing linked worktree");
+  const common = physicalPath(path4.resolve(top, await gitIn(top, ["rev-parse", "--git-common-dir"])));
+  const branch = await gitIn(top, ["branch", "--show-current"]);
+  if (!branch) throw new Error("The worktree must have an attached branch");
+  const primary = (await gitIn(top, ["worktree", "list", "--porcelain", "-z"])).split("\0").find((field) => field.startsWith("worktree "));
+  if (!primary) throw new Error("The worktree repository is unavailable");
+  const repository = physicalPath(primary.slice(9));
+  if (physicalPath(path4.resolve(repository, await gitIn(repository, ["rev-parse", "--git-common-dir"]))) !== common) throw new Error("The worktree repository changed; review it again");
+  return { kind: "worktree", directory: resolved, repository, branch };
+}
+async function verifyWorkPageEnvironment(page) {
+  if (!path4.isAbsolute(page.directory) || page.repository !== void 0 && !path4.isAbsolute(page.repository)) throw new Error("Page operations require a native absolute path");
+  if (physicalPath(page.directory) !== page.directory || !fs2.statSync(page.directory).isDirectory()) throw new Error("Page folder is unavailable or changed");
+  if (page.requirementFile) {
+    validateWorkPages({ workPages: [page] });
+    regularPath(page.directory, ".autooc/requirement.md");
+    const file = path4.join(page.directory, page.requirementFile.path), stat = fs2.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16e4 || (0, import_crypto3.createHash)("sha256").update(fs2.readFileSync(file)).digest("hex") !== page.requirementFile.sha256) throw new Error("Page requirement snapshot changed; preserve its original contents before running");
+  }
+  if (page.kind !== "worktree") return;
+  if (!page.repository || !page.branch) throw new Error("Worktree identity is incomplete");
+  const top = physicalPath(await gitIn(page.directory, ["rev-parse", "--show-toplevel"]));
+  if (top !== page.directory || !fs2.lstatSync(path4.join(top, ".git")).isFile()) throw new Error("Page is no longer the root of a linked worktree");
+  const common = physicalPath(path4.resolve(page.directory, await gitIn(page.directory, ["rev-parse", "--git-common-dir"])));
+  const expected = physicalPath(path4.resolve(page.repository, await gitIn(page.repository, ["rev-parse", "--git-common-dir"])));
+  if (common !== expected || await gitIn(page.directory, ["branch", "--show-current"]) !== page.branch) throw new Error("Page repository or branch changed; review its environment before continuing");
+}
+async function pageChanges(page) {
+  const status2 = await gitIn(page.directory, ["--no-optional-locks", "status", "--short"]);
+  let base2;
+  try {
+    base2 = await gitIn(page.directory, ["rev-parse", "--verify", "--end-of-options", (page.baseCommit || "HEAD") + "^{commit}"]);
+  } catch (error) {
+    if (page.baseCommit) throw error;
+  }
+  const args = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+  const summary3 = await gitIn(page.directory, [...args, "--stat", ...base2 ? [base2] : ["--cached"], "--"]);
+  let patch;
+  try {
+    patch = await gitIn(page.directory, [...args, "--unified=3", ...base2 ? [base2] : ["--cached"], "--"]);
+    if (!base2) patch += "\n" + await gitIn(page.directory, [...args, "--unified=3", "--"]);
+    const lines = patch.split(/\r?\n/);
+    if (lines.length > 1200 || patch.length > 16e4) patch = lines.slice(0, 1200).join("\n").slice(0, 16e4) + "\nPreview shortened. Review the full diff in your Git tool.";
+  } catch (e) {
+    patch = "Patch preview unavailable or too large. Review changes in your Git tool. No files were changed.";
+  }
+  return "Working folder status (untracked file contents are not included):\n" + (status2 || "No uncommitted changes.") + "\n\n" + (page.baseCommit ? "Compared with the worktree creation commit" : base2 ? "Compared with HEAD (staged and unstaged changes)" : "New repository (staged and unstaged changes)") + "\n" + (summary3 || "No file differences.") + "\n\n" + patch;
+}
+function pageIdentityHash(page) {
+  const identity3 = [page.id, physicalPath(page.directory), page.kind, page.repository, page.branch];
+  if (page.requirementId !== void 0 || page.requirementFile !== void 0) identity3.push({ requirementId: page.requirementId, requirementFile: page.requirementFile });
+  return (0, import_crypto3.createHash)("sha256").update(JSON.stringify(identity3)).digest("hex");
+}
+var fs2, path4, import_crypto3, import_child_process2, WORKTREE_FOLDER, WORKTREE_IGNORE, PageDirectoryError;
+var init_work_pages = __esm({
+  "work-pages.ts"() {
+    fs2 = __toESM(require("fs"));
+    path4 = __toESM(require("path"));
+    import_crypto3 = require("crypto");
+    import_child_process2 = require("child_process");
+    init_catalog_transaction();
+    init_path_identity();
+    init_workspace_conflicts();
+    WORKTREE_FOLDER = ".autooc/worktrees";
+    WORKTREE_IGNORE = "/.autooc/worktrees/";
+    PageDirectoryError = class extends Error {
+      constructor(code, pageId, directory3, message) {
+        super(message);
+        this.code = code;
+        this.pageId = pageId;
+        this.directory = directory3;
+      }
+    };
+  }
+});
+
+// installed-workflow-location.ts
+function regularDirectory(directory3) {
+  const stat = fs3.lstatSync(directory3);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Installation must use regular directories");
+}
+function optionalStat(file) {
+  try {
+    return fs3.lstatSync(file);
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw error;
+  }
+}
+function resolveInstalledWorkflowLocation(vaultPath, installationDirectory) {
+  if (!path5.isAbsolute(vaultPath)) throw new Error("Explicit absolute vault required");
+  const vault = physicalPath(vaultPath);
+  regularDirectory(vault);
+  let relative18 = path5.join(".obsidian", "plugins", "auto-oc");
+  if (installationDirectory !== void 0) {
+    if (typeof installationDirectory !== "string" || !installationDirectory || installationDirectory.includes("\0") || installationDirectory.split(/[\\/]/).some((part) => part === "." || part === "..")) {
+      throw new Error("Invalid installation location");
+    }
+    if (process.platform === "win32" && path5.isAbsolute(installationDirectory)) {
+      let inspected = path5.parse(installationDirectory).root;
+      for (const part of installationDirectory.slice(inspected.length).split(/[\\/]/)) {
+        if (!part || part.includes(":")) throw new Error("Invalid installation component");
+        inspected = path5.join(inspected, part);
+        regularDirectory(inspected);
+      }
+      relative18 = path5.relative(vault, physicalPath(inspected));
+    } else {
+      relative18 = path5.isAbsolute(installationDirectory) ? path5.relative(path5.resolve(vaultPath), installationDirectory) : installationDirectory;
+    }
+    if (!relative18 || path5.isAbsolute(relative18) || relative18.split(/[\\/]/).some((part) => part === ".." || part.includes(":"))) {
+      throw new Error("Installation must remain inside the vault");
+    }
+  }
+  let directory3 = vault;
+  for (const part of relative18.split(/[\\/]/)) {
+    if (!part) throw new Error("Invalid installation component");
+    directory3 = path5.join(directory3, part);
+    regularDirectory(directory3);
+  }
+  directory3 = physicalPath(directory3);
+  if (!isWithinPhysicalPath(vault, directory3)) throw new Error("Installation must remain inside the vault");
+  const configurationFile = path5.join(directory3, "data.json");
+  const configStat = optionalStat(configurationFile);
+  if (configStat && (configStat.isSymbolicLink() || !configStat.isFile())) throw new Error("Configuration must be a regular file");
+  const runtimeDirectory = path5.join(directory3, "runtime");
+  const runtimeStat = optionalStat(runtimeDirectory);
+  if (runtimeStat && (runtimeStat.isSymbolicLink() || !runtimeStat.isDirectory())) throw new Error("Invalid runtime directory");
+  return { vault, installationDirectory: directory3, configurationFile, runtimeDirectory };
+}
+function ensureInstalledWorkflowRuntime(location) {
+  const current = resolveInstalledWorkflowLocation(location.vault, location.installationDirectory);
+  if (current.runtimeDirectory !== location.runtimeDirectory) throw new Error("Installation location changed");
+  try {
+    fs3.mkdirSync(current.runtimeDirectory);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  regularDirectory(current.runtimeDirectory);
+}
+var fs3, path5;
+var init_installed_workflow_location = __esm({
+  "installed-workflow-location.ts"() {
+    fs3 = __toESM(require("fs"));
+    path5 = __toESM(require("path"));
+    init_path_identity();
+  }
+});
+
+// cooperative-json.ts
+async function run(work) {
+  let deadline = import_perf_hooks.performance.now() + 4;
+  for (; ; ) {
+    const next = work.next();
+    if (next.done) return next.value;
+    if (import_perf_hooks.performance.now() >= deadline) {
+      await new Promise((resolve23) => (0, import_timers.setImmediate)(resolve23));
+      deadline = import_perf_hooks.performance.now() + 4;
+    }
+  }
+}
+async function parseCooperatively(text3) {
+  let offset = 0, budget = CHUNK;
+  const decoded = /* @__PURE__ */ new Map();
+  let decodedSize = 0;
+  const strings = /* @__PURE__ */ new Map();
+  let stringsSize = 0;
+  function decode(source) {
+    const previous = decoded.get(source);
+    if (previous !== void 0) return previous;
+    const value3 = JSON.parse('"' + source + '"');
+    const size = 2 * (source.length + value3.length);
+    if (decodedSize + size <= 1024 * 1024 && decoded.size < 1024) {
+      decoded.set(source, value3);
+      decodedSize += size;
+    }
+    return value3;
+  }
+  function* step() {
+    if (--budget <= 0) {
+      budget = CHUNK;
+      yield;
+    }
+  }
+  function* whitespace() {
+    while (offset < text3.length && /[\x20\t\r\n]/.test(text3[offset])) {
+      offset++;
+      yield* step();
+    }
+  }
+  function* string() {
+    if (text3[offset++] !== '"') throw invalid();
+    const start = offset, boundaries = [];
+    let chunkStart = start;
+    while (offset < text3.length) {
+      const char = text3.charCodeAt(offset++);
+      if (char === 34) {
+        const end = offset - 1, length = end - start;
+        const encoded = length >= CHUNK && length <= 4 * 1024 * 1024 ? text3.slice(start, end) : void 0;
+        const previous = encoded === void 0 ? void 0 : strings.get(encoded);
+        if (previous !== void 0) return previous;
+        const pieces = [];
+        chunkStart = start;
+        for (const boundary of boundaries) {
+          pieces.push(decode(text3.slice(chunkStart, boundary)));
+          chunkStart = boundary;
+          yield;
+        }
+        pieces.push(decode(text3.slice(chunkStart, end)));
+        const value3 = pieces.join("");
+        const size = encoded === void 0 ? 0 : 2 * (encoded.length + value3.length);
+        if (encoded !== void 0 && strings.size < 1024 && stringsSize + size <= 16 * 1024 * 1024) {
+          strings.set(encoded, value3);
+          stringsSize += size;
+        }
+        return value3;
+      }
+      if (char < 32) throw invalid();
+      if (char === 92) {
+        if (text3[offset] === "u") offset += 5;
+        else offset++;
+      }
+      if (offset - chunkStart >= CHUNK) {
+        boundaries.push(offset);
+        chunkStart = offset;
+        yield;
+      }
+    }
+    throw invalid();
+  }
+  const stack = [];
+  let root;
+  function accept(item) {
+    const parent = stack[stack.length - 1];
+    if (!parent) {
+      root = item;
+      return;
+    }
+    if (parent.array) parent.result.push(item);
+    else Object.defineProperty(parent.result, parent.key, { value: item, writable: true, enumerable: true, configurable: true });
+    parent.state = "separator";
+  }
+  function* value2() {
+    yield* whitespace();
+    const char = text3[offset];
+    if (char === '"') {
+      accept(yield* string());
+      return;
+    }
+    if (char === "{" || char === "[") {
+      const array = char === "[", result = array ? [] : {};
+      accept(result);
+      offset++;
+      stack.push({ array, result, state: "first" });
+      return;
+    }
+    const start = offset;
+    while (offset < text3.length && !/[\x20\t\r\n,\]}]/.test(text3[offset])) {
+      offset++;
+      yield* step();
+    }
+    if (offset === start) throw invalid();
+    accept(JSON.parse(text3.slice(start, offset)));
+  }
+  try {
+    return await run(function* () {
+      yield* value2();
+      while (stack.length) {
+        yield* step();
+        yield* whitespace();
+        const frame = stack[stack.length - 1], end = frame.array ? "]" : "}";
+        if (frame.state === "first" && text3[offset] === end) {
+          offset++;
+          stack.pop();
+          continue;
+        }
+        if (frame.state === "separator") {
+          const separator = text3[offset++];
+          if (separator === end) {
+            stack.pop();
+            continue;
+          }
+          if (separator !== ",") throw invalid();
+          frame.state = frame.array ? "value" : "key";
+          continue;
+        }
+        if (!frame.array && (frame.state === "first" || frame.state === "key")) {
+          frame.key = yield* string();
+          yield* whitespace();
+          if (text3[offset++] !== ":") throw invalid();
+          frame.state = "value";
+          continue;
+        }
+        yield* value2();
+      }
+      yield* whitespace();
+      if (offset !== text3.length) throw invalid();
+      return root;
+    }());
+  } catch (e) {
+    throw invalid();
+  }
+}
+function captureJsonStructure(value2, space = 2) {
+  const strings = [];
+  const skeleton = JSON.stringify(value2, (_key, item) => {
+    if (import_util.types.isStringObject(item)) item = String(item);
+    if (typeof item !== "string") return item;
+    const index = strings.push(item) - 1;
+    return `@autooc-string-${index}`;
+  }, space);
+  if (skeleton === void 0) throw new Error("Settings are not serializable");
+  return { skeleton, strings };
+}
+function matchesJsonStructure(value2, captured) {
+  const current = captureJsonStructure(value2);
+  return current.skeleton === captured.skeleton && current.strings.length === captured.strings.length && current.strings.every((item, index) => item === captured.strings[index]);
+}
+function cloneJsonStructure(value2) {
+  return cloneCapturedJson(captureJsonStructure(value2));
+}
+function cloneCapturedJson({ skeleton, strings }) {
+  return JSON.parse(skeleton, (_key, item) => typeof item === "string" && /^@autooc-string-\d+$/.test(item) ? strings[Number(item.slice(15))] : item);
+}
+function encodeCapturedJson({ skeleton, strings }) {
+  return function* () {
+    const markers = /"@autooc-string-(\d+)"(?!\s*:)/g;
+    let previous = 0, match;
+    while (match = markers.exec(skeleton)) {
+      yield skeleton.slice(previous, match.index);
+      yield '"';
+      const source = strings[Number(match[1])];
+      for (let start = 0; start < source.length; ) {
+        let end = Math.min(start + CHUNK, source.length);
+        if (end < source.length && source.charCodeAt(end - 1) >= 55296 && source.charCodeAt(end - 1) <= 56319 && source.charCodeAt(end) >= 56320 && source.charCodeAt(end) <= 57343) end--;
+        yield JSON.stringify(source.slice(start, end)).slice(1, -1);
+        start = end;
+      }
+      yield '"';
+      previous = markers.lastIndex;
+    }
+    yield skeleton.slice(previous);
+  }();
+}
+async function consume(parts, accept) {
+  await run(function* () {
+    for (const part of parts) {
+      accept(part);
+      yield;
+    }
+  }());
+}
+async function hashJsonCooperatively(value2) {
+  const source = encodeCapturedJson(captureJsonStructure(value2)), hash4 = (0, import_crypto4.createHash)("sha256");
+  await consume(source, (part) => {
+    hash4.update(part, "utf8");
+  });
+  return hash4.digest("hex");
+}
+async function hashTextCooperatively(text3) {
+  const hash4 = (0, import_crypto4.createHash)("sha256");
+  await consume(function* () {
+    for (let start = 0; start < text3.length; ) {
+      let end = Math.min(start + CHUNK, text3.length);
+      if (end < text3.length && text3.charCodeAt(end - 1) >= 55296 && text3.charCodeAt(end - 1) <= 56319 && text3.charCodeAt(end) >= 56320 && text3.charCodeAt(end) <= 57343) end--;
+      yield text3.slice(start, end);
+      start = end;
+    }
+  }(), (part) => {
+    hash4.update(part, "utf8");
+  });
+  return hash4.digest("hex");
+}
+var import_crypto4, import_timers, import_perf_hooks, import_util, CHUNK, invalid;
+var init_cooperative_json = __esm({
+  "cooperative-json.ts"() {
+    import_crypto4 = require("crypto");
+    import_timers = require("timers");
+    import_perf_hooks = require("perf_hooks");
+    import_util = require("util");
+    CHUNK = 16 * 1024;
+    invalid = () => new SyntaxError("Cannot read valid AutoOC configuration");
+  }
+});
+
+// execution-failure.ts
+function markExecutionFailure(error, stage) {
+  if (error && (typeof error === "object" || typeof error === "function") && !stages.has(error)) stages.set(error, stage);
+}
+async function withFailureStage(stage, operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    markExecutionFailure(error, stage);
+    throw error;
+  }
+}
+function describeExecutionFailure(error) {
+  const result = { stage: "execution", name: "Error", reason: "unclassified", frames: [] };
+  try {
+    if (!error || typeof error !== "object") return result;
+    result.stage = stages.get(error) || "execution";
+    const value2 = error;
+    const name = value2.name;
+    if (typeof name === "string" && names.includes(name)) result.name = name;
+    const code = value2.code;
+    if (typeof code === "string" && codes.includes(code)) result.code = code;
+    const message = value2.message;
+    if (typeof message === "string" && Object.prototype.hasOwnProperty.call(reasons, message)) result.reason = reasons[message];
+    const stack = value2.stack;
+    if (typeof stack === "string") for (const line of stack.slice(0, 16384).split("\n").slice(1)) {
+      const match = line.match(/[\\/](main\.(?:js|ts)|autooc-(?:runtime|cli)\.cjs|settings-writer\.ts|workflow-catalog-progress\.ts|cli-plugin-requests\.ts|workflow-session\.ts|installed-workflow-host\.ts):(\d+):(\d+)\)?$/);
+      if (match && result.frames.length < 8) result.frames.push({ file: match[1], line: Number(match[2]), column: Number(match[3]) });
+    }
+  } catch (e) {
+  }
+  return result;
+}
+var stages, names, codes, reasons;
+var init_execution_failure = __esm({
+  "execution-failure.ts"() {
+    stages = /* @__PURE__ */ new WeakMap();
+    names = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AbortError"];
+    codes = ["EACCES", "EPERM", "EBUSY", "EIO", "ENOSPC", "ENOENT", "EEXIST", "EMFILE", "EINVAL", "ETIMEDOUT", "EPIPE"];
+    reasons = {
+      "Catalog progress does not match the durable checkpoint": "checkpoint_mismatch",
+      "Progress identity or definition mismatch": "definition_mismatch",
+      "Stale progress cannot replace current execution": "stale_progress",
+      "AutoOC confirmed catalog changed externally; reload before saving": "confirmed_catalog_changed",
+      "AutoOC configuration changed externally; reload before saving": "catalog_changed",
+      "AutoOC configuration changed during preparation; reload before saving": "catalog_changed_during_preparation",
+      "AutoOC configuration changed during replacement; reload before saving": "catalog_changed_during_replacement",
+      "Configuration changed while reading": "catalog_changed_during_read",
+      "Configuration identity changed while reading": "catalog_identity_changed",
+      "Settings write lock ownership changed": "settings_lock_changed",
+      "Settings intent ownership changed": "settings_intent_owner_changed",
+      "Settings write evidence retained for recovery": "settings_recovery_required",
+      "Catalog has no confirmed version": "catalog_version_missing",
+      "AutoOC settings changed while loading; reload before saving": "settings_changed_during_load",
+      "AutoOC settings changed during recovery; reload before saving": "settings_changed_during_recovery",
+      "AutoOC settings changed during execution; local edits preserved; reload before continuing": "settings_changed_during_execution",
+      "Confirmed catalog progress identity mismatch": "host_progress_identity_mismatch",
+      "CLI receipt identity changed": "receipt_identity_changed",
+      "CLI publication temporary identity changed": "receipt_temporary_changed"
+    };
+  }
+});
+
+// execution-timing.ts
+function safeFile(file) {
+  try {
+    const stat = fs4.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 524288) throw new Error("Unsafe timing file");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+function publish(context) {
+  if (context.failed || !fs4.existsSync(context.runtime) || !context.value.requestId && !context.value.runId) return;
+  context.value.updatedAt = Date.now();
+  context.pending = JSON.stringify(context.value);
+  if (context.writing) return;
+  context.writing = true;
+  context.tail = (async () => {
+    while (context.pending !== void 0) {
+      const bytes = context.pending;
+      context.pending = void 0;
+      const root = fs4.realpathSync(context.runtime), stat = fs4.lstatSync(context.runtime);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe timing directory");
+      const directory3 = path6.join(root, "timings");
+      try {
+        fs4.mkdirSync(directory3, { mode: 448 });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      const directoryStat = fs4.lstatSync(directory3);
+      if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || fs4.realpathSync(directory3) !== directory3) throw new Error("Unsafe timing directory");
+      const file = path6.join(directory3, "timing-" + context.value.attemptId + ".json"), temp = file + "." + (0, import_crypto5.randomUUID)() + ".tmp";
+      safeFile(file);
+      try {
+        await fs4.promises.writeFile(temp, bytes, { flag: "wx", mode: 384 });
+        safeFile(file);
+        await fs4.promises.rename(temp, file);
+      } finally {
+        try {
+          await fs4.promises.unlink(temp);
+        } catch (e) {
+        }
+      }
+    }
+  })().catch(() => {
+    context.failed = true;
+  }).finally(() => {
+    context.writing = false;
+    if (context.pending !== void 0 && !context.failed) publish(context);
+  });
+}
+function startPhaseTiming(phase, stepId, context) {
+  var _a;
+  if (!context) return () => {
+  };
+  const metric = (_a = context.value.phases)[phase] || (_a[phase] = { count: 0, totalMs: 0, maxMs: 0, active: 0 });
+  let span;
+  if (stepId && stepId.length <= 256) {
+    if (context.value.spans.length < 256) {
+      span = { phase, stepId, index: context.value.spans.length, startedAt: Date.now(), active: true };
+      context.value.spans.push(span);
+    } else context.value.droppedSpans++;
+  }
+  const started = import_perf_hooks2.performance.now();
+  let ended = false;
+  metric.active++;
+  publish(context);
+  return () => {
+    if (ended) return;
+    ended = true;
+    const elapsed = Math.max(0, import_perf_hooks2.performance.now() - started);
+    metric.active--;
+    metric.count++;
+    metric.totalMs += elapsed;
+    metric.maxMs = Math.max(metric.maxMs, elapsed);
+    if (span) {
+      span.durationMs = elapsed;
+      span.active = false;
+    }
+    publish(context);
+  };
+}
+function bindTimingRun(runId2, context) {
+  if (!context) return;
+  if (!idPattern.test(runId2) || context.value.runId && context.value.runId !== runId2) {
+    context.failed = true;
+    return;
+  }
+  context.value.runId = runId2;
+  publish(context);
+}
+async function withExecutionTiming(runtime, identity3, operation, existing) {
+  runtime = fs4.existsSync(runtime) ? fs4.realpathSync(runtime) : path6.resolve(runtime);
+  if ((existing == null ? void 0 : existing.runtime) === runtime) return operation(existing);
+  const now = Date.now(), value2 = { schemaVersion: 1, attemptId: (0, import_crypto5.randomUUID)(), requestId: identity3.requestId, runId: identity3.runId, startedAt: now, updatedAt: now, finished: false, phases: {}, spans: [], droppedSpans: 0 };
+  if (identity3.queueMs !== void 0 && Number.isFinite(identity3.queueMs) && identity3.queueMs >= 0) value2.phases.queue = { count: 1, totalMs: identity3.queueMs, maxMs: identity3.queueMs, active: 0 };
+  const context = { runtime, value: value2, tail: Promise.resolve(), failed: false, writing: false };
+  publish(context);
+  try {
+    return await operation(context);
+  } catch (error) {
+    value2.failure = describeExecutionFailure(error);
+    throw error;
+  } finally {
+    value2.finished = true;
+    publish(context);
+    while (context.writing || context.pending !== void 0 && !context.failed) await context.tail;
+  }
+}
+var fs4, path6, import_crypto5, import_perf_hooks2, idPattern;
+var init_execution_timing = __esm({
+  "execution-timing.ts"() {
+    fs4 = __toESM(require("fs"));
+    path6 = __toESM(require("path"));
+    import_crypto5 = require("crypto");
+    import_perf_hooks2 = require("perf_hooks");
+    init_execution_failure();
+    idPattern = /^[a-zA-Z0-9-]{1,256}$/;
+  }
+});
+
+// settings-writer.ts
+async function settingsProcessStart(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === "linux") {
+      const text3 = await fs5.promises.readFile(`/proc/${pid}/stat`, "utf8");
+      const ticks = text3.slice(text3.lastIndexOf(")") + 2).split(" ")[19];
+      const boot = (await fs5.promises.readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+      return /^\d+$/.test(ticks) ? `linux:${boot}:${ticks}` : null;
+    }
+    const systemRoot = process.env.SystemRoot || "C:\\Windows";
+    if (process.platform === "win32" && !path7.isAbsolute(systemRoot)) return null;
+    const executable2 = process.platform === "win32" ? path7.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "/bin/ps";
+    const args = process.platform === "win32" ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()`] : ["-p", String(pid), "-o", "lstart="];
+    if (process.platform !== "win32" && process.platform !== "darwin") return null;
+    const value2 = await new Promise((resolve23, reject) => (0, import_child_process3.execFile)(
+      executable2,
+      args,
+      { windowsHide: true, timeout: 5e3, maxBuffer: 4096 },
+      (error, stdout) => error ? reject(error) : resolve23(stdout.trim())
+    ));
+    if (process.platform === "win32") return /^\d{15,20}$/.test(value2) ? `windows:${value2}` : null;
+    return /^[A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(value2) ? `darwin:${value2}` : null;
+  } catch (e) {
+    return null;
+  }
+}
+function ownProcessStart() {
+  const host = process;
+  return host[processStartKey] || (host[processStartKey] = settingsProcessStart(process.pid));
+}
+function parseSettingsWriteLock(text3) {
+  if (uuid.test(text3)) return { token: text3, legacy: true };
+  let value2;
+  try {
+    value2 = JSON.parse(text3);
+  } catch (e) {
+    throw new Error("Incomplete settings write lock identity");
+  }
+  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !uuid.test(value2.token) || !uuid.test(value2.transactionId) || !Number.isSafeInteger(value2.pid) || value2.pid <= 0 || typeof value2.directoryIdentity !== "string" || !/^[0-9]+:[0-9]+:[0-9.]+$/.test(value2.directoryIdentity) || !(value2.processStart === null || typeof value2.processStart === "string" && /^(?:linux:[a-f0-9-]{36}:\d+|windows:\d{15,20}|darwin:[A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})$/.test(value2.processStart))) {
+    throw new Error("Incomplete settings write lock identity");
+  }
+  return {
+    schemaVersion: 1,
+    token: value2.token,
+    transactionId: value2.transactionId,
+    pid: value2.pid,
+    processStart: value2.processStart,
+    directoryIdentity: value2.directoryIdentity
+  };
+}
+function settingsWriteLockToken(file) {
+  const stat = fs5.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16384) throw new Error("Unsafe settings write lock");
+  return parseSettingsWriteLock(fs5.readFileSync(file, "utf8")).token;
+}
+function assertNoSettingsRecovery(directory3, permit) {
+  assertNoPageHistoryRotation(path7.join(directory3, "runtime"), permit);
+  try {
+    fs5.lstatSync(path7.join(directory3, "runtime", "lease-recovery.lock"));
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  throw new Error("Settings recovery guard requires reconciliation");
+}
+function settingsDirectoryIdentity(directory3) {
+  const stat = fs5.lstatSync(directory3);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe settings directory");
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+}
+function regularIntentText(file) {
+  const stat = fs5.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16384) throw new Error("Unsafe settings write intent");
+  return fs5.readFileSync(file, "utf8");
+}
+async function beginSettingsWriteIntent(file, token, originalHash) {
+  if (path7.basename(file) !== "data.json") return;
+  const directory3 = path7.dirname(file), runtime = path7.join(directory3, "runtime"), ownerFile = path7.join(runtime, "execution.lock", "owner.json");
+  let ownerText;
+  try {
+    ownerText = regularIntentText(ownerFile);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const owner = JSON.parse(ownerText);
+  const ownerDirectoryIdentity = settingsDirectoryIdentity(path7.dirname(ownerFile));
+  let ownerStat = fs5.lstatSync(ownerFile);
+  if ((owner == null ? void 0 : owner.schemaVersion) !== 1 || owner.pid !== process.pid || !/^[a-f0-9-]{36}$/.test(owner.token || "") || !Number.isFinite(Date.parse(owner.createdAt))) throw new Error("Settings writer does not own the execution lease");
+  const leaseOwner = { schemaVersion: 1, token: owner.token, pid: owner.pid, createdAt: owner.createdAt };
+  const intent = { schemaVersion: 1, token, directoryIdentity: settingsDirectoryIdentity(directory3), runtimeIdentity: settingsDirectoryIdentity(runtime), owner: leaseOwner, originalHash };
+  const intentFile = file + ".write-intent", updateFile = intentFile + "." + token + ".tmp";
+  let published;
+  const assertOwned = () => {
+    const currentOwnerStat = fs5.lstatSync(ownerFile);
+    if (currentOwnerStat.dev !== ownerStat.dev || currentOwnerStat.ino !== ownerStat.ino || currentOwnerStat.size !== ownerStat.size || currentOwnerStat.mtimeMs !== ownerStat.mtimeMs || currentOwnerStat.ctimeMs !== ownerStat.ctimeMs || settingsDirectoryIdentity(path7.dirname(ownerFile)) !== ownerDirectoryIdentity || regularIntentText(ownerFile) !== ownerText || settingsWriteLockToken(file + ".write-lock") !== token || settingsDirectoryIdentity(directory3) !== intent.directoryIdentity || settingsDirectoryIdentity(runtime) !== intent.runtimeIdentity) throw new Error("Settings intent ownership changed");
+    if (published !== void 0 && regularIntentText(intentFile) !== published) throw new Error("Settings write intent changed");
+  };
+  const replaceMetadata = async (from, to) => {
+    for (let attempt = 0; ; attempt++) {
+      assertOwned();
+      try {
+        await fs5.promises.rename(from, to);
+        return;
+      } catch (error) {
+        if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code || "") || attempt >= 4) throw error;
+        await new Promise((resolve23) => setTimeout(resolve23, 50 * (attempt + 1)));
+      }
+    }
+  };
+  const publishOwnerAnchor = async (hash4) => {
+    assertOwned();
+    const next = JSON.parse(ownerText);
+    if (hash4) next.settingsWriteIntent = { token, sha256: hash4 };
+    else delete next.settingsWriteIntent;
+    const nextText = JSON.stringify(next), temporary = path7.join(path7.dirname(ownerFile), "owner.settings-intent." + token + ".tmp");
+    const handle = await fs5.promises.open(temporary, "wx", 384);
+    try {
+      await handle.writeFile(nextText, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    assertOwned();
+    await replaceMetadata(temporary, ownerFile);
+    ownerText = nextText;
+    ownerStat = fs5.lstatSync(ownerFile);
+  };
+  const publish2 = async (initial = false) => {
+    assertOwned();
+    const text3 = JSON.stringify(intent), target = initial ? intentFile : updateFile;
+    const handle = await fs5.promises.open(target, "wx", 384);
+    try {
+      await handle.writeFile(text3, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    assertOwned();
+    if (!initial) await replaceMetadata(updateFile, intentFile);
+    published = text3;
+    await publishOwnerAnchor((0, import_crypto6.createHash)("sha256").update(text3, "utf8").digest("hex"));
+  };
+  await publish2(true);
+  return {
+    async prepared(temporary, preparedHash) {
+      intent.temporary = path7.basename(temporary);
+      if (preparedHash) intent.preparedHash = preparedHash;
+      await publish2();
+    },
+    async finish() {
+      assertOwned();
+      const current = await settingsFingerprint(file);
+      if (current !== intent.originalHash && current !== intent.preparedHash || fs5.existsSync(updateFile) || intent.temporary && fs5.existsSync(path7.join(directory3, intent.temporary))) throw new Error("Settings write evidence retained for recovery");
+      assertOwned();
+      await publishOwnerAnchor();
+      await fs5.promises.unlink(intentFile);
+    }
+  };
+}
+function ioBudget() {
+  let started = import_perf_hooks3.performance.now();
+  return () => {
+    if (import_perf_hooks3.performance.now() - started < 4) return;
+    return new Promise((resolve23) => (0, import_timers2.setImmediate)(() => {
+      started = import_perf_hooks3.performance.now();
+      resolve23();
+    }));
+  };
+}
+function sameSettingsFile(before, after) {
+  return after.isFile() && before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
+}
+async function settingsFingerprint(file) {
+  let handle;
+  let inspected = false;
+  try {
+    const stat = await fs5.promises.lstat(file);
+    inspected = true;
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
+    handle = await fs5.promises.open(file, "r");
+    const opened = await handle.stat();
+    if (!sameSettingsFile(stat, opened)) throw new Error("Configuration identity changed while reading");
+    const buffer = Buffer.allocUnsafe(256 * 1024), hash4 = (0, import_crypto6.createHash)("sha256"), budget = ioBudget();
+    let total = 0;
+    for (; ; ) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) {
+        const after = await handle.stat();
+        const current = await fs5.promises.lstat(file);
+        if (total !== opened.size || !sameSettingsFile(opened, after) || current.isSymbolicLink() || !sameSettingsFile(opened, current)) throw new Error("Configuration changed while reading");
+        return hash4.digest("hex");
+      }
+      total += bytesRead;
+      if (total > opened.size) throw new Error("Configuration changed while reading");
+      hash4.update(buffer.subarray(0, bytesRead));
+      const pause = budget();
+      if (pause) await pause;
+    }
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!inspected) return null;
+      throw new Error("Configuration changed while reading");
+    }
+    throw error;
+  } finally {
+    await (handle == null ? void 0 : handle.close());
+  }
+}
+async function readSettingsTextAsync(file) {
+  let inspected = false;
+  try {
+    const stat = await fs5.promises.lstat(file);
+    inspected = true;
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
+    const handle = await fs5.promises.open(file, "r");
+    try {
+      const opened = await handle.stat();
+      if (!sameSettingsFile(stat, opened)) throw new Error("Configuration identity changed while reading");
+      let bytes = Buffer.allocUnsafe(opened.size);
+      const budget = ioBudget();
+      for (let offset = 0; offset < bytes.length; ) {
+        const { bytesRead } = await handle.read(bytes, offset, Math.min(256 * 1024, bytes.length - offset), null);
+        if (!bytesRead) throw new Error("Configuration changed while reading");
+        offset += bytesRead;
+        const pause = budget();
+        if (pause) await pause;
+      }
+      const after = await handle.stat();
+      const afterRead = await fs5.promises.lstat(file);
+      if (!sameSettingsFile(opened, after) || afterRead.isSymbolicLink() || !sameSettingsFile(opened, afterRead)) throw new Error("Configuration changed while reading");
+      if (bytes.length <= 256 * 1024) return bytes.toString("utf8");
+      const isAscii = require("buffer").isAscii;
+      let ascii = true;
+      for (let offset = 0; offset < bytes.length; offset += 256 * 1024) {
+        const slice = bytes.subarray(offset, offset + 256 * 1024);
+        if (isAscii ? !isAscii(slice) : slice.some((byte) => byte > 127)) {
+          ascii = false;
+          break;
+        }
+        await new Promise((resolve23) => (0, import_timers2.setImmediate)(resolve23));
+      }
+      if (ascii) {
+        const final2 = await handle.stat();
+        const current2 = await fs5.promises.lstat(file);
+        if (!sameSettingsFile(opened, final2) || current2.isSymbolicLink() || !sameSettingsFile(opened, current2)) throw new Error("Configuration changed while reading");
+        return bytes.toString("utf8");
+      }
+      const decoder = new import_string_decoder.StringDecoder("utf8"), parts = [];
+      for (let offset = 0; offset < bytes.length; offset += 256 * 1024) {
+        parts.push(decoder.write(bytes.subarray(offset, offset + 256 * 1024)));
+        await new Promise((resolve23) => (0, import_timers2.setImmediate)(resolve23));
+      }
+      parts.push(decoder.end());
+      bytes = void 0;
+      const final = await handle.stat();
+      const current = await fs5.promises.lstat(file);
+      if (!sameSettingsFile(opened, final) || current.isSymbolicLink() || !sameSettingsFile(opened, current)) throw new Error("Configuration changed while reading");
+      return parts.join("");
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!inspected) return null;
+      throw new Error("Configuration changed while reading");
+    }
+    throw error;
+  }
+}
+function readSettingsText(file) {
+  try {
+    const stat = fs5.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
+    try {
+      return fs5.readFileSync(file, "utf8");
+    } catch (e) {
+      throw new Error("Cannot read valid AutoOC configuration");
+    }
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+function parseSettings(text3) {
+  if (text3 === null) return null;
+  try {
+    return JSON.parse(text3);
+  } catch (e) {
+    throw new Error("Cannot read valid AutoOC configuration");
+  }
+}
+async function atomicSettingsWrite(file, data, io = fs5.promises, beforeReplace, timing) {
+  const finished = startPhaseTiming("settingsSave", void 0, timing);
+  try {
+    const text3 = JSON.stringify(data, null, 2);
+    if (text3 === void 0) throw new Error("Settings are not serializable");
+    await atomicSettingsTextWrite(file, text3, io, beforeReplace);
+  } finally {
+    finished();
+  }
+}
+async function atomicSettingsTextWrite(file, text3, io = fs5.promises, beforeReplace, prepared) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  await io.mkdir(path7.dirname(file), { recursive: true });
+  let handle;
+  const hash4 = (0, import_crypto6.createHash)("sha256");
+  try {
+    await (prepared == null ? void 0 : prepared(temp));
+    handle = await io.open(temp, "wx", 384);
+    const parts = typeof text3 === "string" ? [text3] : text3;
+    let batch = [], size = 0;
+    const flush = async () => {
+      const part = batch.join("");
+      batch = [];
+      size = 0;
+      hash4.update(part, "utf8");
+      await handle.writeFile(part, "utf8");
+    };
+    for (const part of parts) for (let start = 0; start < part.length; ) {
+      let end = Math.min(start + 64 * 1024, part.length);
+      if (end < part.length && part.charCodeAt(end - 1) >= 55296 && part.charCodeAt(end - 1) <= 56319 && part.charCodeAt(end) >= 56320 && part.charCodeAt(end) <= 57343) end--;
+      const chunk = part.slice(start, end);
+      batch.push(chunk);
+      size += chunk.length;
+      start = end;
+      if (size >= 64 * 1024) await flush();
+    }
+    if (size) await flush();
+    await handle.sync();
+    await handle.close();
+    handle = void 0;
+    await (prepared == null ? void 0 : prepared(temp, hash4.copy().digest("hex")));
+    const baseline = beforeReplace ? void 0 : await io.readFile(file).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    for (let attempt = 0; ; attempt++) {
+      await (beforeReplace == null ? void 0 : beforeReplace());
+      try {
+        await io.rename(temp, file);
+        break;
+      } catch (error) {
+        if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code || "") || attempt >= 4) throw error;
+        await new Promise((resolve23) => setTimeout(resolve23, 50 * (attempt + 1)));
+        if (beforeReplace) continue;
+        const current = await io.readFile(file).catch((readError) => {
+          if (readError.code === "ENOENT") return null;
+          throw readError;
+        });
+        if (baseline == null ? current !== null : current === null || !baseline.equals(current)) {
+          throw new Error("AutoOC configuration changed during replacement; reload before saving");
+        }
+      }
+    }
+    return hash4.digest("hex");
+  } finally {
+    if (handle) await handle.close().catch(() => {
+    });
+    await io.unlink(temp).catch(() => {
+    });
+  }
+}
+var fs5, path7, import_crypto6, import_string_decoder, import_perf_hooks3, import_timers2, import_child_process3, uuid, processStartKey, SettingsWriter;
+var init_settings_writer = __esm({
+  "settings-writer.ts"() {
+    fs5 = __toESM(require("fs"));
+    init_page_history_barrier();
+    path7 = __toESM(require("path"));
+    import_crypto6 = require("crypto");
+    import_string_decoder = require("string_decoder");
+    import_perf_hooks3 = require("perf_hooks");
+    import_timers2 = require("timers");
+    import_child_process3 = require("child_process");
+    init_execution_timing();
+    init_cooperative_json();
+    uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+    processStartKey = Symbol.for("autooc.settings.process-start.v1");
+    SettingsWriter = class _SettingsWriter {
+      constructor() {
+        this.tail = Promise.resolve();
+        this.observed = /* @__PURE__ */ new Map();
+        this.cached = /* @__PURE__ */ new Map();
+        this.pending = 0;
+        this.transactions = /* @__PURE__ */ new Set();
+      }
+      // Register host transactions synchronously, before their queued I/O begins.
+      // Updates/unload must see these saves even while another session publishes.
+      trackTransaction(operation) {
+        this.transactions.add(operation);
+        void operation.then(() => this.transactions.delete(operation), () => this.transactions.delete(operation));
+        return operation;
+      }
+      async drain() {
+        while (this.transactions.size) await Promise.all([...this.transactions]);
+        await this.tail;
+        if (this.writeFailure) throw this.writeFailure;
+      }
+      get hasPendingWrites() {
+        return this.pending > 0 || this.transactions.size > 0;
+      }
+      fork() {
+        const fork = new _SettingsWriter();
+        for (const [file, version] of this.observed) fork.observed.set(file, { ...version });
+        for (const [file, value2] of this.cached) fork.cached.set(file, cloneJsonStructure(value2));
+        return fork;
+      }
+      confirmedVersion(file) {
+        const version = this.observed.get(path7.resolve(file));
+        if (!version) throw new Error("Catalog has no confirmed version");
+        return { ...version };
+      }
+      adoptConfirmed(file, version, accept) {
+        this.pending++;
+        const operation = this.tail.then(async () => {
+          if (!version.textHash || !/^[a-f0-9]{64}$/.test(version.textHash) || version.valueHash !== version.textHash || await settingsFingerprint(file) !== version.textHash) {
+            throw new Error("AutoOC confirmed catalog changed externally; reload before saving");
+          }
+          if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
+          this.observed.set(path7.resolve(file), { ...version });
+          this.cached.delete(path7.resolve(file));
+        });
+        const tracked = operation.finally(() => {
+          this.pending--;
+        });
+        this.tail = tracked.then(() => {
+        }, () => {
+        });
+        return tracked;
+      }
+      async assertUnchanged(file) {
+        const observed = this.observed.get(path7.resolve(file));
+        if (!observed || await settingsFingerprint(file) !== observed.textHash) {
+          throw new Error("AutoOC configuration changed during preflight; reload before execution");
+        }
+      }
+      // Read exactly the version against which subsequent writes are compared.
+      // A missing file is distinct from an existing empty/null configuration.
+      load(file) {
+        const text3 = readSettingsText(file);
+        const value2 = parseSettings(text3);
+        const hash4 = (source) => (0, import_crypto6.createHash)("sha256").update(source, "utf8").digest("hex");
+        this.observed.set(path7.resolve(file), {
+          textHash: text3 === null ? null : hash4(text3),
+          valueHash: text3 === null ? null : hash4(JSON.stringify(value2, null, 2))
+        });
+        this.cached.set(path7.resolve(file), cloneJsonStructure(value2));
+        return value2;
+      }
+      // Share the write queue: a late load cannot change the baseline of an
+      // in-flight save. The caller may reject publication after a local edit.
+      loadAsync(file, accept = () => true) {
+        this.pending++;
+        const operation = this.tail.then(async () => {
+          file = path7.resolve(file);
+          const observed = this.observed.get(file);
+          if (observed && this.cached.has(file) && await settingsFingerprint(file) === observed.textHash) {
+            if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
+            return cloneJsonStructure(this.cached.get(file));
+          }
+          let text3 = await readSettingsTextAsync(file);
+          const value2 = text3 === null ? null : await parseCooperatively(text3);
+          const missing = text3 === null, textHash = missing ? null : await hashTextCooperatively(text3);
+          text3 = null;
+          const version = { textHash, valueHash: missing ? null : await hashJsonCooperatively(value2) };
+          if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
+          this.observed.set(file, version);
+          this.cached.set(file, cloneJsonStructure(value2));
+          return value2;
+        });
+        const tracked = operation.finally(() => {
+          this.pending--;
+        });
+        this.tail = tracked.then(() => {
+        }, () => {
+        });
+        return tracked;
+      }
+      save(file, snapshot2, validate, timing, permit) {
+        const queued = startPhaseTiming("settingsQueue", void 0, timing);
+        let saved;
+        this.pending++;
+        const operation = this.tail.then(async () => {
+          queued();
+          saved = startPhaseTiming("settingsSave", void 0, timing);
+          file = path7.resolve(file);
+          await fs5.promises.mkdir(path7.dirname(file), { recursive: true });
+          assertNoSettingsRecovery(path7.dirname(file), permit);
+          const processStart = await ownProcessStart();
+          assertNoSettingsRecovery(path7.dirname(file), permit);
+          const lock = file + ".write-lock";
+          const token = (0, import_crypto6.randomUUID)();
+          const lockText = JSON.stringify({
+            schemaVersion: 1,
+            token,
+            transactionId: (0, import_crypto6.randomUUID)(),
+            pid: process.pid,
+            processStart,
+            directoryIdentity: settingsDirectoryIdentity(path7.dirname(file))
+          });
+          const descriptor = fs5.openSync(lock, "wx", 384);
+          let lockStat;
+          let intent;
+          try {
+            lockStat = fs5.fstatSync(descriptor);
+            fs5.writeFileSync(descriptor, lockText);
+            await new Promise((resolve23, reject) => fs5.fsync(descriptor, (error) => error ? reject(error) : resolve23()));
+          } finally {
+            fs5.closeSync(descriptor);
+          }
+          try {
+            assertNoSettingsRecovery(path7.dirname(file), permit);
+            const observed = this.observed.get(file), currentHash = await settingsFingerprint(file);
+            if (!observed || observed.textHash !== currentHash) {
+              const current = await readSettingsTextAsync(file);
+              const currentValue = current === null ? null : await parseCooperatively(current);
+              if (observed && (observed.textHash === null || current === null || observed.valueHash !== await hashJsonCooperatively(currentValue))) {
+                throw new Error("AutoOC configuration changed externally; reload before saving");
+              }
+            }
+            validate == null ? void 0 : validate();
+            const proposed = permit ? captureJsonStructure(snapshot2()) : void 0;
+            let validateScoped;
+            if (permit) {
+              const { assertArchivePageRegistration: assertArchivePageRegistration2 } = await Promise.resolve().then(() => (init_page_archive_permit(), page_archive_permit_exports));
+              validateScoped = () => assertArchivePageRegistration2(permit, file, this.cached.get(file), cloneCapturedJson(proposed));
+              validateScoped();
+            }
+            intent = await beginSettingsWriteIntent(file, token, currentHash);
+            const captured = proposed != null ? proposed : captureJsonStructure(snapshot2());
+            if (fs5.lstatSync(lock).isSymbolicLink() || fs5.readFileSync(lock, "utf8") !== lockText) {
+              throw new Error("Settings write lock ownership changed");
+            }
+            if (await settingsFingerprint(file) !== currentHash) {
+              throw new Error("AutoOC configuration changed during preparation; reload before saving");
+            }
+            const nextHash = await atomicSettingsTextWrite(file, encodeCapturedJson(captured), fs5.promises, async () => {
+              validate == null ? void 0 : validate();
+              if (await settingsFingerprint(file) !== currentHash) {
+                throw new Error("AutoOC configuration changed during replacement; reload before saving");
+              }
+              assertNoSettingsRecovery(path7.dirname(file), permit);
+              validateScoped == null ? void 0 : validateScoped();
+              if (fs5.lstatSync(lock).isSymbolicLink() || fs5.readFileSync(lock, "utf8") !== lockText) {
+                throw new Error("Settings write lock ownership changed");
+              }
+              validate == null ? void 0 : validate();
+            }, intent == null ? void 0 : intent.prepared);
+            this.observed.set(file, { textHash: nextHash, valueHash: nextHash });
+            this.cached.set(file, cloneCapturedJson(captured));
+          } finally {
+            try {
+              await (intent == null ? void 0 : intent.finish());
+            } finally {
+              const currentLock = fs5.lstatSync(lock);
+              if (currentLock.isSymbolicLink() || currentLock.dev !== lockStat.dev || currentLock.ino !== lockStat.ino || currentLock.birthtimeMs !== lockStat.birthtimeMs || fs5.readFileSync(lock, "utf8") !== lockText) {
+                throw new Error("Settings write lock ownership changed");
+              }
+              fs5.unlinkSync(lock);
+            }
+          }
+        });
+        const tracked = operation.finally(() => {
+          this.pending--;
+        });
+        void tracked.then(() => saved == null ? void 0 : saved(), () => saved == null ? void 0 : saved());
+        this.tail = tracked.catch((error) => {
+          this.writeFailure = error;
+        });
+        return tracked;
+      }
+    };
+  }
+});
+
+// execution-journal.ts
+function checkpointUncertainties(state) {
+  return state.steps.flatMap((step, index) => {
+    var _a;
+    return [
+      ...step.status === "in_flight" ? [`${index}:in_flight`] : [],
+      ...step.approval ? [`${index}:approval`] : [],
+      ...((_a = step.result) == null ? void 0 : _a.cancelled) ? [`${index}:cancelled`] : [],
+      ...(step.evaluations || []).filter((e) => e.status !== "completed").map((e) => `${index}:evaluation:${e.key}`)
+    ];
+  });
+}
+function directoryIdentity(directory3) {
+  const stat = fs6.lstatSync(directory3);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe disposition directory");
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+}
+function dispositionLocation(location) {
+  const vault = physicalPath(location.vault), installationDirectory = physicalPath(location.installationDirectory), runtimeDirectory = physicalPath(location.runtimeDirectory);
+  if (path8.relative(installationDirectory, runtimeDirectory) !== "runtime" || path8.relative(vault, installationDirectory).split(path8.sep).includes("..")) throw new Error("Disposition location mismatch");
+  let current = vault;
+  for (const part of path8.relative(vault, runtimeDirectory).split(path8.sep)) {
+    current = path8.join(current, part);
+    directoryIdentity(current);
+  }
+  return { vault, installationDirectory, runtimeDirectory, vaultIdentity: directoryIdentity(vault), installationIdentity: directoryIdentity(installationDirectory), runtimeIdentity: directoryIdentity(runtimeDirectory) };
+}
+function historicalAbsolutePath(value2) {
+  if (typeof value2 !== "string" || !value2 || /[\0-\x1f]/.test(value2)) return false;
+  if (value2.startsWith("/") && !value2.startsWith("//")) return path8.posix.isAbsolute(value2);
+  if (/^[a-z]:[\\/]/i.test(value2)) return true;
+  return /^(?:\\\\|\/\/)[^\\/?*:<>|]+[\\/][^\\/?*:<>|]+(?:[\\/]|$)/.test(value2) && !/^(?:\\\\|\/\/)[?.][\\/]/.test(value2);
+}
+function historicalDispositionLocation(d) {
+  if (![d.vault, d.installationDirectory, d.runtimeDirectory].every(historicalAbsolutePath)) return false;
+  const syntax = d.vault.startsWith("/") && !d.vault.startsWith("//") ? path8.posix : path8.win32;
+  const relative18 = syntax.relative(d.vault, d.installationDirectory);
+  return !syntax.isAbsolute(relative18) && !relative18.split(syntax.sep).includes("..") && syntax.relative(d.installationDirectory, d.runtimeDirectory) === "runtime";
+}
+function assertDispositionApplicable(directory3, state) {
+  const d = state.disposition;
+  if (!d) return;
+  if (physicalPath(directory3) !== d.runtimeDirectory) throw new Error("Disposition installation identity changed");
+  const location = dispositionLocation(d);
+  if (Object.entries(location).some(([key, value2]) => d[key] !== value2)) throw new Error("Disposition installation identity changed");
+}
+function validateExecutionCheckpoint(value2) {
+  if ((value2 == null ? void 0 : value2.historyPolicy) !== void 0) {
+    const policy = value2.historyPolicy;
+    if (!policy || policy.schemaVersion !== 1 || typeof policy.retainResolvedExecutions !== "boolean" || !["vault", "installationDirectory", "runtimeDirectory"].every((key) => historicalAbsolutePath(policy[key])) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof policy[key] === "string" && policy[key])) {
+      throw new Error("Invalid execution history policy");
+    }
+  }
+  const validDate = (date) => date === void 0 || typeof date === "string" && Number.isFinite(Date.parse(date));
+  if (!value2 || value2.schemaVersion !== 1 || !/^[a-zA-Z0-9-]+$/.test(value2.runId || "") || typeof value2.workflowId !== "string" || !value2.workflowId || !/^[a-f0-9]{64}$/.test(value2.definitionHash || "") || !Number.isSafeInteger(value2.revision) || value2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(value2.phase) || !(value2.nextStepId === null || typeof value2.nextStepId === "string" && value2.nextStepId.length > 0) || !Array.isArray(value2.steps) || !validDate(value2.createdAt)) throw new Error("Invalid execution checkpoint");
+  for (const [index, step] of value2.steps.entries()) {
+    if ((step == null ? void 0 : step.branch) && (!historicalAbsolutePath(step.branch.directory) || typeof step.branch.name !== "string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
+    if ((step == null ? void 0 : step.result) && (typeof step.result.succeeded !== "boolean" || typeof step.result.output !== "string" || step.result.cancelled !== void 0 && (typeof step.result.cancelled !== "boolean" || step.result.cancelled && step.result.succeeded))) throw new Error("Invalid observed result");
+    if ((step == null ? void 0 : step.evaluations) !== void 0 && (!step.result || !Array.isArray(step.evaluations) || new Set(step.evaluations.map((e) => e.key)).size !== step.evaluations.length || step.evaluations.some((e) => typeof e.key !== "string" || !["in_flight", "completed"].includes(e.status) || e.status === "completed" && typeof e.output !== "string"))) throw new Error("Invalid evaluation checkpoint");
+    if ((step == null ? void 0 : step.approval) && (step.status !== "in_flight" || !/^[a-f0-9-]+$/.test(step.approval.token) || !/^[a-f0-9-]+$/.test(step.approval.ownerToken) || !["string", "number"].includes(typeof step.approval.requestId) || !["command", "file-change", "permissions"].includes(step.approval.kind) || typeof step.approval.summary !== "string")) throw new Error("Invalid approval checkpoint");
+    if (!validDate(step == null ? void 0 : step.startedAt)) throw new Error("Invalid step timestamp");
+    if (!validDate(step == null ? void 0 : step.finishedAt) || (step == null ? void 0 : step.finishedAt) !== void 0 && (step.status === "in_flight" || !step.startedAt || Date.parse(step.finishedAt) < Date.parse(step.startedAt))) throw new Error("Invalid step finish timestamp");
+    if ((step == null ? void 0 : step.codexThreadId) !== void 0 && (typeof step.codexThreadId !== "string" || !step.codexThreadId.trim())) throw new Error("Invalid Codex identity");
+    if ((step == null ? void 0 : step.codexTurnId) !== void 0 && (!step.codexThreadId || typeof step.codexTurnId !== "string" || !step.codexTurnId.trim())) throw new Error("Invalid Codex turn identity");
+    if (!step || typeof step.stepId !== "string" || !step.stepId || !["in_flight", "completed", "failed"].includes(step.status) || step.status !== "in_flight" && typeof step.output !== "string" || step.status === "in_flight" && (index !== value2.steps.length - 1 || step.output !== void 0))
+      throw new Error("Invalid step checkpoint");
+  }
+  const last = value2.steps[value2.steps.length - 1];
+  if (value2.disposition !== void 0) {
+    const d = value2.disposition;
+    if (!["failed", "completed"].includes(value2.phase) || typeof d.at !== "string" || !validDate(d.at) || typeof d.reason !== "string" || !d.reason.trim() || d.reason.length > 1e3 || d.outcome !== "unknown" || d.acknowledgedUnknownEffects !== true || d.previousRevision !== value2.revision - 1 || d.snapshot !== `disposition-${value2.runId}-${d.previousRevision}.snapshot` || !/^[a-f0-9]{64}$/.test(d.snapshotHash || "") || d.runId !== value2.runId || d.workflowId !== value2.workflowId || d.definitionHash !== value2.definitionHash || !historicalDispositionLocation(d) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof d[key] === "string" && d[key]) || !checkpointUncertainties(value2).length || JSON.stringify(d.causes) !== JSON.stringify(checkpointUncertainties(value2))) throw new Error("Invalid terminal disposition");
+  }
+  const abandoned = value2.phase === "abandoned", decision = value2.abandonment;
+  if (abandoned ? !decision || typeof decision.at !== "string" || !validDate(decision.at) || typeof decision.reason !== "string" || !decision.reason.trim() || decision.reason.length > 1e3 || decision.outcome !== "unknown" || decision.acknowledgedUnknownEffects !== true || !["ready", "in_flight"].includes(decision.previousPhase) || typeof decision.previousNextStepId !== "string" || !decision.previousNextStepId || !Number.isSafeInteger(decision.previousRevision) || decision.previousRevision !== value2.revision - 1 || decision.snapshot !== `abandonment-${value2.runId}-${decision.previousRevision}.snapshot` || decision.previousPhase === "in_flight" !== ((last == null ? void 0 : last.status) === "in_flight") || decision.previousPhase === "in_flight" && decision.previousNextStepId !== (last == null ? void 0 : last.stepId) : decision !== void 0) throw new Error("Invalid abandonment decision");
+  if (!abandoned && value2.phase === "in_flight" !== ((last == null ? void 0 : last.status) === "in_flight") || value2.phase === "in_flight" && value2.nextStepId !== last.stepId || ["ready", "in_flight"].includes(value2.phase) && value2.nextStepId === null || ["completed", "failed", "abandoned"].includes(value2.phase) && value2.nextStepId !== null)
+    throw new Error("Inconsistent execution checkpoint");
+}
+function assertCheckpointSnapshot(state, kind, prior) {
+  validateExecutionCheckpoint(prior);
+  const { [kind]: decision, ...expected } = state;
+  if (!decision) throw new Error("Missing checkpoint decision");
+  expected.revision = decision.previousRevision;
+  if (kind === "abandonment") {
+    expected.phase = state.abandonment.previousPhase;
+    expected.nextStepId = state.abandonment.previousNextStepId;
+  }
+  const matches = kind === "abandonment" ? (0, import_util2.isDeepStrictEqual)(prior, expected) : matchesJsonStructure(prior, captureJsonStructure(expected));
+  if (!matches) throw new Error(`${kind} snapshot does not match checkpoint`);
+}
+function readExecutionCheckpoint(directory3, runId2) {
+  if (!/^[a-zA-Z0-9-]+$/.test(runId2)) throw new Error("Invalid execution identity");
+  const file = path8.join(directory3, runId2 + ".json");
+  const stat = fs6.lstatSync(file);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) throw new Error("Execution checkpoint must be a regular file");
+  let state;
+  try {
+    state = JSON.parse(fs6.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error("Cannot read valid execution checkpoint");
+  }
+  validateExecutionCheckpoint(state);
+  if (state.runId !== runId2) throw new Error("Execution identity changed");
+  if (state.abandonment) {
+    const d = state.abandonment, snapshot2 = path8.join(directory3, d.snapshot);
+    let prior;
+    try {
+      const stat2 = fs6.lstatSync(snapshot2);
+      if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new Error("Unsafe abandonment snapshot");
+      prior = JSON.parse(fs6.readFileSync(snapshot2, "utf8"));
+      validateExecutionCheckpoint(prior);
+    } catch (e) {
+      throw new Error("Missing, unsafe or invalid abandonment snapshot");
+    }
+    assertCheckpointSnapshot(state, "abandonment", prior);
+  }
+  if (state.disposition) {
+    const d = state.disposition;
+    const snapshot2 = path8.join(directory3, d.snapshot), stat2 = fs6.lstatSync(snapshot2);
+    if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new Error("Unsafe disposition snapshot");
+    const original = fs6.readFileSync(snapshot2);
+    if ((0, import_crypto7.createHash)("sha256").update(original).digest("hex") !== d.snapshotHash) throw new Error("Disposition snapshot changed");
+    assertCheckpointSnapshot(state, "disposition", JSON.parse(original.toString("utf8")));
+  }
+  return state;
+}
+var fs6, path8, import_crypto7, import_util2, writes, ExecutionJournal;
+var init_execution_journal = __esm({
+  "execution-journal.ts"() {
+    fs6 = __toESM(require("fs"));
+    init_page_history_barrier();
+    path8 = __toESM(require("path"));
+    import_crypto7 = require("crypto");
+    init_path_identity();
+    import_util2 = require("util");
+    init_settings_writer();
+    init_cooperative_json();
+    writes = /* @__PURE__ */ new Map();
+    ExecutionJournal = class _ExecutionJournal {
+      constructor(lease, file, state, timing) {
+        this.lease = lease;
+        this.file = file;
+        this.state = state;
+        this.timing = timing;
+      }
+      static async create(lease, workflowId, definitionHash, entryStep, timing, historyPolicy) {
+        lease.assertOwned();
+        assertNoPageHistoryRotation(lease.directory);
+        const state = { schemaVersion: 1, runId: (0, import_crypto7.randomUUID)(), workflowId, definitionHash, revision: 0, createdAt: (/* @__PURE__ */ new Date()).toISOString(), phase: "ready", nextStepId: entryStep, steps: [] };
+        if (historyPolicy) state.historyPolicy = { ...historyPolicy };
+        validateExecutionCheckpoint(state);
+        const file = path8.join(lease.directory, state.runId + ".json");
+        if (fs6.existsSync(file)) throw new Error("Execution identity already exists");
+        await atomicSettingsWrite(file, state, fs6.promises, async () => {
+          lease.assertOwned();
+          assertNoPageHistoryRotation(lease.directory);
+        }, timing);
+        lease.assertOwned();
+        return new _ExecutionJournal(lease, file, state, timing);
+      }
+      static open(lease, runId2, definitionHash, timing) {
+        lease.assertOwned();
+        assertNoPageHistoryRotation(lease.directory);
+        if (!/^[a-zA-Z0-9-]+$/.test(runId2)) throw new Error("Invalid execution identity");
+        const file = path8.join(lease.directory, runId2 + ".json");
+        if (fs6.lstatSync(file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
+        const state = readExecutionCheckpoint(lease.directory, runId2);
+        assertDispositionApplicable(lease.directory, state);
+        if (state.runId !== runId2 || state.definitionHash !== definitionHash) throw new Error("Execution identity or definition changed");
+        return new _ExecutionJournal(lease, file, state, timing);
+      }
+      snapshot() {
+        return JSON.parse(JSON.stringify(this.state));
+      }
+      disposeTerminal(expectedRevision, reason, acknowledgedUnknownEffects, location) {
+        return this.update((state, original) => {
+          if (state.revision !== expectedRevision) throw new Error("Execution revision changed; inspect again");
+          if (state.disposition) throw new Error("Terminal execution already disposed");
+          if (!["failed", "completed"].includes(state.phase) || !checkpointUncertainties(state).length) throw new Error("No terminal uncertainty to dispose");
+          if (acknowledgedUnknownEffects !== true) throw new Error("Explicit acknowledgement of unknown effects is required");
+          if (typeof reason !== "string" || !reason.trim() || reason.length > 1e3) throw new Error("A concise disposition reason is required");
+          const identity3 = dispositionLocation(location);
+          if (identity3.runtimeDirectory !== physicalPath(this.lease.directory)) throw new Error("Disposition lease identity mismatch");
+          const snapshot2 = `disposition-${state.runId}-${state.revision}.snapshot`, file = path8.join(this.lease.directory, snapshot2);
+          if (fs6.existsSync(file)) {
+            const stat = fs6.lstatSync(file);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(file, "utf8") !== original) throw new Error("Disposition snapshot changed");
+          } else {
+            const fd = fs6.openSync(file, "wx", 384);
+            try {
+              fs6.writeFileSync(fd, original);
+              fs6.fsyncSync(fd);
+            } finally {
+              fs6.closeSync(fd);
+            }
+          }
+          this.lease.assertOwned();
+          state.disposition = {
+            ...identity3,
+            at: (/* @__PURE__ */ new Date()).toISOString(),
+            reason: reason.trim(),
+            outcome: "unknown",
+            acknowledgedUnknownEffects: true,
+            previousRevision: state.revision,
+            snapshot: snapshot2,
+            snapshotHash: (0, import_crypto7.createHash)("sha256").update(original).digest("hex"),
+            workflowId: state.workflowId,
+            runId: state.runId,
+            definitionHash: state.definitionHash,
+            causes: checkpointUncertainties(state)
+          };
+        });
+      }
+      abandon(expectedRevision, reason, acknowledgedUnknownEffects) {
+        return this.update((state) => {
+          if (state.revision !== expectedRevision) throw new Error("Execution revision changed; inspect again");
+          if (!["ready", "in_flight"].includes(state.phase)) throw new Error("Execution is already terminal");
+          if (acknowledgedUnknownEffects !== true) throw new Error("Explicit acknowledgement of unknown effects is required");
+          if (typeof reason !== "string" || !reason.trim() || reason.length > 1e3) throw new Error("A concise abandonment reason is required");
+          const snapshot2 = `abandonment-${state.runId}-${state.revision}.snapshot`, file = path8.join(this.lease.directory, snapshot2);
+          const original = JSON.stringify(state);
+          if (fs6.existsSync(file)) {
+            const stat = fs6.lstatSync(file);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(file, "utf8") !== original) throw new Error("Abandonment snapshot changed");
+          } else {
+            const fd = fs6.openSync(file, "wx", 384);
+            try {
+              fs6.writeFileSync(fd, original);
+              fs6.fsyncSync(fd);
+            } finally {
+              fs6.closeSync(fd);
+            }
+          }
+          state.abandonment = {
+            at: (/* @__PURE__ */ new Date()).toISOString(),
+            reason: reason.trim(),
+            outcome: "unknown",
+            acknowledgedUnknownEffects: true,
+            previousPhase: state.phase,
+            previousNextStepId: state.nextStepId,
+            previousRevision: state.revision,
+            snapshot: snapshot2
+          };
+          state.phase = "abandoned";
+          state.nextStepId = null;
+        });
+      }
+      update(change) {
+        const operation = (writes.get(this.file) || Promise.resolve()).then(async () => {
+          this.lease.assertOwned();
+          assertNoPageHistoryRotation(this.lease.directory);
+          if (fs6.lstatSync(this.file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
+          const previous = fs6.readFileSync(this.file, "utf8");
+          if (JSON.stringify(JSON.parse(previous)) !== JSON.stringify(this.state)) throw new Error("Execution checkpoint changed");
+          const next = this.snapshot();
+          if (next.disposition) throw new Error("Terminal execution already disposed; historical evidence is immutable");
+          change(next, previous);
+          next.revision++;
+          validateExecutionCheckpoint(next);
+          await atomicSettingsWrite(this.file, next, fs6.promises, async () => {
+            this.lease.assertOwned();
+            assertNoPageHistoryRotation(this.lease.directory);
+            const stat = fs6.lstatSync(this.file);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(this.file, "utf8") !== previous) throw new Error("Execution checkpoint changed before publication");
+            if (next.disposition) {
+              const d = next.disposition;
+              if (Object.entries(dispositionLocation(d)).some(([key, value2]) => d[key] !== value2)) throw new Error("Disposition identity changed");
+              const snapshot2 = path8.join(this.lease.directory, d.snapshot), stat2 = fs6.lstatSync(snapshot2);
+              if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1 || fs6.readFileSync(snapshot2, "utf8") !== previous) throw new Error("Disposition snapshot changed before publication");
+            }
+          }, this.timing);
+          this.lease.assertOwned();
+          this.state = next;
+        });
+        const settled = operation.catch(() => {
+        });
+        writes.set(this.file, settled);
+        void settled.then(() => {
+          if (writes.get(this.file) === settled) writes.delete(this.file);
+        });
+        return operation;
+      }
+      reopenPublicationFailure(expected) {
+        return this.update((state, original) => {
+          const failed = state.steps[state.steps.length - 1];
+          const hash4 = (0, import_crypto7.createHash)("sha256").update(original).digest("hex");
+          if (state.phase !== "failed" || state.revision !== expected.revision || state.definitionHash !== expected.definitionHash || hash4 !== expected.journalHash || (failed == null ? void 0 : failed.status) !== "failed" || failed.output !== "[progress publication failed before step effects]" || Object.keys(failed).some((key) => !["stepId", "status", "startedAt", "finishedAt", "output"].includes(key)))
+            throw new Error("Publication failure evidence changed or step effects cannot be excluded");
+          const archive = path8.join(this.lease.directory, `publication-${state.runId}-${state.revision}-${hash4}.snapshot`);
+          if (!fs6.existsSync(archive)) {
+            const fd = fs6.openSync(archive, "wx", 384);
+            try {
+              fs6.writeFileSync(fd, original);
+              fs6.fsyncSync(fd);
+            } finally {
+              fs6.closeSync(fd);
+            }
+          }
+          const stat = fs6.lstatSync(archive);
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(archive, "utf8") !== original)
+            throw new Error("Historical publication snapshot differs");
+          state.steps.pop();
+          state.phase = "ready";
+          state.nextStepId = failed.stepId;
+        });
+      }
+      begin(stepId) {
+        return this.update((state) => {
+          if (state.phase !== "ready" || state.nextStepId !== stepId) throw new Error("Step is not ready; reconcile any interrupted execution first");
+          state.phase = "in_flight";
+          state.steps.push({ stepId, status: "in_flight", startedAt: (/* @__PURE__ */ new Date()).toISOString() });
+        });
+      }
+      recordCodexThread(stepId, threadId, turnId, expectedStepIndex) {
+        return this.update((state) => {
+          if (expectedStepIndex !== void 0 && expectedStepIndex !== state.steps.length - 1) throw new Error("Codex step occurrence changed");
+          const step = state.steps[state.steps.length - 1];
+          if (state.phase !== "in_flight" || (step == null ? void 0 : step.stepId) !== stepId) throw new Error("No matching step in flight");
+          if (step.codexThreadId && step.codexThreadId !== threadId) throw new Error("Codex execution identity changed");
+          step.codexThreadId = threadId;
+          if (turnId !== void 0) {
+            if (step.codexTurnId && step.codexTurnId !== turnId) throw new Error("Codex turn identity changed");
+            step.codexTurnId = turnId;
+          }
+        });
+      }
+      finish(stepId, succeeded, redactedOutput, nextStepId) {
+        return this.update((state) => {
+          const step = state.steps[state.steps.length - 1];
+          if (state.phase !== "in_flight" || (step == null ? void 0 : step.stepId) !== stepId) throw new Error("No matching step in flight");
+          step.status = succeeded ? "completed" : "failed";
+          step.output = redactedOutput;
+          if (step.startedAt) step.finishedAt = new Date(Math.max(Date.now(), Date.parse(step.startedAt))).toISOString();
+          delete step.approval;
+          state.nextStepId = nextStepId;
+          state.phase = nextStepId !== null ? "ready" : succeeded ? "completed" : "failed";
+        });
+      }
+      recordBranch(branch) {
+        return this.update((state) => {
+          this.current(state).branch = branch;
+        });
+      }
+      recordResult(result) {
+        return this.update((state) => {
+          const step = this.current(state);
+          if (step.result) throw new Error("Result already observed");
+          step.result = result;
+          delete step.approval;
+        });
+      }
+      recordEvaluation(key, output) {
+        return this.update((state) => {
+          const step = this.current(state);
+          if (!step.result) throw new Error("Observe task result before evaluation");
+          const entries2 = step.evaluations || (step.evaluations = []), entry = entries2.find((e) => e.key === key);
+          if (output === void 0) {
+            if (entry) throw new Error("Evaluation already started");
+            entries2.push({ key, status: "in_flight" });
+          } else {
+            if (!entry || entry.status !== "in_flight") throw new Error("Evaluation is not in flight");
+            entry.status = "completed";
+            entry.output = output;
+          }
+        });
+      }
+      recordApproval(approval) {
+        return this.update((state) => {
+          const step = this.current(state);
+          if (approval && step.approval) throw new Error("Approval already pending");
+          step.approval = approval;
+        });
+      }
+      current(state) {
+        const step = state.steps[state.steps.length - 1];
+        if (state.phase !== "in_flight" || (step == null ? void 0 : step.status) !== "in_flight") throw new Error("No step in flight");
+        return step;
+      }
+    };
+  }
+});
+
+// page-creation.ts
+function validPageCreationRequest(value2) {
+  if (!ownKeys(value2, ["requestId", "name", "objective", "requirementId", "requirementText", "mode", "repository", "branch", "base", "directory", "allowGitignoreUpdate", "launch"]) || typeof value2.requestId !== "string" || !requestId.test(value2.requestId) || !text(value2.name, 200) || !["create", "link", "folder"].includes(value2.mode) || value2.objective !== void 0 && !text(value2.objective, 16e3, true) || value2.requirementId !== void 0 && !text(value2.requirementId, 200) || value2.requirementText !== void 0 && (!text(value2.requirementText, 4e4) || !value2.requirementId) || value2.allowGitignoreUpdate !== void 0 && typeof value2.allowGitignoreUpdate !== "boolean") return false;
+  const absolute = (v) => text(v, 4096) && path9.isAbsolute(v) && !/[\r\n]/.test(v);
+  if (value2.mode === "create") {
+    if (!absolute(value2.repository) || !text(value2.branch, 240) || !text(value2.base, 240) || value2.directory !== void 0 || /[\r\n]/.test(value2.branch + value2.base) || value2.branch.startsWith("-") || value2.base.startsWith("-")) return false;
+  } else if (!absolute(value2.directory) || value2.repository !== void 0 || value2.branch !== void 0 || value2.base !== void 0 || value2.allowGitignoreUpdate === true) return false;
+  if (value2.launch !== void 0 && (!ownKeys(value2.launch, ["workflowId", "taskId"]) || !(text(value2.launch.workflowId, 256) && value2.launch.taskId === void 0 || text(value2.launch.taskId, 256) && value2.launch.workflowId === void 0))) return false;
+  if (value2.launch && /[\r\n]/.test(value2.launch.workflowId || value2.launch.taskId)) return false;
+  return Buffer.byteLength(JSON.stringify(value2), "utf8") <= 6e4;
+}
+function readJSON(file, max = 2e5) {
+  const stat = fs7.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > max) throw new Error("Unsafe page request file");
+  try {
+    return JSON.parse(fs7.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error("Invalid page request JSON");
+  }
+}
+function directory(runtime, create = false) {
+  const target = path9.join(runtime, "page-requests");
+  if (create && !fs7.existsSync(target)) fs7.mkdirSync(target, { mode: 448 });
+  if (fs7.existsSync(target)) {
+    const stat = fs7.lstatSync(target);
+    if (stat.isSymbolicLink() || !stat.isDirectory() || physicalPath(target) !== target) throw new Error("Unsafe page request directory");
+  }
+  return target;
+}
+function fileFor(runtime, id3, create = false) {
+  if (!requestId.test(id3)) throw new Error("Invalid page request ID");
+  return path9.join(directory(runtime, create), hash(id3) + ".json");
+}
+function readRecord(file) {
+  return validateRecord(readJSON(file));
+}
+function validateRecord(value2) {
+  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !validPageCreationRequest(value2.request) || value2.requestId !== value2.request.requestId || value2.requestHash !== hash(JSON.stringify(normalize(value2.request))) || !/^[a-f0-9-]{36}$/.test(value2.pageId) || !/^[a-f0-9-]{36}$/.test(value2.owner) || !Array.isArray(value2.waitForRuns) || value2.waitForRuns.some((id3) => !text(id3, 256) || !/^[a-f0-9-]+$/.test(id3)) || !["queued", "preparing", "environment", "created", "launching", "completed", "blocked", "needs-review"].includes(value2.stage)) throw new Error("Invalid durable page request; evidence preserved");
+  if (value2.page) {
+    validateWorkPages({ workPages: [value2.page] });
+    if (value2.page.id !== value2.pageId) throw new Error("Page request identity changed");
+  }
+  if (value2.registrationOnly !== void 0 && typeof value2.registrationOnly !== "boolean" || value2.recoveryHistory !== void 0 && (!Array.isArray(value2.recoveryHistory) || value2.recoveryHistory.some((item) => !item || !Number.isFinite(Date.parse(item.at)) || !["preparing", "needs-review", "environment"].includes(item.stage)))) throw new Error("Invalid page recovery evidence");
+  if (value2.preparedEnvironment) {
+    const intent = value2.preparedEnvironment;
+    if (value2.request.mode !== "create" || intent.kind !== "worktree" || typeof intent.directory !== "string" || !path9.isAbsolute(intent.directory) || typeof intent.repository !== "string" || !path9.isAbsolute(intent.repository) || intent.branch !== value2.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit)) throw new Error("Invalid page environment intent");
+  }
+  return value2;
+}
+function readPageCreationRecords(runtime) {
+  const folder = directory(runtime);
+  if (!fs7.existsSync(folder)) return [];
+  return fs7.readdirSync(folder).map((name) => {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error("Unreconciled page request evidence");
+    const record = readRecord(path9.join(folder, name));
+    if (name !== hash(record.requestId) + ".json") throw new Error("Page request identity changed");
+    return record;
+  });
+}
+function normalize(value2) {
+  return {
+    requestId: value2.requestId,
+    name: value2.name.trim(),
+    objective: value2.objective || "",
+    requirementId: value2.requirementId,
+    requirementText: value2.requirementText,
+    mode: value2.mode,
+    repository: value2.repository,
+    branch: value2.branch,
+    base: value2.base,
+    directory: value2.directory,
+    allowGitignoreUpdate: value2.allowGitignoreUpdate === true,
+    launch: value2.launch ? { workflowId: value2.launch.workflowId, taskId: value2.launch.taskId } : void 0
+  };
+}
+function queuedPageReceipt(value2, owner, waitForRuns, pageId = (0, import_crypto8.randomUUID)()) {
+  if (!validPageCreationRequest(value2)) throw new Error("Invalid page creation request");
+  const request2 = normalize(value2);
+  return {
+    schemaVersion: 1,
+    requestId: request2.requestId,
+    requestHash: hash(JSON.stringify(request2)),
+    pageId,
+    owner,
+    request: request2,
+    stage: "queued",
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    waitForRuns
+  };
+}
+function summary(record) {
+  var _a, _b, _c, _d, _e;
+  return {
+    requestId: record.requestId,
+    pageId: record.pageId,
+    status: record.stage,
+    created: record.registered === true,
+    requirementId: record.request.requirementId,
+    directory: (_a = record.page) == null ? void 0 : _a.directory,
+    branch: (_b = record.page) == null ? void 0 : _b.branch,
+    baseCommit: (_c = record.page) == null ? void 0 : _c.baseCommit,
+    requirementFile: (_e = (_d = record.page) == null ? void 0 : _d.requirementFile) == null ? void 0 : _e.path,
+    errorCode: record.errorCode,
+    diagnostic: record.diagnostic,
+    errorMessage: record.errorMessage,
+    launchRunId: record.launchRunId,
+    launchPhase: record.launchPhase,
+    waitForRuns: record.waitForRuns
+  };
+}
+function inspectPageCreation(runtime, id3) {
+  return summary(readRecord(fileFor(runtime, id3)));
+}
+function createPageCreationService(host) {
+  host.lease.assertOwned();
+  if (physicalPath(host.lease.directory) !== physicalPath(host.location.runtimeDirectory)) throw new Error("Page creation lease belongs to another installation");
+  const pending = /* @__PURE__ */ new Set();
+  let active, activeFile, closed = false;
+  const controller = new AbortController();
+  const assertOpen = () => {
+    if (closed) throw new Error("Page creation host is closed");
+    host.assertOpen();
+    host.lease.assertOwned();
+  };
+  const assertMutation = (record) => {
+    var _a;
+    host.lease.assertOwned();
+    const permit = record && ((_a = host.continuationPermit) == null ? void 0 : _a.call(host, record.pageId));
+    if (permit && permit.requestId !== record.requestId) throw new Error("Continuation request changed");
+    assertNoPageHistoryRotation(host.lease.directory, permit);
+  };
+  const save = async (file, record) => {
+    assertMutation(record);
+    directory(host.lease.directory);
+    await atomicSettingsWrite(file, record, fs7.promises, async () => assertMutation(record));
+  };
+  async function acceptArchiveReservation(sourceId, value2, pageId, markerHash, current) {
+    assertOpen();
+    if (!requestId.test(sourceId) || !validPageCreationRequest(value2) || value2.requestId !== "continue-" + hash(sourceId) || !/^[a-f0-9]{64}$/.test(markerHash)) throw new Error("Invalid archive reservation identity");
+    const root = host.lease.directory, marker = path9.join(root, "page-history-rotation"), file = fileFor(root, value2.requestId);
+    const sourceFile = fileFor(root, sourceId);
+    const signature2 = (s) => [s.dev, s.ino, s.mode, s.nlink, s.size, s.mtimeNs, s.ctimeNs].map(String).join(":");
+    const read4 = (target) => {
+      directory(root);
+      if (physicalPath(root) !== root) throw new Error("Unsafe archive reservation directory");
+      const before = fs7.lstatSync(target, { bigint: true });
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== BigInt(1) || before.size > BigInt(2e5)) throw new Error("Unsafe archive reservation file");
+      const fd = fs7.openSync(target, fs7.constants.O_RDONLY | (fs7.constants.O_NOFOLLOW || 0));
+      try {
+        if (signature2(fs7.fstatSync(fd, { bigint: true })) !== signature2(before)) throw new Error("Archive reservation changed");
+        const bytes = fs7.readFileSync(fd);
+        if (BigInt(bytes.length) !== before.size || signature2(fs7.fstatSync(fd, { bigint: true })) !== signature2(before) || signature2(fs7.lstatSync(target, { bigint: true })) !== signature2(before)) throw new Error("Archive reservation changed");
+        return bytes.toString("utf8");
+      } finally {
+        fs7.closeSync(fd);
+      }
+    };
+    const parse4 = (text3) => {
+      try {
+        return validateRecord(JSON.parse(text3));
+      } catch (e) {
+        throw new Error("Invalid archive reservation record");
+      }
+    };
+    const exists5 = (target) => {
+      try {
+        fs7.lstatSync(target);
+        return true;
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      }
+    };
+    return catalogTransaction(file, async () => {
+      assertOpen();
+      current();
+      const markerText = read4(marker), sourceText = read4(sourceFile), record = parse4(markerText), source = parse4(sourceText);
+      const expected = queuedPageReceipt(value2, host.lease.token, [], pageId);
+      expected.createdAt = record.createdAt;
+      if (hash(markerText) !== markerHash || JSON.stringify(record) !== JSON.stringify(expected) || !Number.isFinite(Date.parse(record.createdAt)) || source.requestId !== sourceId || source.stage !== "blocked" || source.request.mode !== "create" || source.request.launch || source.page || source.registered || source.preparedEnvironment || source.launchRunId || source.launchPhase || source.registrationOnly || source.recoveryHistory || record.requestHash !== queuedPageReceipt({ ...source.request, requestId: value2.requestId }, host.lease.token, [], pageId).requestHash || value2.launch) throw new Error("Archive reservation does not match the retained source");
+      const check = () => {
+        assertOpen();
+        current();
+        if (!host.busy() || host.activeRuns().length || pending.size || activeFile || read4(marker) !== markerText || read4(sourceFile) !== sourceText)
+          throw new Error("Archive reservation is not exclusive or changed");
+      };
+      check();
+      const entries2 = fs7.opendirSync(directory(root));
+      try {
+        let count = 0;
+        for (let entry = entries2.readSync(); entry; entry = entries2.readSync()) if (++count > 512) throw new Error("Archive reservation inventory exceeds its limit");
+      } finally {
+        entries2.closeSync();
+      }
+      const records = readPageCreationRecords(root);
+      if (records.some((r) => r.requestId !== value2.requestId && ["queued", "preparing", "environment", "created", "launching", "needs-review"].includes(r.stage)))
+        throw new Error("Other Page work requires inspection before archive acceptance");
+      if (exists5(file)) {
+        if (JSON.stringify(parse4(read4(file))) !== JSON.stringify(expected)) throw new Error("Existing archive reservation conflicts");
+      } else {
+        await atomicSettingsWrite(file, expected, fs7.promises, async () => {
+          check();
+          if (exists5(file)) throw new Error("Archive reservation appeared before publication");
+        });
+      }
+      if (process.platform !== "win32") {
+        const fd = fs7.openSync(directory(root), "r");
+        try {
+          fs7.fsyncSync(fd);
+        } finally {
+          fs7.closeSync(fd);
+        }
+      }
+      check();
+      if (JSON.stringify(parse4(read4(file))) !== JSON.stringify(expected)) throw new Error("Native archive reservation changed after publication");
+      return summary(expected);
+    });
+  }
+  async function adoptAccepted(value2, pageId, current) {
+    assertOpen();
+    if (!validPageCreationRequest(value2)) throw new Error("Invalid accepted continuation");
+    const file = fileFor(host.lease.directory, value2.requestId);
+    await catalogTransaction(file, async () => {
+      var _a;
+      assertOpen();
+      current();
+      const record = readRecord(file), permit = (_a = host.continuationPermit) == null ? void 0 : _a.call(host, pageId);
+      if (!permit || permit.requestId !== value2.requestId || record.pageId !== pageId || record.requestHash !== hash(JSON.stringify(normalize(value2))) || record.owner !== host.lease.token || record.stage !== "queued" || record.registered || record.preparedEnvironment || record.page || record.launchRunId || record.launchPhase || record.registrationOnly || record.recoveryHistory || record.waitForRuns.length || record.request.launch || !host.busy() || host.activeRuns().length || pending.size || activeFile) throw new Error("No exclusive matching queued acceptance");
+      assertMutation(record);
+      current();
+      pending.add(file);
+    });
+  }
+  async function submit(value2, recover = false, expectedPageId) {
+    assertMutation();
+    assertOpen();
+    if (!validPageCreationRequest(value2)) throw new Error("Invalid page creation request");
+    const request2 = normalize(value2), requestHash = hash(JSON.stringify(request2));
+    const file = fileFor(host.lease.directory, request2.requestId, true);
+    if (activeFile === file) {
+      const current = readRecord(file);
+      if (current.requestHash !== requestHash) throw new Error("Page request ID already used with different parameters");
+      return summary(current);
+    }
+    return catalogTransaction(file, async () => {
+      assertMutation();
+      assertOpen();
+      if (fs7.existsSync(file)) {
+        const previous = readRecord(file);
+        if (expectedPageId && previous.pageId !== expectedPageId) throw new Error("Continuation identity changed");
+        if (previous.requestHash !== requestHash) throw new Error("Page request ID already used with different parameters");
+        if (recover) {
+          if (previous.registered && ["created", "completed"].includes(previous.stage)) return summary(previous);
+          if (request2.mode !== "create" || previous.registered || previous.launchRunId || previous.launchPhase || !["preparing", "needs-review", "environment"].includes(previous.stage)) throw new Error("Only an unregistered worktree creation can be recovered; inspect its retained evidence");
+          previous.recoveryHistory = [...previous.recoveryHistory || [], { at: (/* @__PURE__ */ new Date()).toISOString(), stage: previous.stage, errorCode: previous.errorCode }];
+          previous.registrationOnly = true;
+          previous.owner = host.lease.token;
+          previous.stage = "needs-review";
+          await save(file, previous);
+          pending.add(file);
+          return summary(previous);
+        }
+        if (previous.owner !== host.lease.token && ["preparing", "launching"].includes(previous.stage)) {
+          previous.stage = "needs-review";
+          previous.errorCode = "OPERATION_OUTCOME_UNCERTAIN";
+          await save(file, previous);
+        }
+        if (["queued", "environment", "created"].includes(previous.stage) && !(previous.stage === "created" && !request2.launch)) {
+          previous.owner = host.lease.token;
+          await save(file, previous);
+          pending.add(file);
+        }
+        return summary(previous);
+      }
+      if (recover || expectedPageId) throw new Error("No reserved page request exists to recover");
+      const waitForRuns = host.activeRuns();
+      for (const id3 of waitForRuns) readExecutionCheckpoint(host.lease.directory, id3);
+      const record = queuedPageReceipt(request2, host.lease.token, waitForRuns);
+      await save(file, record);
+      pending.add(file);
+      return summary(record);
+    });
+  }
+  async function perform(file) {
+    var _a;
+    const record = readRecord(file), request2 = record.request;
+    assertMutation(record);
+    if (record.owner !== host.lease.token) throw new Error("Page request belongs to another owner");
+    for (const id3 of record.waitForRuns) {
+      const parent = readExecutionCheckpoint(host.lease.directory, id3);
+      if (parent.phase !== "completed" || checkpointUncertainties(parent).length) {
+        record.stage = "blocked";
+        record.errorCode = "PARENT_NOT_COMPLETED";
+        await save(file, record);
+        pending.delete(file);
+        return;
+      }
+    }
+    let release2;
+    try {
+      const preparedScope = request2.mode === "create" ? await inspectWorktreePreparation(request2.repository) : void 0;
+      const scope = preparedScope ? { directory: path9.join(preparedScope.directory, record.pageId), repository: preparedScope.repository, branch: request2.branch, creating: !record.registrationOnly, pageId: record.pageId } : { directory: request2.directory, pageId: record.pageId };
+      assertOpen();
+      release2 = host.reserve(scope);
+      let config = await host.catalog();
+      validateWorkPages(config);
+      const assertCurrent = () => {
+        assertMutation(record);
+        assertOpen();
+        host.assertPreparationCurrent(scope);
+      };
+      assertCurrent();
+      assertPagePreparationTerminals(config, scope);
+      assertPageDirectoryAvailable(config, scope.directory, record.pageId);
+      if (request2.mode !== "folder" && config.worktreesEnabled !== true) throw new PageCreationError("WORKTREES_DISABLED");
+      if (request2.launch && !record.registrationOnly) {
+        const entries2 = request2.launch.taskId ? config.tasks : config.workflows;
+        const id3 = request2.launch.taskId || request2.launch.workflowId;
+        if (!Array.isArray(entries2) || entries2.filter((item) => item.id === id3).length !== 1 || entries2.find((item) => item.id === id3).disabled) throw new PageCreationError("LAUNCH_UNAVAILABLE");
+      }
+      if (record.stage === "needs-review" && record.registrationOnly) {
+        const preparation = await inspectWorktreePreparation(request2.repository);
+        const directory3 = path9.join(preparation.directory, record.pageId);
+        const environment = await describePageFolder(directory3, true);
+        if (environment.directory !== directory3 || environment.repository !== preparation.repository || environment.branch !== request2.branch) throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
+        const entries2 = (await gitIn(preparation.repository, ["worktree", "list", "--porcelain", "-z"])).split("\0\0").map((block) => block.split("\0"));
+        const matches = entries2.filter((fields2) => fields2.includes("worktree " + directory3.replace(/\\/g, "/")) || fields2.includes("worktree " + directory3));
+        if (matches.length !== 1 || !matches[0].includes("branch refs/heads/" + request2.branch) || matches[0].some((field) => /^(locked|prunable)( |$)/.test(field))) throw new PageCreationError("RECOVERY_REGISTRATION_MISMATCH");
+        assertPageDirectoryAvailable(config, directory3, record.pageId);
+        const page = record.page || {
+          id: record.pageId,
+          name: request2.name,
+          objective: request2.objective || "",
+          ...environment,
+          workflowIds: [],
+          taskIds: [],
+          ...request2.requirementId ? { requirementId: request2.requirementId } : {}
+        };
+        if (page.directory !== directory3 || page.repository !== environment.repository || page.branch !== request2.branch) throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
+        if (record.preparedEnvironment) {
+          const intent = record.preparedEnvironment;
+          if (intent.directory !== directory3 || intent.repository !== environment.repository || intent.branch !== request2.branch || intent.kind !== "worktree") throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
+          page.baseCommit = intent.baseCommit;
+        }
+        await verifyWorkPageEnvironment(page);
+        record.page = page;
+        record.stage = "environment";
+        await save(file, record);
+      }
+      if (record.stage === "queued") {
+        let preparation;
+        let environment;
+        if (request2.mode === "create") {
+          preparation = await inspectWorktreePreparation(request2.repository);
+          await assertPageBranchAvailable(config, preparation.repository, request2.branch, record.pageId);
+          const base2 = await gitIn(preparation.repository, ["rev-parse", "--verify", "--end-of-options", request2.base + "^{commit}"]);
+          if ((await gitIn(preparation.repository, ["branch", "--list", request2.branch])).trim() || fs7.existsSync(path9.join(preparation.directory, record.pageId))) throw new PageCreationError("ENVIRONMENT_COLLISION");
+          if (!preparation.excluded && !request2.allowGitignoreUpdate && !((_a = config.worktreeNoticeDismissed) == null ? void 0 : _a.includes(preparation.preferenceKey))) throw new PageCreationError("GITIGNORE_APPROVAL_REQUIRED");
+          record.preparedEnvironment = { kind: "worktree", directory: path9.join(preparation.directory, record.pageId), repository: preparation.repository, branch: request2.branch, baseCommit: base2 };
+          record.stage = "preparing";
+          await save(file, record);
+          assertOpen();
+          if (!preparation.excluded) preparation = await prepareWorktreeIgnore(preparation, assertCurrent);
+          assertPageDirectoryAvailable(config, path9.join(preparation.directory, record.pageId), record.pageId);
+          environment = await createPageWorktree(preparation, record.pageId, request2.branch, base2, assertCurrent);
+        } else {
+          environment = await describePageFolder(request2.directory, request2.mode === "link");
+          record.stage = "preparing";
+          await save(file, record);
+        }
+        record.page = {
+          id: record.pageId,
+          name: request2.name,
+          objective: request2.objective || "",
+          ...environment,
+          workflowIds: [],
+          taskIds: [],
+          ...request2.requirementId ? { requirementId: request2.requirementId } : {}
+        };
+        record.stage = "environment";
+        await save(file, record);
+        assertPageDirectoryAvailable(config, environment.directory, record.pageId);
+      }
+      if (record.stage === "environment") {
+        assertPageDirectoryAvailable(config, record.page.directory, record.pageId);
+        assertOpen();
+        await verifyWorkPageEnvironment(record.page);
+        assertCurrent();
+        if (request2.requirementText !== void 0) {
+          const relative18 = ".autooc/requirement.md", folder = path9.join(record.page.directory, ".autooc"), target = path9.join(record.page.directory, relative18);
+          if (!fs7.existsSync(folder)) fs7.mkdirSync(folder);
+          if (fs7.lstatSync(folder).isSymbolicLink() || !fs7.statSync(folder).isDirectory()) throw new PageCreationError("UNSAFE_REQUIREMENT_PATH");
+          const digest7 = hash(request2.requirementText);
+          if (fs7.existsSync(target)) {
+            const stat = fs7.lstatSync(target);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16e4 || hash(fs7.readFileSync(target, "utf8")) !== digest7) throw new PageCreationError("REQUIREMENT_FILE_CONFLICT");
+          } else {
+            const fd = fs7.openSync(target, "wx", 384);
+            try {
+              fs7.writeFileSync(fd, request2.requirementText);
+              fs7.fsyncSync(fd);
+            } finally {
+              fs7.closeSync(fd);
+            }
+          }
+          record.page.requirementFile = { path: relative18, sha256: digest7 };
+          await save(file, record);
+        }
+        await verifyWorkPageEnvironment(record.page);
+        assertCurrent();
+        await host.register(record.page);
+        record.registered = true;
+        record.stage = "created";
+        record.errorCode = void 0;
+        record.diagnostic = void 0;
+        record.errorMessage = void 0;
+        await save(file, record);
+      }
+      release2();
+      release2 = void 0;
+      if (request2.launch && !record.registrationOnly && record.stage === "created") {
+        assertOpen();
+        record.stage = "launching";
+        await save(file, record);
+        const workflowId = pageExecutionId(record.pageId, request2.launch.taskId || request2.launch.workflowId, !!request2.launch.taskId);
+        const state = await host.launch(request2.launch, record.pageId, controller.signal, async (state2) => {
+          if (state2.workflowId !== workflowId || record.launchRunId && record.launchRunId !== state2.runId) throw new Error("Page launch identity changed");
+          record.launchRunId = state2.runId;
+          record.launchPhase = state2.phase;
+          await save(file, record);
+        });
+        if (state.workflowId !== workflowId || record.launchRunId !== state.runId) throw new Error("Page launch was not durably observed");
+        record.launchPhase = state.phase;
+        record.stage = ["completed", "failed"].includes(state.phase) && !checkpointUncertainties(state).length ? "completed" : "needs-review";
+        if (record.stage === "needs-review") record.errorCode = "LAUNCH_NOT_TERMINAL";
+        await save(file, record);
+      }
+      pending.delete(file);
+    } catch (error) {
+      record.errorCode = error instanceof PageCreationError || error instanceof PageDirectoryError || error instanceof PageHistoryError ? error.code : "PAGE_OPERATION_FAILED";
+      record.diagnostic = error instanceof PageDirectoryError ? { pageId: error.pageId, directory: error.directory } : void 0;
+      record.errorMessage = error instanceof PageHistoryError ? new PageHistoryError(error.code).message : error instanceof PageDirectoryError ? error.message : void 0;
+      if (record.stage === "queued") record.stage = "blocked";
+      else if (record.stage !== "environment" && record.stage !== "created") record.stage = "needs-review";
+      await save(file, record);
+      pending.delete(file);
+    } finally {
+      release2 == null ? void 0 : release2();
+    }
+  }
+  async function poll() {
+    if (closed || active || !pending.size || host.busy()) return;
+    assertOpen();
+    const file = pending.values().next().value;
+    activeFile = file;
+    active = Promise.resolve().then(() => catalogTransaction(file, () => perform(file))).finally(() => {
+      active = void 0;
+      activeFile = void 0;
+    });
+    void active.catch(() => {
+    });
+  }
+  let failure;
+  async function checkedPoll() {
+    if (failure) throw failure;
+    await poll();
+    if (active) void active.catch((error) => {
+      failure = error;
+    });
+  }
+  return {
+    submit,
+    acceptArchiveReservation,
+    adoptAccepted,
+    poll: checkedPoll,
+    get hasPendingWork() {
+      return !!active || !!failure;
+    },
+    close() {
+      closed = true;
+      controller.abort();
+    },
+    async drain() {
+      await active;
+      if (failure) throw failure;
+    },
+    async flush() {
+      while (!closed && pending.size && !host.busy()) {
+        await checkedPoll();
+        await active;
+        if (failure) throw failure;
+      }
+    }
+  };
+}
+var fs7, path9, import_crypto8, PageHistoryError, requestId, hash, ownKeys, text, PageCreationError, pageCreationHelp;
+var init_page_creation = __esm({
+  "page-creation.ts"() {
+    fs7 = __toESM(require("fs"));
+    init_page_history_barrier();
+    path9 = __toESM(require("path"));
+    import_crypto8 = require("crypto");
+    init_execution_journal();
+    init_settings_writer();
+    init_catalog_transaction();
+    init_path_identity();
+    init_work_pages();
+    PageHistoryError = class extends Error {
+      constructor(code) {
+        super({
+          PAGE_HISTORY_IDENTITY_UNPROVEN: "Historical Page independence could not be verified. Inspect the retained Page/run mapping and local resource identity; do not delete or rewrite history.",
+          PAGE_HISTORY_DEPENDENCY: "Historical work has a referenced binding or unresolved dependency. Reconcile that work in its owning installation; a new request does not release it.",
+          PAGE_HISTORY_RESOURCE_CONFLICT: "Historical work reserves a related folder or branch. Choose independent resources; do not reuse or release the historical reservation.",
+          PAGE_HISTORY_EVIDENCE_INVALID: "Historical execution evidence is missing, unsafe or inconsistent. Preserve the journals and snapshots and inspect their integrity before retrying."
+        }[code]);
+        this.code = code;
+      }
+    };
+    requestId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+    hash = (text3) => (0, import_crypto8.createHash)("sha256").update(text3).digest("hex");
+    ownKeys = (value2, keys2) => value2 && typeof value2 === "object" && !Array.isArray(value2) && Object.keys(value2).every((key) => keys2.includes(key));
+    text = (value2, max, empty = false) => typeof value2 === "string" && value2.length <= max && !value2.includes("\0") && (empty || !!value2.trim());
+    PageCreationError = class extends Error {
+      constructor(code) {
+        super(code);
+        this.code = code;
+      }
+    };
+    pageCreationHelp = {
+      archiveReturn: "Linux foreground, already registered Page only: prepare-page-return --vault ROOT --request-id ORIGINAL --plan-sha256 HASH verifies the reviewed append and Git identity, then returns sealHash. finalize-page-archive --vault ROOT --request-id ORIGINAL --seal-sha256 HASH commits or inspects that exact completion. Neither command creates a Page, launches a task, or recovers a dead lease.",
+      archiveInspection: "inspect-page-archive --vault ROOT --request-id ORIGINAL_ID. Read-only bounded byte/provenance observation, available with blocked startup or retained ownership. Reports prepared/retiring/retired/reservation-observed/continuation-observed. reservation-observed is only an exact queued native receipt under the retained marker, not dispatch authority. Never verifies Git/registration effects or grants recovery authority. inspection-required (exit 2) preserves incomplete, unsafe or changing evidence. No lease acquisition, migration, mailbox or replay.",
+      archive: "Linux: plan-page-archive --vault ROOT --request FILE ({requestId,selectedRunIds,reviewHash}); add planHash and use apply-page-archive with the same arguments to archive reviewed history and continue once. Repeating a finalized decision observes the same Page. After an uncertain response inspect-page-archive first; recover-page-archive can finalize a registered continuation. Earlier stages may return PAGE_HISTORY_ARCHIVE_UNAVAILABLE; preserve the archive and do not resubmit or remove markers.",
+      historyReview: "review-page-history --vault <absolute path> --request <absolute JSON>. JSON: {requestId,selectedRunIds:[runId,...]}. Read-only review under the actual loaded or foreground owner; binds absent-definition closure, original pre-Git refusal and settings. applyAvailable:false: no archive, continuation or creation is implemented by this command; unknown effects stay unknown.",
+      history: "inspect-page-history --vault <absolute path> --request-id <original ID>. Read-only persisted-state assessment of all bounded runs, separate from the original receipt. complete:false means proof or inventory is unavailable. Never authorizes archival, creation or bypass; no current-owner activity proof is claimed.",
+      recover: "recover-page-request --vault <absolute path> --request-id <original request ID>. Explicitly verify and register an existing worktree using its reserved pageId. Preserves request/history, never creates Git resources or launches work. Requires pageCreationRecovery:1 on the loaded owner.",
+      create: "create-page --vault <absolute path> --request <absolute JSON file>",
+      inspect: "inspect-page-request --vault <absolute path> --request-id <stable ID>",
+      fields: "requestId, name, objective?, requirementId?, requirementText?, mode: create|link|folder; create requires repository/branch/base, others require directory; allowGitignoreUpdate defaults false; optional launch object selecting exactly one existing workflowId or taskId.",
+      behavior: "With an active owner returns a durable queued receipt and reserved pageId; inspect until created before using --page. Optional launch runs once after current runs complete successfully and resources are idle. Without an owner runs in the foreground. No work is replayed after restart: inspect and resubmit the identical request only for queued/environment/created states. needs-review requires inspecting retained effects, never a new request as retry.",
+      requirement: "Explicit requirementText is snapshotted at .autooc/requirement.md in the page and hash-checked before running; Code can read it with explicit vault permission. No implicit copy of uncommitted files.",
+      preparation: `Worktrees must already be enabled. New worktrees live in ${WORKTREE_FOLDER}/<pageId>; adding ${WORKTREE_IGNORE} to .gitignore requires explicit request consent or that project's saved preference. Approval errors require a reviewed new request; no branch, staging or commit is changed implicitly.`
+    };
+  }
+});
+
+// page-history-evidence.ts
+async function observePageHistoryEvidence(runtime, assertCurrent, visit) {
+  const checkpoint = async () => {
+    assertCurrent();
+    await new Promise((resolve23) => (0, import_timers3.setImmediate)(resolve23));
+    assertCurrent();
+  };
+  const directory3 = async (file) => {
+    assertCurrent();
+    const stat = await fs8.promises.lstat(file, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || await fs8.promises.realpath(file) !== file) throw invalid2();
+    assertCurrent();
+    return stat;
+  };
+  let entries2 = 0, files2 = 0, bytes = 0;
+  const rows = [], contentRows = [], buffer = Buffer.alloc(CHUNK2);
+  const observe = async (parent, nested = false) => {
+    const parentBefore = await directory3(parent), names4 = [];
+    const stream = await fs8.promises.opendir(parent);
+    for await (const entry of stream) {
+      if (++entries2 > MAX_ENTRIES) throw invalid2();
+      names4.push(entry.name);
+      await checkpoint();
+    }
+    names4.sort();
+    rows.push([path10.relative(runtime, parent), names4]);
+    if (visit) {
+      const assertUnchanged = () => {
+        assertCurrent();
+        const current = fs8.lstatSync(parent, { bigint: true });
+        if (!current.isDirectory() || current.isSymbolicLink() || stamp(current) !== stamp(parentBefore) || fs8.realpathSync(parent) !== parent) throw invalid2();
+      };
+      await visit(path10.relative(runtime, parent), null, "", assertUnchanged);
+      await checkpoint();
+      assertUnchanged();
+    }
+    for (const name of names4) {
+      await checkpoint();
+      if (stamp(await directory3(parent)) !== stamp(parentBefore)) throw invalid2();
+      const file = path10.join(parent, name);
+      if (!nested && ["page-definitions", "page-requests"].includes(name)) {
+        await observe(file, true);
+        continue;
+      }
+      if (!nested && !name.endsWith(".json") && !name.endsWith(".snapshot")) continue;
+      const before = await fs8.promises.lstat(file, { bigint: true });
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== BigInt(1) || before.size > BigInt(MAX_FILE) || before.size > BigInt(MAX_BYTES - bytes)) throw invalid2();
+      const handle = await fs8.promises.open(file, fs8.constants.O_RDONLY | (fs8.constants.O_NOFOLLOW || 0));
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (!opened.isFile() || opened.nlink !== BigInt(1) || stamp(opened) !== stamp(before)) throw invalid2();
+        const hash4 = (0, import_crypto9.createHash)("sha256"), chunks = [];
+        let size = 0;
+        while (size < Number(before.size)) {
+          await checkpoint();
+          const read4 = await handle.read(buffer, 0, Math.min(CHUNK2, Number(before.size) - size), size);
+          if (!read4.bytesRead) throw invalid2();
+          hash4.update(buffer.subarray(0, read4.bytesRead));
+          if (visit) chunks.push(Buffer.from(buffer.subarray(0, read4.bytesRead)));
+          size += read4.bytesRead;
+        }
+        await checkpoint();
+        const after = await handle.stat({ bigint: true }), current = await fs8.promises.lstat(file, { bigint: true });
+        if (current.isSymbolicLink() || current.nlink !== BigInt(1) || after.nlink !== BigInt(1) || stamp(after) !== stamp(before) || stamp(current) !== stamp(before)) throw invalid2();
+        const relative18 = path10.relative(runtime, file), fileHash = hash4.digest("hex");
+        rows.push([relative18, size, fileHash]);
+        contentRows.push([relative18, size, fileHash]);
+        files2++;
+        bytes += size;
+        if (visit) {
+          const assertUnchanged = () => {
+            assertCurrent();
+            const current2 = fs8.lstatSync(file, { bigint: true }), parentCurrent = fs8.lstatSync(parent, { bigint: true });
+            if (!current2.isFile() || current2.isSymbolicLink() || current2.nlink !== BigInt(1) || stamp(current2) !== stamp(before) || !parentCurrent.isDirectory() || parentCurrent.isSymbolicLink() || stamp(parentCurrent) !== stamp(parentBefore) || fs8.realpathSync(parent) !== parent) throw invalid2();
+          };
+          await visit(relative18, Buffer.concat(chunks, size), fileHash, assertUnchanged);
+          await checkpoint();
+          assertUnchanged();
+        }
+      } finally {
+        await handle.close();
+      }
+    }
+    if (stamp(await directory3(parent)) !== stamp(parentBefore)) throw invalid2();
+  };
+  assertCurrent();
+  await observe(runtime);
+  await checkpoint();
+  return {
+    hash: (0, import_crypto9.createHash)("sha256").update(JSON.stringify(rows)).digest("hex"),
+    contentHash: (0, import_crypto9.createHash)("sha256").update(JSON.stringify(contentRows)).digest("hex"),
+    files: files2,
+    bytes
+  };
+}
+var fs8, path10, import_crypto9, import_timers3, invalid2, CHUNK2, MAX_ENTRIES, MAX_FILE, MAX_BYTES, stamp;
+var init_page_history_evidence = __esm({
+  "page-history-evidence.ts"() {
+    fs8 = __toESM(require("fs"));
+    path10 = __toESM(require("path"));
+    import_crypto9 = require("crypto");
+    import_timers3 = require("timers");
+    invalid2 = () => new Error("Cannot inventory retained Page evidence; preserve originals and repeat inspection");
+    CHUNK2 = 64 * 1024;
+    MAX_ENTRIES = 512;
+    MAX_FILE = 16 * 1024 * 1024;
+    MAX_BYTES = 64 * 1024 * 1024;
+    stamp = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  }
+});
+
+// opencode-profile.ts
+function isOpenCodeTask(kind) {
+  return !kind || kind === "opencode" || kind === "opencode2";
+}
+function openCodeRunArgs(major, model, agent, forceModel = false) {
+  if (major === 2) return [
+    "run",
+    "--standalone",
+    "--print-logs",
+    "--log-level",
+    "info",
+    "--auto",
+    "--model",
+    model,
+    ...forceModel ? [] : ["--agent", agent]
+  ];
+  return [
+    "run",
+    "--print-logs",
+    "--log-level",
+    "INFO",
+    "--auto",
+    "-m",
+    model,
+    ...forceModel ? [] : ["--agent", agent],
+    "--dangerously-skip-permissions"
+  ];
+}
+function openCodeInteractiveArgs(major, model, agent, prompt) {
+  return [
+    ...major === 2 ? ["mini", "--standalone"] : [],
+    "-m",
+    model,
+    ...agent ? ["--agent", agent] : [],
+    "--prompt",
+    prompt
+  ];
+}
+var OPENCODE2_DEFAULTS;
+var init_opencode_profile = __esm({
+  "opencode-profile.ts"() {
+    OPENCODE2_DEFAULTS = Object.freeze({
+      opencode2Path: "opencode",
+      defaultOpencode2Model: "",
+      defaultOpencode2Agent: "build"
+    });
+  }
+});
+
+// execution-defaults.ts
+function effectiveExecutionSettings(settings, includeOpenCode2 = false) {
+  const effective = Object.fromEntries(Object.entries(EXECUTION_DEFAULTS).map(([key, value2]) => [key, settings[key] === void 0 ? value2 : settings[key]]));
+  if (includeOpenCode2) Object.assign(effective, Object.fromEntries(Object.entries(OPENCODE2_DEFAULTS).map(([key, value2]) => [key, settings[key] === void 0 ? value2 : settings[key]])));
+  return effective;
+}
+var EXECUTION_DEFAULTS;
+var init_execution_defaults = __esm({
+  "execution-defaults.ts"() {
+    init_opencode_profile();
+    EXECUTION_DEFAULTS = Object.freeze({
+      opencodePath: "opencode",
+      codexPath: "codex",
+      copilotPath: "copilot",
+      defaultCopilotModel: "",
+      defaultAiEngine: "opencode",
+      defaultModel: "",
+      defaultCodexModel: "",
+      defaultCodexReasoningEffort: "medium",
+      defaultAgent: "build",
+      workingDirectory: "",
+      cmdTemplate: '{opencode} run --model {model} -- "{prompt}"',
+      taskTimeoutSeconds: 7200,
+      defaultInteractiveTerminal: false,
+      linuxTerminal: ""
+    });
+  }
+});
+
+// execution-concurrency-settings.ts
+function validateConcurrency(item) {
+  if (item.concurrency !== void 0 && !["exclusive", "independent", "parallel"].includes(item.concurrency)) {
+    throw new Error("Invalid concurrency policy");
+  }
+}
+function concurrencySettings(settings) {
+  const defaultConcurrency = settings.defaultConcurrency === void 0 ? "parallel" : settings.defaultConcurrency;
+  validateConcurrency({ concurrency: defaultConcurrency });
+  const maxConcurrentExecutions = settings.maxConcurrentExecutions === void 0 ? 0 : settings.maxConcurrentExecutions;
+  if (!Number.isSafeInteger(maxConcurrentExecutions) || maxConcurrentExecutions < 0) {
+    throw new Error("Maximum simultaneous runs must be a whole number of zero or more");
+  }
+  return { defaultConcurrency, maxConcurrentExecutions };
+}
+var init_execution_concurrency_settings = __esm({
+  "execution-concurrency-settings.ts"() {
+  }
+});
+
+// workflow-routing.ts
+function workflowStepTransitions(steps, index) {
+  var _a;
+  const step = steps[index];
+  if (!step) throw new Error("Workflow step is absent");
+  if ((_a = step.transitions) == null ? void 0 : _a.length) return step.transitions;
+  const next = steps[index + 1];
+  if (!next) return [];
+  if (step.stepKind === "code" || step.stepKind === "delay") return [{ toStepId: next.id, mode: "default" }];
+  return [{ toStepId: next.id, mode: step.transitionMode || "default", evaluatePrompt: step.evaluatePrompt, forceContinue: step.forceContinue }];
+}
+function findWorkflowEntry(steps) {
+  if (!steps.length) return null;
+  const incoming = new Set(steps.flatMap((step) => (step.transitions || []).map((t) => t.toStepId)));
+  const candidates = steps.filter((step) => !incoming.has(step.id));
+  if (!candidates.length) return steps[0];
+  return candidates.sort((a, b) => {
+    var _a, _b, _c, _d;
+    return ((_b = (_a = a.position) == null ? void 0 : _a.x) != null ? _b : 0) - ((_d = (_c = b.position) == null ? void 0 : _c.x) != null ? _d : 0);
+  })[0];
+}
+function evaluateWorkflowCondition(expression, input, outputs) {
+  if (!expression || !expression.trim()) return false;
+  const sandbox = {
+    input: input || "",
+    outputs,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    Math,
+    Date,
+    RegExp,
+    console: { log: () => {
+    } }
+  };
+  const source = expression.trim().startsWith("return") ? `(function(){ ${expression} })()` : `(${expression})`;
+  return !!vm.runInNewContext(source, sandbox, { timeout: 500 });
+}
+async function resolveWorkflowTransition(steps, index, input, succeeded, transitions, outputs, host) {
+  var _a;
+  if (!(transitions == null ? void 0 : transitions.length)) {
+    const next = steps[index + 1];
+    return { nextStepId: (_a = next == null ? void 0 : next.id) != null ? _a : null, reason: next ? "linear" : "end" };
+  }
+  for (const transition of transitions) {
+    const target = steps.find((step) => step.id === transition.toStepId);
+    if (!target) continue;
+    if (transition.mode === "force" || transition.forceContinue) return { nextStepId: target.id, reason: "force" };
+    if (transition.mode === "default") {
+      if (succeeded) return { nextStepId: target.id, reason: "default" };
+    } else if (transition.mode === "eval") {
+      try {
+        const response = await host.evaluate(transition, target, input);
+        if (/\bYES\b/i.test(response) && !/\bNO\b/i.test(response)) return { nextStepId: target.id, reason: "eval:yes" };
+      } catch (error) {
+        host.onError("eval", error);
+      }
+    } else if (transition.mode === "conditional") {
+      try {
+        if (evaluateWorkflowCondition(transition.condition || "", input, outputs)) return { nextStepId: target.id, reason: "conditional:true" };
+      } catch (error) {
+        host.onError("condition", error);
+      }
+    }
+  }
+  return { nextStepId: null, reason: "no-match" };
+}
+var vm;
+var init_workflow_routing = __esm({
+  "workflow-routing.ts"() {
+    vm = __toESM(require("vm"));
+  }
+});
+
+// workflow-nesting.ts
+function validateNestedWorkflowExport(data) {
+  var _a;
+  if (!Array.isArray(data.workflows) || !data.workflows.some((w) => Array.isArray(w == null ? void 0 : w.steps) && w.steps.some((s) => (s == null ? void 0 : s.stepKind) === "workflow"))) return;
+  if (((_a = data.autoOCExport) == null ? void 0 : _a.schemaVersion) !== "1.7.0") throw new Error("Nested workflows require export schema 1.7.0");
+  const workflows = data.workflows.map((w) => {
+    var _a2;
+    return { ...w, id: w.exportId, steps: (_a2 = w.steps) == null ? void 0 : _a2.map((s) => ({ ...s, workflowId: s.workflowExportId })) };
+  });
+  if (workflows.some((w) => typeof w.id !== "string" || !w.id) || new Set(workflows.map((w) => w.id)).size !== workflows.length) throw new Error("Missing or duplicate workflow exportId");
+  const tasks = new Set((data.tasks || []).map((t) => t.exportId));
+  for (const w of workflows) {
+    workflowClosure(w, workflows);
+    for (const s of w.steps) if ((s.stepKind === "task" || !s.stepKind) && !tasks.has(s.taskExportId)) throw new Error("Missing referenced task in nested workflow package");
+  }
+}
+function workflowClosure(root, catalog = []) {
+  const found = /* @__PURE__ */ new Map();
+  let visits = 0;
+  const visit = (workflow, ancestors) => {
+    if (++visits > MAX_PLAN_STEPS) throw new Error(`Expanded workflow exceeds ${MAX_PLAN_STEPS} invocations`);
+    if (ancestors.includes(workflow.id)) throw new Error(`Workflow nesting cycle: ${[...ancestors, workflow.id].join(" -> ")}`);
+    if (ancestors.length >= MAX_WORKFLOW_DEPTH) throw new Error(`Workflow nesting exceeds ${MAX_WORKFLOW_DEPTH} levels`);
+    if (!workflow.id || !Array.isArray(workflow.steps) || !workflow.steps.length || workflow.steps.some((step) => !step || typeof step.id !== "string" || !step.id) || new Set(workflow.steps.map((step) => step.id)).size !== workflow.steps.length) throw new Error("Invalid workflow identity or steps");
+    for (const step of workflow.steps) {
+      if (step.stepKind !== "workflow") continue;
+      const matches = catalog.filter((item) => item.id === step.workflowId);
+      if (typeof step.workflowId !== "string" || !step.workflowId || matches.length !== 1) throw new Error(`Missing or ambiguous referenced workflow (${step.workflowId || step.id})`);
+      const child = matches[0];
+      visit(child, [...ancestors, workflow.id]);
+      found.set(child.id, child);
+    }
+  };
+  visit(root, []);
+  return [...found.values()];
+}
+function workflowExecutionPlan(definition) {
+  const root = definition.workflow;
+  const scopes = /* @__PURE__ */ new Map(), steps = [];
+  const used = new Set(root.steps.map((step) => step.id));
+  const internal = (parts) => {
+    let id3 = `@nested:${JSON.stringify(parts)}`;
+    while (used.has(id3)) id3 = "@" + id3;
+    used.add(id3);
+    return id3;
+  };
+  const expand = (workflow, path63, returnId, enterId, inheritedBranch = false) => {
+    var _a;
+    const ids = new Map(workflow.steps.map((step) => [step.id, path63.length ? internal([...path63, step.id]) : step.id]));
+    const entries2 = new Map(workflow.steps.map((step) => [step.id, step.stepKind === "workflow" ? internal([...path63, step.id, "enter"]) : ids.get(step.id)]));
+    for (const [index, source] of workflow.steps.entries()) {
+      const id3 = ids.get(source.id);
+      const scope = { workflow, path: path63, localId: source.id, rootStepId: path63[0] || source.id, returnId, enterId, handoffBranch: inheritedBranch || !!workflow.handoffBranch };
+      const transitions = workflowStepTransitions(workflow.steps, index).map((edge) => {
+        if (!entries2.has(edge.toStepId)) throw new Error("Workflow transition references a missing step");
+        return { ...edge, toStepId: entries2.get(edge.toStepId) };
+      });
+      if (source.stepKind === "workflow") {
+        const child = (_a = definition.workflows) == null ? void 0 : _a.find((item) => item.id === source.workflowId);
+        if (!child) throw new Error("Referenced workflow is unavailable");
+        const entryId = entries2.get(source.id);
+        scopes.set(entryId, { ...scope, boundary: "enter" });
+        const entryStep = { id: entryId, stepKind: "workflow", transitions: [] };
+        steps.push(entryStep);
+        const childEntry = expand(child, [...path63, source.id], id3, entryId, scope.handoffBranch);
+        entryStep.transitions = [{ toStepId: childEntry, mode: "default" }];
+        scopes.set(id3, { ...scope, boundary: "return" });
+      } else scopes.set(id3, scope);
+      steps.push({ ...source, id: id3, transitions });
+      if (steps.length > MAX_PLAN_STEPS) throw new Error(`Expanded workflow exceeds ${MAX_PLAN_STEPS} steps`);
+    }
+    return entries2.get(findWorkflowEntry(workflow.steps).id);
+  };
+  const entry = expand(root, []);
+  return { steps, entry, scopes };
+}
+function workflowStepContext(plan, stepId, state) {
+  var _a, _b;
+  const scope = plan.scopes.get(stepId);
+  let start = 0;
+  if (scope.enterId) {
+    for (let i = state.steps.length - 1; i >= 0; i--) if (state.steps[i].stepId === scope.enterId) {
+      start = i + 1;
+      break;
+    }
+  }
+  const outputs = /* @__PURE__ */ Object.create(null);
+  let previous;
+  for (const item of state.steps.slice(start)) {
+    const known = plan.scopes.get(item.stepId);
+    if (item.status === "in_flight" || !known || known.boundary === "enter" || JSON.stringify(known.path) !== JSON.stringify(scope.path)) continue;
+    outputs[known.localId] = item.output || "";
+    previous = { stepId: known.localId, output: item.output || "" };
+  }
+  const input = (_b = previous == null ? void 0 : previous.output) != null ? _b : scope.enterId ? ((_a = state.steps[start - 1]) == null ? void 0 : _a.output) || "" : "";
+  return { scope, outputs, input, previous: previous || (scope.enterId ? { stepId: "workflow input", output: input } : void 0) };
+}
+function workflowPlanNext(plan, stepId, next) {
+  var _a;
+  return next || ((_a = plan.scopes.get(stepId)) == null ? void 0 : _a.returnId) || null;
+}
+var MAX_WORKFLOW_DEPTH, MAX_PLAN_STEPS;
+var init_workflow_nesting = __esm({
+  "workflow-nesting.ts"() {
+    init_workflow_routing();
+    MAX_WORKFLOW_DEPTH = 16;
+    MAX_PLAN_STEPS = 1e4;
+  }
+});
+
+// workflow-definition.ts
+function withoutRuntime(value2) {
+  return Object.fromEntries(Object.entries(value2).filter(([key]) => !runtimeFields.has(key)));
+}
+function canonical(value2) {
+  if (Array.isArray(value2)) return value2.map(canonical);
+  if (value2 && typeof value2 === "object") return Object.fromEntries(Object.keys(value2).sort().filter((key) => value2[key] !== void 0).map((key) => [key, canonical(value2[key])]));
+  return value2;
+}
+function freeze(value2) {
+  if (value2 && typeof value2 === "object") {
+    Object.values(value2).forEach(freeze);
+    Object.freeze(value2);
+  }
+  return value2;
+}
+function definitionPayload(workflow, tasks, settings) {
+  if (!workflow.id || !workflow.steps.length || new Set(workflow.steps.map((s) => s.id)).size !== workflow.steps.length) throw new Error("Invalid workflow identity or steps");
+  const children = workflow.steps.some((s) => s.stepKind === "workflow") ? workflowClosure(workflow, settings.workflows || []) : [];
+  const refs = [...new Set([workflow, ...children].flatMap((w) => w.steps).filter((s) => s.stepKind === "task" || !s.stepKind && s.taskId).map((s) => s.taskId))];
+  const selected = refs.map((id3) => {
+    const matches = tasks.filter((t) => t.id === id3);
+    if (!id3 || matches.length !== 1) throw new Error("Missing or ambiguous referenced task");
+    return withoutRuntime(matches[0]);
+  });
+  const usesOpenCode2 = selected.some((task) => task.taskKind === "opencode2" || task.taskKind === "cli" && task.cliProvider === "opencode2") || settings.defaultAiEngine === "opencode2";
+  const effectiveSettings = effectiveExecutionSettings(settings, usesOpenCode2);
+  if (selected.some((task) => task.taskKind === "cli" && task.cliProvider === "claude")) effectiveSettings.claudePath = settings.claudePath || "claude";
+  const clean2 = (w) => ({ ...withoutRuntime(w), steps: w.steps.map((s) => withoutRuntime(s)) });
+  return canonical({ workflow: clean2(workflow), ...children.length ? { workflows: children.map(clean2) } : {}, tasks: selected, settings: effectiveSettings });
+}
+function withAvailability(payload, workflow, tasks, catalog = []) {
+  return {
+    ...payload,
+    ...payload.workflows ? { workflows: payload.workflows.map((child) => withAvailability({ workflow: child, tasks: [] }, catalog.find((w) => w.id === child.id), [], []).workflow) } : {},
+    workflow: {
+      ...payload.workflow,
+      ...workflow.disabled !== void 0 ? { disabled: workflow.disabled } : {},
+      steps: payload.workflow.steps.map((step) => {
+        const source = workflow.steps.find((item) => item.id === step.id);
+        return { ...step, ...(source == null ? void 0 : source.disabled) !== void 0 ? { disabled: source.disabled } : {} };
+      })
+    },
+    tasks: payload.tasks.map((task) => {
+      const source = tasks.find((item) => item.id === task.id);
+      return { ...task, ...(source == null ? void 0 : source.disabled) !== void 0 ? { disabled: source.disabled } : {} };
+    })
+  };
+}
+function prepareWorkflowDefinition(workflow, tasks, settings) {
+  const payload = definitionPayload(workflow, tasks, settings);
+  const digest7 = (0, import_crypto10.createHash)("sha256");
+  for (const part of encodeCapturedJson(captureJsonStructure(payload, 0))) digest7.update(part, "utf8");
+  const hash4 = digest7.digest("hex");
+  return freeze({ ...withAvailability(payload, workflow, tasks, settings.workflows), hash: hash4, admissionSettings: concurrencySettings(settings) });
+}
+async function prepareWorkflowDefinitionAsync(workflow, tasks, settings) {
+  const payload = freeze(definitionPayload(workflow, tasks, settings));
+  const availablePayload = freeze(withAvailability(payload, workflow, tasks, settings.workflows));
+  const admissionSettings = Object.freeze(concurrencySettings(settings));
+  const captured = captureJsonStructure(payload, 0), digest7 = (0, import_crypto10.createHash)("sha256");
+  await new Promise((resolve23) => (0, import_timers4.setImmediate)(resolve23));
+  let deadline = import_perf_hooks4.performance.now() + 4;
+  for (const part of encodeCapturedJson(captured)) {
+    digest7.update(part, "utf8");
+    if (import_perf_hooks4.performance.now() >= deadline) {
+      await new Promise((resolve23) => (0, import_timers4.setImmediate)(resolve23));
+      deadline = import_perf_hooks4.performance.now() + 4;
+    }
+  }
+  return Object.freeze({ ...availablePayload, hash: digest7.digest("hex"), admissionSettings });
+}
+var import_crypto10, import_timers4, import_perf_hooks4, runtimeFields;
+var init_workflow_definition = __esm({
+  "workflow-definition.ts"() {
+    import_crypto10 = require("crypto");
+    init_execution_defaults();
+    init_cooperative_json();
+    import_timers4 = require("timers");
+    import_perf_hooks4 = require("perf_hooks");
+    init_execution_concurrency_settings();
+    init_workflow_nesting();
+    runtimeFields = /* @__PURE__ */ new Set(["disabled", "codeExecution", "status", "lastRun", "output", "createdAt", "currentStep", "lastCodexThreadId", "lastCodexTurnId", "pendingCodexApproval", "runtimeExecution", "legacyExecution"]);
+  }
+});
+
+// workflow-stop.ts
+function validateStopRequest(value2, runId2) {
+  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || value2.runId !== runId2 || typeof value2.requestId !== "string" || !/^[a-f0-9-]+$/.test(value2.requestId)) throw new Error("Invalid stop request identity");
+  return value2.requestId;
+}
+function readStopRequest(directory3, runId2) {
+  if (!/^[a-zA-Z0-9-]+$/.test(runId2)) throw new Error("Invalid execution identity");
+  const file = path11.join(directory3, runId2 + ".stop.json");
+  try {
+    const stat = fs9.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Invalid stop request file");
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  let value2;
+  try {
+    value2 = JSON.parse(fs9.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error("Invalid stop request");
+  }
+  return validateStopRequest(value2, runId2);
+}
+var fs9, path11, import_crypto11;
+var init_workflow_stop = __esm({
+  "workflow-stop.ts"() {
+    fs9 = __toESM(require("fs"));
+    path11 = __toESM(require("path"));
+    init_page_history_barrier();
+    import_crypto11 = require("crypto");
+    init_execution_journal();
+    init_settings_writer();
+  }
+});
+
+// page-history-semantics.ts
+async function observePageHistoryRotationEvidence(runtime, selectedRunIds, assertCurrent, catalog) {
+  let ownerFailed = false, ownerError;
+  const check = () => {
+    try {
+      assertCurrent();
+    } catch (error) {
+      ownerFailed = true;
+      ownerError = error;
+      throw error;
+    }
+  };
+  try {
+    check();
+    if (!Array.isArray(selectedRunIds) || !selectedRunIds.length) throw invalid3();
+    if (!catalog || !Array.isArray(catalog.workflows) || !Array.isArray(catalog.tasks)) throw invalid3();
+    if (catalog.workflows.length > 128 || catalog.tasks.length > 512) refuseRotation("ROTATION_INVENTORY_INCOMPLETE");
+    const captured = captureJsonStructure(catalog), retained = cloneCapturedJson(captured);
+    const identities = /* @__PURE__ */ new Set();
+    for (const workflow of retained.workflows) {
+      if (!workflow || typeof workflow.id !== "string" || !workflow.id || !Array.isArray(workflow.steps)) throw invalid3();
+      if (identities.has(workflow.id)) refuseRotation("ROTATION_DEFINITION_AMBIGUOUS");
+      identities.add(workflow.id);
+    }
+    const taskIdentities = /* @__PURE__ */ new Set();
+    for (const task of retained.tasks) {
+      if (!task || typeof task.id !== "string" || !task.id) throw invalid3();
+      if (taskIdentities.has(task.id)) refuseRotation("ROTATION_DEFINITION_AMBIGUOUS");
+      taskIdentities.add(task.id);
+    }
+    const current = () => {
+      check();
+      if (!matchesJsonStructure(catalog, captured)) throw invalid3();
+    };
+    const result = await observeSemantics(runtime, selectedRunIds, current, retained, true);
+    const streams = /* @__PURE__ */ new Map();
+    for (const id3 of selectedRunIds) {
+      const state = result.states.get(id3);
+      if (!(state == null ? void 0 : state.disposition) || state.disposition.runtimeDirectory === runtime || state.abandonment || state.workflowId.startsWith("@")) throw invalid3();
+      if (streams.has(state.workflowId) && streams.get(state.workflowId) !== state.definitionHash)
+        refuseRotation("ROTATION_STREAM_CHANGED");
+      streams.set(state.workflowId, state.definitionHash);
+    }
+    const closure = [...result.states.values()].filter((state) => streams.has(state.workflowId) || [...streams.values()].includes(state.definitionHash));
+    const known = (value2, keys2) => {
+      if (Object.keys(value2).some((key) => !keys2.includes(key))) throw invalid3();
+    };
+    for (const state of closure) {
+      if (streams.get(state.workflowId) !== state.definitionHash) refuseRotation("ROTATION_STREAM_CHANGED");
+      known(state, [
+        "schemaVersion",
+        "runId",
+        "workflowId",
+        "definitionHash",
+        "revision",
+        "createdAt",
+        "historyPolicy",
+        "phase",
+        "disposition",
+        "abandonment",
+        "nextStepId",
+        "steps"
+      ]);
+      if (state.historyPolicy) known(state.historyPolicy, [
+        "schemaVersion",
+        "retainResolvedExecutions",
+        "vault",
+        "installationDirectory",
+        "runtimeDirectory",
+        "vaultIdentity",
+        "installationIdentity",
+        "runtimeIdentity"
+      ]);
+      if (state.disposition) known(state.disposition, [
+        "at",
+        "reason",
+        "outcome",
+        "acknowledgedUnknownEffects",
+        "previousRevision",
+        "snapshot",
+        "snapshotHash",
+        "vault",
+        "installationDirectory",
+        "runtimeDirectory",
+        "vaultIdentity",
+        "installationIdentity",
+        "runtimeIdentity",
+        "workflowId",
+        "runId",
+        "definitionHash",
+        "causes"
+      ]);
+      for (const step of state.steps) {
+        known(step, [
+          "stepId",
+          "status",
+          "output",
+          "startedAt",
+          "finishedAt",
+          "codexThreadId",
+          "codexTurnId",
+          "branch",
+          "result",
+          "evaluations",
+          "approval"
+        ]);
+        if (step.result) known(step.result, ["succeeded", "output", "cancelled"]);
+        if (step.branch) known(step.branch, ["directory", "name"]);
+        if (step.approval) known(step.approval, ["token", "ownerToken", "requestId", "kind", "summary"]);
+        for (const evaluation of step.evaluations || []) known(evaluation, ["key", "status", "output"]);
+      }
+      if (!selectedRunIds.includes(state.runId) && (state.phase !== "completed" || state.disposition || state.abandonment || checkpointUncertainties(state).length))
+        refuseRotation("ROTATION_SUCCESSOR_UNRESOLVED");
+    }
+    const prepared = /* @__PURE__ */ new Map();
+    for (const workflow of retained.workflows) {
+      current();
+      const definition = await prepareWorkflowDefinitionAsync(workflow, retained.tasks, retained);
+      current();
+      prepared.set(workflow.id, definition.hash);
+    }
+    for (const [identity3, hash4] of streams) {
+      if (prepared.has(identity3)) refuseRotation(prepared.get(identity3) === hash4 ? "ROTATION_DEFINITION_PRESENT" : "ROTATION_DEFINITION_CHANGED");
+      if ([...prepared.values()].includes(hash4)) refuseRotation("ROTATION_DEFINITION_AMBIGUOUS");
+    }
+    if (closure.some((state) => result.runs.find((run2) => run2.runId === state.runId).frozenDefinitionVerified))
+      refuseRotation("ROTATION_DEFINITION_PRESENT");
+    const closureRunIds = closure.map((state) => state.runId).sort();
+    const runs2 = result.runs.map((run2) => ({ ...run2, ...closureRunIds.includes(run2.runId) ? { definitionAvailability: "absent" } : {} }));
+    const assertUnchanged = () => {
+      current();
+      result.assertUnchanged();
+    };
+    assertUnchanged();
+    return {
+      ...result,
+      runs: runs2,
+      closureRunIds,
+      assertUnchanged,
+      hash: (0, import_crypto12.createHash)("sha256").update(JSON.stringify(["absent-main-rotation-v1", result.hash, closureRunIds, runs2])).digest("hex")
+    };
+  } catch (error) {
+    if (ownerFailed) throw ownerError;
+    if (error instanceof RotationEvidenceError) throw error;
+    return refuseRotation("ROTATION_EVIDENCE_INVALID");
+  }
+}
+async function observePageHistorySemantics(runtime, selectedRunIds, assertCurrent, catalog) {
+  return observeSemantics(runtime, selectedRunIds, assertCurrent, catalog, false);
+}
+async function observeSemantics(runtime, selectedRunIds, assertCurrent, catalog, rotation) {
+  var _a, _b, _c;
+  let ownerError, ownerFailed = false;
+  const check = () => {
+    try {
+      assertCurrent();
+    } catch (error) {
+      ownerFailed = true;
+      ownerError = error;
+      throw error;
+    }
+  };
+  const checked = async (operation) => {
+    check();
+    const result = await operation();
+    check();
+    return result;
+  };
+  try {
+    check();
+    if (!Array.isArray(selectedRunIds) || selectedRunIds.length > 128 || selectedRunIds.some((id3) => typeof id3 !== "string" || !runPattern.test(id3)) || new Set(selectedRunIds).size !== selectedRunIds.length) throw invalid3();
+    const selected = new Set(selectedRunIds);
+    const captured = catalog === void 0 ? void 0 : captureJsonStructure(catalog);
+    const retainedCatalog = captured ? cloneCapturedJson(captured) : void 0;
+    const catalogHash = retainedCatalog === void 0 ? void 0 : await checked(() => hashJsonCooperatively(retainedCatalog));
+    const assertCatalog = () => {
+      if (captured && !matchesJsonStructure(catalog, captured)) throw invalid3();
+    };
+    const assertions = [];
+    const states = /* @__PURE__ */ new Map(), snapshots = /* @__PURE__ */ new Map();
+    const stops = /* @__PURE__ */ new Set();
+    const definitions = /* @__PURE__ */ new Map();
+    const evidence = await checked(() => observePageHistoryEvidence(runtime, check, async (relative18, bytes, hash5, assertUnchanged2) => {
+      assertions.push(assertUnchanged2);
+      if (bytes === null) return;
+      const parts = relative18.split(path12.sep);
+      if (parts[0] === "page-requests") return;
+      const value2 = await checked(() => parseCooperatively(new import_util3.TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      if (parts.length === 1) {
+        if (relative18.endsWith(".stop.json")) {
+          const id4 = relative18.slice(0, -10);
+          if (!runPattern.test(id4) || !value2 || Object.keys(value2).some((key) => !["schemaVersion", "runId", "requestId"].includes(key))) throw invalid3();
+          validateStopRequest(value2, id4);
+          stops.add(id4);
+          return;
+        }
+        validateExecutionCheckpoint(value2);
+        if (!runPattern.test(value2.runId)) throw invalid3();
+        if (relative18.endsWith(".snapshot")) {
+          snapshots.set(relative18, { value: value2, hash: hash5 });
+          return;
+        }
+        if (relative18 !== value2.runId + ".json" || states.size >= 128) throw invalid3();
+        states.set(value2.runId, value2);
+        return;
+      }
+      if (parts.length !== 2 || parts[0] !== "page-definitions" || !parts[1].endsWith(".json")) throw invalid3();
+      const id3 = parts[1].slice(0, -5), saved = value2 == null ? void 0 : value2.definition;
+      if (!runPattern.test(id3) || !saved || !Array.isArray(saved.tasks) || !saved.settings) throw invalid3();
+      const definition = await checked(() => prepareWorkflowDefinitionAsync(saved.workflow, saved.tasks, { ...saved.settings, workflows: saved.workflows }));
+      if (saved.hash !== definition.hash) throw invalid3();
+      definitions.set(id3, {
+        hash: definition.hash,
+        workflowId: definition.workflow.id,
+        pageId: value2.pageId,
+        sourceId: value2.sourceId,
+        task: value2.task,
+        pageIdentity: value2.pageIdentity,
+        workPage: definition.workflow.workPage
+      });
+    }));
+    const usedSnapshots = /* @__PURE__ */ new Set(), runs2 = [];
+    for (const [id3, state] of [...states].sort(([a], [b]) => a.localeCompare(b))) {
+      await checked(() => new Promise((resolve23) => (0, import_timers5.setImmediate)(resolve23)));
+      for (const kind of ["abandonment", "disposition"]) {
+        const decision = state[kind];
+        if (!decision) continue;
+        const snapshot2 = snapshots.get(decision.snapshot);
+        if (!snapshot2 || usedSnapshots.has(decision.snapshot) || kind === "disposition" && snapshot2.hash !== state.disposition.snapshotHash) throw invalid3();
+        assertCheckpointSnapshot(state, kind, snapshot2.value);
+        usedSnapshots.add(decision.snapshot);
+      }
+      const frozen = definitions.get(id3);
+      let definitionProof = frozen ? "frozen" : "unverified";
+      if (selected.has(id3) && !frozen && !rotation) {
+        if (!state.disposition || state.disposition.runtimeDirectory === runtime || state.workflowId.startsWith("@") || !retainedCatalog || !Array.isArray(retainedCatalog.workflows) || !Array.isArray(retainedCatalog.tasks)) throw invalid3();
+        const matches = retainedCatalog.workflows.filter((workflow2) => workflow2.id === state.workflowId);
+        if (matches.length !== 1) throw invalid3();
+        const definition = await checked(() => prepareWorkflowDefinitionAsync(matches[0], retainedCatalog.tasks, retainedCatalog));
+        const workflow = definition.workflow, step = workflow.steps[0];
+        if (definition.hash !== state.definitionHash || definition.tasks.length || ((_a = definition.workflows) == null ? void 0 : _a.length) || Object.keys(workflow).some((key) => !["id", "name", "description", "scheduleType", "steps", "disabled"].includes(key)) || workflow.scheduleType !== void 0 && workflow.scheduleType !== "manual" || workflow.steps.length !== 1 || !step || step.stepKind !== "delay" || Object.keys(step).some((key) => !["id", "stepKind", "delayValue", "delayUnit", "disabled"].includes(key)) || !Number.isFinite(step.delayValue) || step.delayValue < 0 || !["seconds", "minutes", "hours"].includes(step.delayUnit)) throw invalid3();
+        definitionProof = "catalog_hash";
+      }
+      if (frozen) {
+        if (frozen.hash !== state.definitionHash || frozen.workflowId !== state.workflowId) throw invalid3();
+        const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+        if (match ? frozen.pageId !== match[1] || frozen.sourceId !== match[3] || frozen.task !== (match[2] === "task") || ((_b = frozen.workPage) == null ? void 0 : _b.id) !== match[1] || frozen.pageIdentity !== ((_c = frozen.workPage) == null ? void 0 : _c.identity) : [frozen.pageId, frozen.sourceId, frozen.task, frozen.pageIdentity, frozen.workPage].some((value2) => value2 !== void 0)) throw invalid3();
+      }
+      const unknown = !!state.disposition || !!state.abandonment;
+      const classification = state.disposition && state.disposition.runtimeDirectory !== runtime ? "foreign_unknown" : unknown ? "local_unknown" : ["ready", "in_flight"].includes(state.phase) || checkpointUncertainties(state).length ? "unresolved" : "resolved";
+      runs2.push({ runId: id3, selected: selected.has(id3), definitionHash: state.definitionHash, frozenDefinitionVerified: !!frozen, definitionProof, classification });
+    }
+    if (usedSnapshots.size !== snapshots.size || [...definitions.keys()].some((id3) => !states.has(id3)) || [...stops].some((id3) => !states.has(id3)) || [...selected].some((id3) => !states.has(id3))) throw invalid3();
+    const final = await checked(() => observePageHistoryEvidence(runtime, check));
+    if (final.hash !== evidence.hash) throw invalid3();
+    const assertUnchanged = () => {
+      check();
+      assertCatalog();
+      for (const assert of assertions) assert();
+      check();
+    };
+    assertUnchanged();
+    const hash4 = (0, import_crypto12.createHash)("sha256").update(JSON.stringify([evidence.hash, [...selected].sort(), runs2, catalogHash])).digest("hex");
+    check();
+    return { authorizesCreation: false, hash: hash4, evidenceHash: evidence.hash, contentHash: evidence.contentHash, ...catalogHash ? { catalogHash } : {}, runs: runs2, states, assertUnchanged };
+  } catch (e) {
+    if (ownerFailed) throw ownerError;
+    throw invalid3();
+  }
+}
+var path12, import_crypto12, import_util3, import_timers5, invalid3, runPattern, RotationEvidenceError, refuseRotation;
+var init_page_history_semantics = __esm({
+  "page-history-semantics.ts"() {
+    path12 = __toESM(require("path"));
+    import_crypto12 = require("crypto");
+    import_util3 = require("util");
+    import_timers5 = require("timers");
+    init_page_history_evidence();
+    init_cooperative_json();
+    init_execution_journal();
+    init_workflow_definition();
+    init_workflow_stop();
+    invalid3 = () => new Error("Cannot validate retained Page history; preserve originals and inspect evidence");
+    runPattern = /^[a-zA-Z0-9-]{1,80}$/;
+    RotationEvidenceError = class extends Error {
+      constructor(reason) {
+        super("Cannot validate retained Page history; preserve originals and inspect evidence");
+        this.reason = reason;
+      }
+    };
+    refuseRotation = (reason) => {
+      throw new RotationEvidenceError(reason);
+    };
+  }
+});
+
+// page-history-source.ts
+function directoryIdentity2(directory3) {
+  const stat = fs10.lstatSync(directory3);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || physicalPath(directory3) !== directory3) deny("SOURCE_EVIDENCE_INVALID");
+  return digest(JSON.stringify([directory3, stat.dev, stat.ino]));
+}
+function receiptSnapshot(runtime) {
+  directoryIdentity2(runtime);
+  const directory3 = path13.join(runtime, "page-requests");
+  directoryIdentity2(directory3);
+  const names4 = fs10.readdirSync(directory3).sort();
+  let total = 0;
+  if (names4.length > 512) deny("SOURCE_EVIDENCE_INVALID");
+  const files2 = /* @__PURE__ */ new Map();
+  const rows = names4.map((name) => {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) deny("SOURCE_EVIDENCE_INVALID");
+    const file = path13.join(directory3, name), stat = fs10.lstatSync(file);
+    total += stat.size;
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2e5 || total > 16 * 1024 * 1024) deny("SOURCE_EVIDENCE_INVALID");
+    const hash4 = digest(fs10.readFileSync(file));
+    files2.set(name, hash4);
+    return [name, hash4];
+  });
+  return { hash: digest(JSON.stringify(rows)), files: files2 };
+}
+async function inspectPageHistorySource(vault, requestId2, options = {}) {
+  var _a;
+  try {
+    const assertCurrent = () => {
+      var _a2;
+      try {
+        (_a2 = options.assertCurrent) == null ? void 0 : _a2.call(options);
+      } catch (e) {
+        deny("SOURCE_OWNER_CHANGED");
+      }
+    };
+    const checked = async (action2) => {
+      assertCurrent();
+      const result = await action2();
+      assertCurrent();
+      return result;
+    };
+    const probe = (directory3, args) => checked(() => gitIn(directory3, args));
+    const observeEvidence = (runtime2) => checked(() => observePageHistoryEvidence(runtime2, assertCurrent));
+    assertCurrent();
+    const location = resolveInstalledWorkflowLocation(vault, options.installationDirectory), runtime = location.runtimeDirectory;
+    const installationHash = digest(JSON.stringify([directoryIdentity2(location.vault), directoryIdentity2(location.installationDirectory), directoryIdentity2(runtime)]));
+    const pending = () => [".write-lock", ".write-intent"].some((suffix) => present(location.configurationFile + suffix)) || fs10.readdirSync(location.installationDirectory).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp")) || fs10.readdirSync(runtime).some((name) => name.endsWith(".tmp") || name.endsWith(".write-lock") || ["update-pending.json", "lease-recovery.lock"].includes(name));
+    if (pending()) deny("SOURCE_PENDING_WRITE");
+    const evidence = await observeEvidence(runtime);
+    const receipts = receiptSnapshot(runtime), receiptsHash = receipts.hash, records = readPageCreationRecords(runtime);
+    const record = records.find((item) => item.requestId === requestId2);
+    if (!record || record.stage !== "blocked" || record.errorCode !== "PAGE_HISTORY_IDENTITY_UNPROVEN" || record.request.mode !== "create" || record.page !== void 0 || record.registered !== void 0 && record.registered !== false || record.preparedEnvironment !== void 0 || record.launchRunId !== void 0 || record.launchPhase !== void 0 || record.registrationOnly !== void 0 || record.recoveryHistory !== void 0 || record.diagnostic !== void 0) deny("SOURCE_NOT_PRE_GIT");
+    const source = record, request2 = source.request;
+    const semantics = await checked(() => observePageHistorySemantics(runtime, [], assertCurrent)), journalsHash = semantics.hash;
+    for (const state of semantics.states.values()) {
+      if (state.workflowId.startsWith("@page:" + source.pageId + ":")) deny("SOURCE_EFFECT_PRESENT");
+    }
+    for (const id3 of source.waitForRuns) {
+      const parent = semantics.states.get(id3);
+      if (!parent) deny("SOURCE_EVIDENCE_INVALID");
+      if (parent.phase !== "completed" || checkpointUncertainties(parent).length) deny("SOURCE_DEPENDENCY");
+    }
+    const configStat = fs10.lstatSync(location.configurationFile);
+    if (configStat.nlink !== 1 || configStat.size > 64 * 1024 * 1024) deny("SOURCE_EVIDENCE_INVALID");
+    const text3 = await checked(() => readSettingsTextAsync(location.configurationFile));
+    if (text3 === null) deny("SOURCE_EVIDENCE_INVALID");
+    const settings = await checked(() => parseCooperatively(text3));
+    validateWorkPages(settings);
+    const catalogHash = await checked(() => hashTextCooperatively(text3));
+    const pages = [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)];
+    if (pages.some((page) => page.id === source.pageId) || ((_a = settings.pageRuns) == null ? void 0 : _a.some((row) => row.pageId === source.pageId))) deny("SOURCE_EFFECT_PRESENT");
+    const observeGit = async () => {
+      try {
+        const repository = physicalPath(request2.repository);
+        if (physicalPath(await probe(repository, ["rev-parse", "--show-toplevel"])) !== repository) deny("SOURCE_GIT_UNAVAILABLE");
+        const common = physicalPath(path13.resolve(repository, await probe(repository, ["rev-parse", "--git-common-dir"])));
+        const repositoryHash = digest(JSON.stringify([directoryIdentity2(repository), directoryIdentity2(common)]));
+        await probe(repository, ["check-ref-format", "--branch", request2.branch]);
+        const baseCommit = await probe(repository, ["rev-parse", "--verify", "--end-of-options", request2.base + "^{commit}"]);
+        if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) deny("SOURCE_GIT_UNAVAILABLE");
+        const refs = await probe(repository, ["for-each-ref", "--format=%(refname)%00%(objectname)"]);
+        const worktrees = await probe(repository, ["worktree", "list", "--porcelain", "-z"]);
+        if (refs.split("\n").some((line) => line.split("\0")[0] === "refs/heads/" + request2.branch) || worktrees.split("\0").some((field) => field === "branch refs/heads/" + request2.branch)) deny("SOURCE_EFFECT_PRESENT");
+        let destination = repository;
+        for (const part of [...WORKTREE_FOLDER.split("/"), source.pageId]) {
+          destination = path13.join(destination, part);
+          if (present(destination)) {
+            if (part === source.pageId) deny("SOURCE_EFFECT_PRESENT");
+            directoryIdentity2(destination);
+          }
+        }
+        return { repository, repositoryHash, baseCommit, gitHash: digest(JSON.stringify([repositoryHash, baseCommit, refs, worktrees])) };
+      } catch (error) {
+        if (error instanceof SourceBlocked) throw error;
+        return deny("SOURCE_GIT_UNAVAILABLE");
+      }
+    };
+    const git3 = await observeGit();
+    for (const other of records) {
+      if (other.requestId === source.requestId) continue;
+      if (other.pageId === source.pageId || request2.requirementId && other.request.requirementId === request2.requirementId) deny("SOURCE_RECEIPT_CONFLICT");
+      if (other.request.mode === "create" && other.request.branch === request2.branch) {
+        try {
+          const repository = physicalPath(other.request.repository);
+          const common = physicalPath(path13.resolve(repository, await probe(repository, ["rev-parse", "--git-common-dir"])));
+          const identity3 = digest(JSON.stringify([directoryIdentity2(git3.repository), directoryIdentity2(common)]));
+          if (identity3 === git3.repositoryHash) deny("SOURCE_RECEIPT_CONFLICT");
+        } catch (error) {
+          if (error instanceof SourceBlocked) throw error;
+          deny("SOURCE_EVIDENCE_INVALID");
+        }
+      }
+    }
+    const finalCatalogHash = await checked(() => settingsFingerprint(location.configurationFile));
+    const finalGit = await observeGit();
+    const finalEvidence = await observeEvidence(runtime);
+    if (pending()) deny("SOURCE_PENDING_WRITE");
+    const finalConfig = fs10.lstatSync(location.configurationFile);
+    if (!finalConfig.isFile() || finalConfig.isSymbolicLink() || finalConfig.nlink !== 1 || finalConfig.size > 64 * 1024 * 1024) deny("SOURCE_EVIDENCE_INVALID");
+    const currentCatalogHash = await checked(() => settingsFingerprint(location.configurationFile));
+    if (pending()) deny("SOURCE_PENDING_WRITE");
+    try {
+      semantics.assertUnchanged();
+    } catch (error) {
+      if (error instanceof SourceBlocked) throw error;
+      deny("SOURCE_OBSERVATION_CHANGED");
+    }
+    if (finalCatalogHash !== catalogHash || currentCatalogHash !== catalogHash || receiptSnapshot(runtime).hash !== receiptsHash || finalEvidence.hash !== semantics.evidenceHash || finalEvidence.hash !== evidence.hash || finalGit.gitHash !== git3.gitHash || installationHash !== digest(JSON.stringify([directoryIdentity2(location.vault), directoryIdentity2(location.installationDirectory), directoryIdentity2(runtime)])))
+      deny("SOURCE_OBSERVATION_CHANGED");
+    assertCurrent();
+    return { schemaVersion: 1, status: "verified_pre_git", authorizesCreation: false, proof: {
+      requestId: source.requestId,
+      requestHash: source.requestHash,
+      pageId: source.pageId,
+      ...request2.requirementId ? { requirementId: request2.requirementId } : {},
+      ...request2.requirementText !== void 0 ? { requirementTextHash: digest(request2.requirementText) } : {},
+      installationHash,
+      repositoryHash: git3.repositoryHash,
+      catalogHash,
+      receiptsHash,
+      receiptHash: receipts.files.get(digest(source.requestId) + ".json"),
+      gitHash: git3.gitHash,
+      baseCommit: git3.baseCommit,
+      journalsHash,
+      evidenceHash: evidence.hash
+    } };
+  } catch (error) {
+    const reason = error instanceof SourceBlocked ? error.reason : "SOURCE_EVIDENCE_INVALID";
+    return { schemaVersion: 1, status: "blocked", authorizesCreation: false, reason, nextAction: actions[reason] };
+  }
+}
+var fs10, path13, import_crypto13, actions, digest, SourceBlocked, deny, present;
+var init_page_history_source = __esm({
+  "page-history-source.ts"() {
+    fs10 = __toESM(require("fs"));
+    path13 = __toESM(require("path"));
+    import_crypto13 = require("crypto");
+    init_installed_workflow_location();
+    init_page_creation();
+    init_path_identity();
+    init_settings_writer();
+    init_work_pages();
+    init_execution_journal();
+    init_page_history_evidence();
+    init_page_history_semantics();
+    init_cooperative_json();
+    actions = {
+      SOURCE_NOT_PRE_GIT: "Inspect the original request through its existing inspection/recovery route; do not replay it.",
+      SOURCE_EFFECT_PRESENT: "Inspect retained Page and Git effects before any continuation; do not remove them.",
+      SOURCE_RECEIPT_CONFLICT: "Inspect the conflicting retained creation request; a new ID cannot replace it.",
+      SOURCE_PENDING_WRITE: "Use the supported interrupted-write or update inspection procedure before retrying.",
+      SOURCE_EVIDENCE_INVALID: "Preserve the source evidence and inspect its integrity before any continuation.",
+      SOURCE_GIT_UNAVAILABLE: "Restore verifiable access to the original local repository before review.",
+      SOURCE_DEPENDENCY: "Inspect the original parent execution; continuation requires verified successful parents.",
+      SOURCE_OBSERVATION_CHANGED: "Repeat read-only inspection after the source stops changing; do not apply this observation.",
+      SOURCE_OWNER_CHANGED: "Repeat review under the current idle owner; this observation cannot authorize continuation."
+    };
+    digest = (value2) => (0, import_crypto13.createHash)("sha256").update(value2).digest("hex");
+    SourceBlocked = class extends Error {
+      constructor(reason) {
+        super(reason);
+        this.reason = reason;
+      }
+    };
+    deny = (reason) => {
+      throw new SourceBlocked(reason);
+    };
+    present = (file) => {
+      try {
+        fs10.lstatSync(file);
+        return true;
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      }
+    };
+  }
+});
+
+// workflow-progress.ts
+function validateProgressBinding(workflow, checkpoint, expectedRunId) {
+  validateExecutionCheckpoint(checkpoint);
+  if (checkpoint.runId !== expectedRunId || checkpoint.workflowId !== workflow.id) throw new Error("Progress identity or definition mismatch");
+  const previous = workflow.runtimeExecution;
+  if (previous && (previous.runId !== checkpoint.runId || !Number.isSafeInteger(previous.revision) || previous.revision < 0 || previous.revision > checkpoint.revision)) throw new Error("Stale progress cannot replace current execution");
+  if (previous && (previous.workflowId !== void 0 && previous.workflowId !== checkpoint.workflowId || previous.definitionHash !== void 0 && previous.definitionHash !== checkpoint.definitionHash)) throw new Error("Progress binding identity mismatch");
+}
+function recoverWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
+  validateProgressBinding(workflow, checkpoint, expectedRunId);
+  const terminal = ["completed", "failed", "abandoned"].includes(checkpoint.phase);
+  if (activelyExecuting) return projectWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, true);
+  let currentHash;
+  try {
+    currentHash = prepareWorkflowDefinition(workflow, tasks, settings).hash;
+  } catch (e) {
+  }
+  return recoverPreparedProgress(workflow, checkpoint, currentHash, false, settings.workflows);
+}
+async function recoverWorkflowProgressAsync(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
+  workflow = cloneJsonStructure(workflow);
+  checkpoint = cloneJsonStructure(checkpoint);
+  validateProgressBinding(workflow, checkpoint, expectedRunId);
+  let currentHash;
+  try {
+    currentHash = (await prepareWorkflowDefinitionAsync(workflow, tasks, settings)).hash;
+  } catch (error) {
+    if (activelyExecuting) throw error;
+  }
+  if (activelyExecuting && currentHash !== checkpoint.definitionHash) throw new Error("Progress identity or definition mismatch");
+  return recoverPreparedProgress(workflow, checkpoint, currentHash, activelyExecuting, settings.workflows);
+}
+function recoverPreparedProgress(workflow, checkpoint, currentHash, activelyExecuting = false, workflows = []) {
+  const terminal = ["completed", "failed", "abandoned"].includes(checkpoint.phase);
+  if (currentHash === checkpoint.definitionHash) return projectPreparedProgress(workflow, checkpoint, activelyExecuting, workflows);
+  return {
+    ...workflow,
+    ...checkpoint.createdAt ? { lastRun: checkpoint.createdAt } : {},
+    status: terminal ? checkpoint.phase : "pending",
+    currentStep: 0,
+    runtimeExecution: {
+      runId: checkpoint.runId,
+      workflowId: checkpoint.workflowId,
+      definitionHash: checkpoint.definitionHash,
+      revision: checkpoint.revision,
+      phase: checkpoint.phase,
+      abandonment: checkpoint.abandonment,
+      disposition: checkpoint.disposition,
+      terminalUncertainty: checkpointUncertainties(checkpoint).length > 0,
+      requiresReconciliation: !terminal,
+      definitionChanged: true,
+      historicalSteps: cloneJsonStructure(checkpoint.steps)
+    },
+    // A hash alone cannot prove that a reused step ID still means the same task.
+    steps: workflow.steps.map((step) => {
+      const { lastRun, output, status: status2, ...definition } = step;
+      return { ...definition, status: "pending", output: "" };
+    })
+  };
+}
+function projectWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
+  validateProgressBinding(workflow, checkpoint, expectedRunId);
+  const definition = prepareWorkflowDefinition(workflow, tasks, settings);
+  if (checkpoint.definitionHash !== definition.hash) throw new Error("Progress identity or definition mismatch");
+  return projectPreparedProgress(workflow, checkpoint, activelyExecuting, definition.workflows);
+}
+function projectPreparedProgress(workflow, checkpoint, activelyExecuting = false, workflows = []) {
+  var _a, _b;
+  const plan = workflowExecutionPlan({ workflow, workflows: workflowClosure(workflow, workflows) });
+  const last = /* @__PURE__ */ new Map();
+  for (const step of checkpoint.steps) {
+    const scope = plan.scopes.get(step.stepId);
+    if (!scope) throw new Error("Progress contains an unknown step");
+    const internal = scope.path.length > 0 || scope.boundary === "enter";
+    last.set(scope.rootStepId, internal ? { ...step, status: checkpoint.phase === "failed" ? "failed" : "in_flight", output: checkpoint.phase === "failed" ? step.output : "" } : step);
+  }
+  if (checkpoint.nextStepId && !plan.scopes.has(checkpoint.nextStepId)) throw new Error("Progress next step is absent");
+  const targetId = checkpoint.nextStepId || ((_a = checkpoint.steps[checkpoint.steps.length - 1]) == null ? void 0 : _a.stepId);
+  const target = (_b = plan.scopes.get(targetId)) == null ? void 0 : _b.rootStepId;
+  return {
+    ...workflow,
+    ...checkpoint.createdAt ? { lastRun: checkpoint.createdAt } : {},
+    status: checkpoint.phase === "abandoned" ? "abandoned" : checkpoint.phase === "completed" ? "completed" : checkpoint.phase === "failed" ? "failed" : activelyExecuting ? "running" : "pending",
+    currentStep: Math.max(0, workflow.steps.findIndex((step) => step.id === target)),
+    runtimeExecution: { runId: checkpoint.runId, definitionHash: checkpoint.definitionHash, revision: checkpoint.revision, phase: checkpoint.phase, abandonment: checkpoint.abandonment, disposition: checkpoint.disposition, terminalUncertainty: checkpointUncertainties(checkpoint).length > 0, requiresReconciliation: checkpoint.phase === "in_flight" && !activelyExecuting },
+    steps: workflow.steps.map((step) => {
+      const observed = last.get(step.id);
+      return { ...step, ...(observed == null ? void 0 : observed.startedAt) ? { lastRun: observed.startedAt } : {}, status: (observed == null ? void 0 : observed.status) === "in_flight" ? checkpoint.phase === "abandoned" ? "abandoned" : activelyExecuting ? "running" : "pending" : (observed == null ? void 0 : observed.status) || "pending", output: (observed == null ? void 0 : observed.output) || "" };
+    })
+  };
+}
+var init_workflow_progress = __esm({
+  "workflow-progress.ts"() {
+    init_execution_journal();
+    init_workflow_definition();
+    init_cooperative_json();
+    init_workflow_nesting();
+  }
+});
+
+// page-history-assessment.ts
+var init_page_history_assessment = __esm({
+  "page-history-assessment.ts"() {
+  }
+});
+
+// execution-idle.ts
+function assertIdleJournals(runtime) {
+  return assertJournals(runtime);
+}
+function assertJournals(runtime, independent, foreign, permit) {
+  assertNoPageHistoryRotation(runtime, permit);
+  if (fs11.existsSync(path14.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
+  const checkpoints = /* @__PURE__ */ new Map();
+  for (const name of fs11.readdirSync(runtime)) {
+    if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
+    if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
+    let state;
+    try {
+      state = readExecutionCheckpoint(runtime, name.slice(0, -5));
+    } catch (error) {
+      if (foreign) throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+      throw error;
+    }
+    try {
+      assertDispositionApplicable(runtime, state);
+    } catch (error) {
+      if (!foreign) throw error;
+      foreign(state);
+      checkpoints.set(state.runId, state);
+      continue;
+    }
+    if (state.phase === "abandoned" || state.disposition) {
+      checkpoints.set(state.runId, state);
+      continue;
+    }
+    if (!["completed", "failed"].includes(state.phase) || state.steps.some((step) => {
+      var _a, _b;
+      return step.status === "in_flight" || step.approval || ((_a = step.result) == null ? void 0 : _a.cancelled) || ((_b = step.evaluations) == null ? void 0 : _b.some((item) => item.status !== "completed"));
+    })) {
+      if (!(independent == null ? void 0 : independent(state))) throw new Error("Unfinished execution or uncertain effect requires reconciliation");
+    }
+    checkpoints.set(state.runId, state);
+  }
+  return checkpoints;
+}
+function assertForeignPageIndependent(runtime, state, settings, scope) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  const deny3 = () => {
+    throw new PageHistoryError("PAGE_HISTORY_IDENTITY_UNPROVEN");
+  };
+  const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+  if (!scope.creating || !scope.repository || !scope.branch || !scope.pageId || !scope.vault || !match || match[1] === "main" || match[1] === scope.pageId) deny3();
+  if (((_a = settings.workPages) == null ? void 0 : _a.some((page2) => page2.id === scope.pageId)) || ((_b = settings.deletedWorkPages) == null ? void 0 : _b.some((entry) => entry.page.id === scope.pageId))) deny3();
+  const pages = ((_c = settings.workPages) == null ? void 0 : _c.filter((page2) => page2.id === match[1])) || [];
+  const rows = ((_d = settings.pageRuns) == null ? void 0 : _d.filter((row2) => row2.runId === state.runId)) || [];
+  const page = pages[0], row = rows[0];
+  if (pages.length !== 1 || rows.length !== 1 || row.pageId !== page.id || row.workflowId !== state.workflowId || row.sourceId !== match[3] || row.task !== (match[2] === "task") || row.revision !== state.revision || row.phase !== state.phase || page.kind !== "worktree" || !path14.isAbsolute(page.directory) || !page.repository || !path14.isAbsolute(page.repository) || !page.branch) deny3();
+  const catalog = settings;
+  const refers = (value2) => {
+    var _a2;
+    return !!value2 && typeof value2 === "object" && (((_a2 = value2.runtimeExecution) == null ? void 0 : _a2.runId) === state.runId || Array.isArray(value2.steps) && value2.steps.some(refers));
+  };
+  if ([...catalog.tasks || [], ...catalog.workflows || []].some(refers) || ((_e = page.worktreeRemoval) == null ? void 0 : _e.status) === "pending" || state.steps.some((step) => {
+    var _a2;
+    return step.branch || step.approval || ((_a2 = step.evaluations) == null ? void 0 : _a2.some((item) => item.status !== "completed"));
+  })) throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let requests;
+  try {
+    requests = readPageCreationRecords(runtime);
+  } catch (e) {
+    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+  }
+  const resolved = (record) => record.stage === "completed" || record.stage === "blocked" && !record.page && !record.preparedEnvironment && !record.registered && !record.launchRunId || record.stage === "created" && record.registered === true && !record.request.launch;
+  if (requests.some((record) => !resolved(record) && (record.waitForRuns.includes(state.runId) || record.pageId !== scope.pageId)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+  let resource, repository, target, currentRepository;
+  try {
+    resource = pageResourcePath(page.directory);
+    repository = pageResourcePath(page.repository);
+    target = pageResourcePath(scope.directory);
+    currentRepository = pageResourcePath(scope.repository);
+  } catch (e) {
+    return deny3();
+  }
+  if (repository !== currentRepository || resource !== pageResourcePath(path14.join(repository, WORKTREE_FOLDER, page.id)) || target !== pageResourcePath(path14.join(currentRepository, WORKTREE_FOLDER, scope.pageId))) deny3();
+  if (pageResourcesOverlap(resource, target) || page.branch === scope.branch)
+    throw new PageHistoryError("PAGE_HISTORY_RESOURCE_CONFLICT");
+  let snapshot2, definition;
+  try {
+    const directory3 = path14.join(runtime, "page-definitions"), file = path14.join(directory3, state.runId + ".json");
+    const parent = fs11.lstatSync(directory3), stat = fs11.lstatSync(file);
+    if (!parent.isDirectory() || parent.isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024) throw new Error();
+    snapshot2 = JSON.parse(fs11.readFileSync(file, "utf8"));
+    const saved = snapshot2.definition;
+    definition = prepareWorkflowDefinition(saved.workflow, saved.tasks, { ...saved.settings, workflows: saved.workflows });
+    if (saved.hash !== state.definitionHash || definition.hash !== state.definitionHash || snapshot2.pageId !== page.id || snapshot2.sourceId !== row.sourceId || snapshot2.task !== row.task || definition.workflow.id !== state.workflowId || ((_f = definition.workflow.workPage) == null ? void 0 : _f.id) !== page.id || snapshot2.pageIdentity !== ((_g = definition.workflow.workPage) == null ? void 0 : _g.identity)) throw new Error();
+  } catch (e) {
+    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
+  }
+  const d = state.disposition, syntax = /^[a-zA-Z]:[\\/]|^\\\\/.test(d.vault) ? path14.win32 : path14.posix;
+  const historical = definition.workflow.workPage.directory;
+  const relative18 = typeof historical === "string" ? syntax.relative(d.vault, historical) : "..";
+  if (!relative18 || syntax.isAbsolute(relative18) || relative18.split(syntax.sep).includes("..") || pageResourcePath(path14.join(scope.vault, ...relative18.split(syntax.sep))) !== resource) deny3();
+  const repositoryRelative = path14.relative(scope.vault, currentRepository);
+  if (path14.isAbsolute(repositoryRelative) || repositoryRelative.split(path14.sep).includes("..")) deny3();
+  const historicalRepository = syntax.join(d.vault, ...repositoryRelative.split(path14.sep));
+  if (syntax.normalize(historical) !== syntax.join(historicalRepository, WORKTREE_FOLDER, page.id)) deny3();
+  const identity3 = [page.id, historical, page.kind, historicalRepository, page.branch];
+  if (page.requirementId !== void 0 || page.requirementFile !== void 0)
+    identity3.push({ requirementId: page.requirementId, requirementFile: page.requirementFile });
+  if ((0, import_crypto14.createHash)("sha256").update(JSON.stringify(identity3)).digest("hex") !== snapshot2.pageIdentity) deny3();
+  const inside = (directory3) => {
+    if (typeof directory3 !== "string" || !syntax.isAbsolute(directory3)) return false;
+    const rel = syntax.relative(historical, directory3);
+    return !syntax.isAbsolute(rel) && !rel.split(syntax.sep).includes("..");
+  };
+  const workflows = [definition.workflow, ...definition.workflows || []];
+  const prefix = `@page:${page.id}:workflow:`;
+  if (!inside(definition.settings.workingDirectory) || [...workflows, ...workflows.flatMap((item) => item.steps), ...definition.tasks].some((item) => item.branch || item.createBranch || item.handoffBranch || item.concurrency === "exclusive" || item.workingDirectory !== void 0 && !inside(item.workingDirectory)) || workflows.some((item) => item !== definition.workflow && !item.id.startsWith(prefix)) || definition.tasks.some((item) => !item.id.startsWith(prefix) || item.interactiveTerminal || item.taskKind === "cli") || workflows.some((item) => item.steps.some((step) => step.branch || step.createBranch)))
+    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
+}
+function assertPageCreationIdle(runtime, settings, scope, permit) {
+  if (permit && (scope.pageId !== permit.pageId || scope.directory !== permit.directory || scope.repository !== permit.repository || scope.branch !== permit.branch || scope.creating !== true))
+    throw new Error("Continuation Page resource identity changed");
+  assertNoPageHistoryRotation(runtime, permit);
+  validateWorkPages(settings);
+  const target = pageResourcePath(scope.directory);
+  const checkpoints = assertJournals(runtime, (state) => {
+    var _a, _b;
+    const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+    if (!match) return false;
+    const page = (_a = settings.workPages) == null ? void 0 : _a.find((page2) => page2.id === match[1]);
+    const history = ((_b = settings.pageRuns) == null ? void 0 : _b.filter((row) => row.runId === state.runId)) || [];
+    if (!page || history.some((row) => row.pageId !== page.id || row.workflowId !== state.workflowId) || state.steps.some((step) => step.branch)) return false;
+    let resource;
+    try {
+      resource = pageResourcePath(page.directory);
+    } catch (e) {
+      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.directory, `Page "${page.name}" (${page.id}) has an unverifiable resource: ${page.directory}. Inspect its folder identity before preparing a Page.`);
+    }
+    if (pageResourcesOverlap(resource, target)) throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT", page.id, page.directory, `Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
+    return true;
+  }, (state) => assertForeignPageIndependent(runtime, state, settings, scope), permit);
+  assertPageDirectoryAvailable(settings, scope.directory, scope.pageId);
+  assertIdleCatalog(settings, checkpoints);
+}
+function assertIdleCatalog(settings, checkpoints) {
+  var _a, _b;
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid execution configuration");
+  for (const kind of ["tasks", "workflows"]) {
+    const entries2 = (_a = settings[kind]) != null ? _a : [];
+    if (!Array.isArray(entries2)) throw new Error("Invalid execution catalog");
+    for (const entry of entries2) {
+      if (!entry || typeof entry.id !== "string") throw new Error("Invalid execution entry");
+      if (entry.status === "running" || entry.pendingCodexApproval) throw new Error("Active execution requires reconciliation");
+      const legacy = entry.legacyExecution;
+      if (legacy && (legacy.stopState || (kind === "tasks" ? !Number.isFinite(Date.parse(legacy.finishedAt)) || !["pending", "completed", "failed"].includes(entry.status) : entry.status !== "completed" || !Array.isArray(entry.steps) || entry.steps.some((step) => step.status === "running")))) {
+        throw new Error("Legacy execution outcome is unconfirmed");
+      }
+      const binding = entry.runtimeExecution;
+      if (!binding) continue;
+      const checkpoint = checkpoints.get(binding.runId);
+      if (!checkpoint) throw new Error("Execution binding requires reconciliation");
+      validateProgressBinding({ id: kind === "workflows" ? entry.id : binding.workflowId, runtimeExecution: binding }, checkpoint, binding.runId);
+      if (checkpoint.abandonment) {
+        const d = checkpoint.abandonment;
+        if (kind === "tasks" && checkpoint.workflowId.startsWith("@task:") && checkpoint.workflowId !== `@task:${entry.id}`) throw new Error("Abandonment standalone task identity mismatch");
+        const prior = binding.revision === d.previousRevision && binding.phase === d.previousPhase;
+        const projected = binding.revision === checkpoint.revision && binding.phase === "abandoned" && !binding.requiresReconciliation;
+        if (binding.definitionHash !== checkpoint.definitionHash || !prior && !projected) throw new Error("Abandonment binding phase, hash or revision mismatch");
+        if (kind === "tasks" || binding.stepId !== void 0 || binding.stepIndex !== void 0) {
+          const index = binding.stepIndex;
+          const unstartedTask = kind === "tasks" && checkpoint.workflowId === `@task:${entry.id}` && checkpoint.steps.length === 0 && d.previousPhase === "ready" && binding.stepId === "task" && d.previousNextStepId === "task" && (index === void 0 || index === -1);
+          if (!unstartedTask && (typeof binding.stepId !== "string" || !checkpoint.steps.some((step) => step.stepId === binding.stepId) || index !== void 0 && (!Number.isSafeInteger(index) || index < 0 || ((_b = checkpoint.steps[index]) == null ? void 0 : _b.stepId) !== binding.stepId))) {
+            throw new Error("Abandonment binding step or index mismatch");
+          }
+        }
+      } else if (binding.requiresReconciliation && !checkpoint.disposition) throw new Error("Execution binding requires reconciliation");
+      if (kind === "tasks" && checkpoint.workflowId !== `@task:${entry.id}` && !checkpoint.steps.some((step) => step.stepId === binding.stepId)) {
+        throw new Error("Bound task step is absent from its journal");
+      }
+    }
+  }
+}
+function assertInstalledExecutionIdle(directory3, memorySettings) {
+  const checkpoints = assertIdleJournals(path14.join(directory3, "runtime"));
+  const file = path14.join(directory3, "data.json");
+  if (fs11.existsSync(file + ".write-lock") || fs11.existsSync(file + ".write-intent") || fs11.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
+    throw new Error("Unfinished configuration write requires reconciliation");
+  }
+  let stat;
+  try {
+    stat = fs11.lstatSync(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (stat) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe execution configuration");
+    assertIdleCatalog(JSON.parse(fs11.readFileSync(file, "utf8")), checkpoints);
+  }
+  if (memorySettings !== void 0) assertIdleCatalog(memorySettings, checkpoints);
+}
+async function waitForInstalledCatalog(directory3, assertOwner, allowPendingRuns = false, cooperative = false) {
+  var _a;
+  const file = path14.join(directory3, "data.json");
+  const checkCatalog = (settings, checkpoints) => {
+    var _a2, _b;
+    if (!allowPendingRuns) return assertIdleCatalog(settings, checkpoints);
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid execution configuration");
+    for (const kind of ["tasks", "workflows"]) {
+      if (!Array.isArray((_a2 = settings[kind]) != null ? _a2 : []) || ((_b = settings[kind]) != null ? _b : []).some((entry) => !entry || typeof entry.id !== "string")) throw new Error("Invalid execution catalog");
+    }
+  };
+  const lock = file + ".write-lock";
+  const identity3 = (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+  const directoryIdentity3 = identity3(fs11.lstatSync(directory3));
+  let fileIdentity;
+  let initial = true, writer, writerFinished = false;
+  const temporaryIdentities = /* @__PURE__ */ new Map();
+  const regularStat = (target) => {
+    let stat;
+    try {
+      stat = fs11.lstatSync(target);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe execution configuration or write marker");
+    return stat;
+  };
+  const asyncCatalog = cooperative && (((_a = regularStat(file)) == null ? void 0 : _a.size) || 0) > 256 * 1024;
+  const checkContext = () => {
+    if (identity3(fs11.lstatSync(directory3)) !== directoryIdentity3) throw new Error("Installation identity changed during startup");
+    assertOwner();
+  };
+  const pendingWriter = () => {
+    checkContext();
+    const stat = regularStat(lock);
+    const temporaries = fs11.readdirSync(directory3).filter((name) => name.startsWith("data.json.") && name.endsWith(".tmp"));
+    if (stat) {
+      if (stat.size > 16384) throw new Error("Unsafe configuration write lock size");
+      const token = parseSettingsWriteLock(fs11.readFileSync(lock, "utf8")).token;
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token)) throw new Error("Unsafe configuration write lock token");
+      const intentStat = regularStat(file + ".write-intent");
+      if (intentStat) {
+        if (intentStat.size > 16384 || JSON.parse(fs11.readFileSync(file + ".write-intent", "utf8")).token !== token) throw new Error("Configuration write intent identity changed");
+      }
+      if (!writer) {
+        if (!initial) throw new Error("Configuration write started after startup snapshot");
+        const catalog = regularStat(file);
+        writer = { identity: identity3(stat), token, catalog: catalog ? identity3(catalog) : null };
+      } else if (writerFinished || writer.identity !== identity3(stat) || writer.token !== token) {
+        const catalog = regularStat(file);
+        const catalogIdentity = catalog ? identity3(catalog) : null;
+        const committed = [...temporaryIdentities].some(([name, id3]) => id3 === catalogIdentity && !regularStat(path14.join(directory3, name)));
+        if (writer.identity === identity3(stat) || writer.token === token || catalogIdentity === writer.catalog || !committed) {
+          throw new Error("Configuration write lock ownership changed without an observed atomic commit");
+        }
+        writer = { identity: identity3(stat), token, catalog: catalogIdentity };
+        writerFinished = false;
+        temporaryIdentities.clear();
+        fileIdentity = void 0;
+      }
+      const after = regularStat(lock);
+      if (!after || identity3(after) !== writer.identity) throw new Error("Configuration write lock ownership changed");
+      for (const name of temporaries) {
+        if (intentStat && name === "data.json.write-intent." + token + ".tmp") {
+          regularStat(path14.join(directory3, name));
+          continue;
+        }
+        if (!new RegExp(`^data\\.json\\.${process.pid}\\.[0-9]+\\.[0-9a-f]+\\.tmp$`).test(name)) throw new Error("Unsafe configuration temporary writer");
+        const temporary = regularStat(path14.join(directory3, name));
+        if (!temporary) continue;
+        const before = temporaryIdentities.get(name);
+        if (before && before !== identity3(temporary)) throw new Error("Configuration temporary identity changed");
+        temporaryIdentities.set(name, identity3(temporary));
+      }
+      regularStat(file);
+      initial = false;
+      return true;
+    }
+    if (temporaries.length || regularStat(file + ".write-intent")) throw new Error("Unfinished configuration write requires reconciliation");
+    writerFinished = Boolean(writer);
+    initial = false;
+    return false;
+  };
+  const read4 = () => {
+    checkContext();
+    if (regularStat(lock) || fs11.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
+      throw new Error("Unfinished configuration write requires reconciliation");
+    }
+    const stat = regularStat(file);
+    const currentIdentity = stat ? identity3(stat) : null;
+    if (fileIdentity === void 0) fileIdentity = currentIdentity;
+    if (fileIdentity !== currentIdentity) throw new Error("Configuration identity changed during startup");
+    if (!stat) return null;
+    const fd = fs11.openSync(file, "r");
+    try {
+      if (identity3(fs11.fstatSync(fd)) !== fileIdentity) throw new Error("Configuration identity changed during startup");
+      const value2 = fs11.readFileSync(fd, "utf8");
+      if (identity3(fs11.lstatSync(file)) !== fileIdentity) throw new Error("Configuration identity changed during startup");
+      return value2;
+    } finally {
+      fs11.closeSync(fd);
+    }
+  };
+  const retryRead = new Error("Observed historical writer advanced during asynchronous read");
+  const checkReadMarkers = () => {
+    if (regularStat(lock) || fs11.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
+      if (writer && pendingWriter()) throw retryRead;
+      throw new Error("Unfinished configuration write requires reconciliation");
+    }
+  };
+  const readAsync = async () => {
+    checkContext();
+    checkReadMarkers();
+    const stat = regularStat(file), currentIdentity = stat ? identity3(stat) : null;
+    if (fileIdentity === void 0) fileIdentity = currentIdentity;
+    if (fileIdentity !== currentIdentity) throw new Error("Configuration identity changed during startup");
+    const value2 = await readSettingsTextAsync(file);
+    checkContext();
+    checkReadMarkers();
+    const after = regularStat(file);
+    if ((after ? identity3(after) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
+    return value2;
+  };
+  const readAsyncFingerprint = async () => {
+    checkContext();
+    checkReadMarkers();
+    const before = regularStat(file);
+    if ((before ? identity3(before) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
+    const currentHash = await settingsFingerprint(file);
+    checkContext();
+    checkReadMarkers();
+    const after = regularStat(file);
+    if ((after ? identity3(after) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
+    return currentHash;
+  };
+  const makeAsyncGuard = (expectedHash) => async () => {
+    if (await readAsyncFingerprint() !== expectedHash) throw new Error("Configuration changed after startup validation; retry safely");
+    if (!allowPendingRuns) {
+      const current = await readAsync();
+      checkCatalog(current === null ? {} : await parseCooperatively(current), assertIdleJournals(path14.join(directory3, "runtime")));
+      if (current !== null && await hashTextCooperatively(current) !== expectedHash) throw new Error("Configuration changed after startup validation; retry safely");
+      checkContext();
+    }
+  };
+  const startedAt = import_perf_hooks5.performance.now();
+  const deadline = startedAt + 2e3;
+  let validProcessingMs = 0;
+  const writerDeadline = startedAt + 1e4;
+  let previous, stableSince = import_perf_hooks5.performance.now();
+  let validated;
+  let wake, changed = false;
+  const watcher = fs11.watch(directory3, () => {
+    changed = true;
+    wake == null ? void 0 : wake();
+  });
+  let watchError;
+  watcher.on("error", (error) => {
+    watchError = error;
+    wake == null ? void 0 : wake();
+  });
+  const wait = async () => {
+    if (changed) {
+      changed = false;
+      return;
+    }
+    const controller = new AbortController();
+    try {
+      await Promise.race([
+        new Promise((resolve23) => {
+          wake = resolve23;
+        }),
+        (0, import_promises.setTimeout)(25, void 0, { signal: controller.signal }).catch((error) => {
+          if (error.name !== "AbortError") throw error;
+        })
+      ]);
+    } finally {
+      wake = void 0;
+      changed = false;
+      controller.abort();
+    }
+  };
+  try {
+    while (true) {
+      if (watchError) throw watchError;
+      checkContext();
+      const checkpoints = allowPendingRuns ? /* @__PURE__ */ new Map() : assertIdleJournals(path14.join(directory3, "runtime"));
+      if (pendingWriter()) {
+        const current = regularStat(file);
+        if (current) {
+          const settings2 = asyncCatalog ? await parseCooperatively(await readSettingsTextAsync(file)) : JSON.parse(fs11.readFileSync(file, "utf8"));
+          assertIdleCatalog(settings2, assertIdleJournals(path14.join(directory3, "runtime")));
+        }
+        if (import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("Unfinished configuration write requires reconciliation; startup wait expired");
+        stableSince = import_perf_hooks5.performance.now();
+        await wait();
+        continue;
+      }
+      const processingStarted = import_perf_hooks5.performance.now();
+      let value2 = null, settings, valid = true, reused = false;
+      let comparison;
+      try {
+        if (asyncCatalog && validated) {
+          comparison = await readAsyncFingerprint();
+          if (comparison === validated.hash) {
+            settings = validated.settings;
+            reused = true;
+          }
+        }
+        if (!reused) value2 = asyncCatalog ? await readAsync() : read4();
+      } catch (error) {
+        if (error !== retryRead) throw error;
+        if (import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("Unfinished configuration write requires reconciliation; startup wait expired");
+        stableSince = import_perf_hooks5.performance.now();
+        await wait();
+        continue;
+      }
+      if (!reused) {
+        try {
+          settings = value2 === null ? null : asyncCatalog ? await parseCooperatively(value2) : JSON.parse(value2);
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          valid = false;
+        }
+        comparison = asyncCatalog && value2 !== null ? await hashTextCooperatively(value2) : value2;
+      }
+      if (valid && (reused ? comparison !== null : value2 !== null)) checkCatalog(settings, checkpoints);
+      if (asyncCatalog) validated = valid ? { hash: comparison, settings } : void 0;
+      if (asyncCatalog && valid && !writer) validProcessingMs += import_perf_hooks5.performance.now() - processingStarted;
+      if (!valid || previous !== comparison) stableSince = import_perf_hooks5.performance.now();
+      previous = valid ? comparison : void 0;
+      if (writer && import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("AutoOC configuration did not become valid and stable during startup; retry after the legacy writer finishes");
+      if (valid && import_perf_hooks5.performance.now() - stableSince >= 100) {
+        if (asyncCatalog) return makeAsyncGuard(comparison);
+        if (cooperative) return async () => {
+          const current = read4();
+          if (current !== value2) throw new Error("Configuration changed after startup validation; retry safely");
+          if (!allowPendingRuns) assertInstalledExecutionIdle(directory3);
+        };
+        return () => {
+          const current = read4();
+          if (current !== value2) throw new Error("Configuration changed after startup validation; retry safely");
+          if (!allowPendingRuns) assertInstalledExecutionIdle(directory3);
+        };
+      }
+      if (import_perf_hooks5.performance.now() - validProcessingMs >= deadline && !writer) throw new Error("AutoOC configuration did not become valid and stable during startup; retry after the legacy writer finishes");
+      await wait();
+    }
+  } finally {
+    watcher.close();
+  }
+}
+var fs11, path14, import_promises, import_perf_hooks5, import_crypto14;
+var init_execution_idle = __esm({
+  "execution-idle.ts"() {
+    fs11 = __toESM(require("fs"));
+    init_page_history_barrier();
+    path14 = __toESM(require("path"));
+    import_promises = require("timers/promises");
+    import_perf_hooks5 = require("perf_hooks");
+    import_crypto14 = require("crypto");
+    init_execution_journal();
+    init_workflow_progress();
+    init_cooperative_json();
+    init_settings_writer();
+    init_workflow_definition();
+    init_page_creation();
+    init_page_history_assessment();
+    init_page_creation();
+    init_work_pages();
+  }
+});
+
+// page-history-review.ts
+function validPageHistoryReviewRequest(value2) {
+  return !!(keys(value2, ["requestId", "selectedRunIds"]) && typeof value2.requestId === "string" && id.test(value2.requestId) && Array.isArray(value2.selectedRunIds) && value2.selectedRunIds.length > 0 && value2.selectedRunIds.length <= 128 && value2.selectedRunIds.every((item) => typeof item === "string" && runId.test(item)) && new Set(value2.selectedRunIds).size === value2.selectedRunIds.length);
+}
+function validPageHistoryReviewResult(value2, request2) {
+  if (!value2 || value2.schemaVersion !== 1 || value2.authorizesCreation !== false || value2.applyAvailable !== false || value2.sourceRequestId !== request2.requestId) return false;
+  if (value2.status === "blocked") return keys(value2, ["schemaVersion", "authorizesCreation", "applyAvailable", "sourceRequestId", "status", "reason", "nextAction"]) && reasons2.includes(value2.reason) && value2.nextAction === nextAction;
+  return value2.status === "reviewed" && keys(value2, [
+    "schemaVersion",
+    "authorizesCreation",
+    "applyAvailable",
+    "sourceRequestId",
+    "status",
+    "reviewHash",
+    "pageId",
+    "selectedRunIds",
+    "closureRunIds",
+    "sourceHash",
+    "settingsHash",
+    "evidenceHash",
+    "operationalHash",
+    "unknownEffectsPreserved"
+  ]) && value2.unknownEffectsPreserved === true && /^[a-f0-9-]{36}$/.test(value2.pageId) && ["reviewHash", "sourceHash", "settingsHash", "evidenceHash", "operationalHash"].every((key) => typeof value2[key] === "string" && sha.test(value2[key])) && JSON.stringify(value2.selectedRunIds) === JSON.stringify([...request2.selectedRunIds].sort()) && Array.isArray(value2.closureRunIds) && value2.closureRunIds.length <= 512 && value2.closureRunIds.every((item) => typeof item === "string" && runId.test(item)) && JSON.stringify(value2.closureRunIds) === JSON.stringify([...new Set(value2.closureRunIds)].sort()) && value2.selectedRunIds.every((item) => value2.closureRunIds.includes(item));
+}
+async function reviewPageHistory(owner, request2) {
+  var _a;
+  const base2 = { schemaVersion: 1, authorizesCreation: false, applyAvailable: false, sourceRequestId: request2 == null ? void 0 : request2.requestId };
+  try {
+    if (!validPageHistoryReviewRequest(request2)) deny2("ROTATION_REQUEST_INVALID");
+    const captured = captureJsonStructure(owner.settings), settings = cloneCapturedJson(captured);
+    const persisted = [];
+    const check = () => {
+      try {
+        owner.assertCurrent();
+      } catch (e) {
+        deny2("ROTATION_OWNER_CHANGED");
+      }
+      if (!matchesJsonStructure(owner.settings, captured)) deny2("ROTATION_OBSERVATION_CHANGED");
+      for (const { file, stat } of persisted) {
+        const now = fs12.lstatSync(file);
+        if (now.dev !== stat.dev || now.ino !== stat.ino || now.mode !== stat.mode || now.nlink !== stat.nlink || now.size !== stat.size || now.mtimeMs !== stat.mtimeMs || now.ctimeMs !== stat.ctimeMs)
+          deny2("ROTATION_OBSERVATION_CHANGED");
+      }
+    };
+    check();
+    const location = resolveInstalledWorkflowLocation(owner.vault, owner.installationDirectory), runtime = location.runtimeDirectory;
+    for (const file of [location.installationDirectory, location.configurationFile]) {
+      const stat = fs12.lstatSync(file);
+      if (stat.isSymbolicLink() || (file === location.configurationFile ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()))
+        deny2("ROTATION_EVIDENCE_INVALID");
+      persisted.push({ file, stat });
+    }
+    const source = await inspectPageHistorySource(location.vault, request2.requestId, { installationDirectory: location.installationDirectory, assertCurrent: check });
+    check();
+    if (source.status !== "verified_pre_git") throw new ReviewBlocked("ROTATION_SOURCE_UNVERIFIED");
+    const selected = [...request2.selectedRunIds].sort();
+    const evidence = await observePageHistoryRotationEvidence(runtime, selected, check, settings);
+    check();
+    const closure = new Set(evidence.closureRunIds);
+    const references = (value2) => {
+      const strings = captureJsonStructure(value2).strings;
+      if (strings.some((text3) => [...closure].some((identity3) => text3.includes(identity3)))) deny2("ROTATION_LOCAL_REFERENCE");
+    };
+    references(settings);
+    validateWorkPages(settings);
+    if ((_a = settings.pageTerminalClaims) == null ? void 0 : _a.length) deny2("ROTATION_LOCAL_ACTIVITY");
+    for (const state of evidence.states.values()) {
+      if (state.steps.some((step) => step.branch || step.approval)) deny2("ROTATION_RESOURCE_CONFLICT");
+      if (!closure.has(state.runId)) {
+        if (state.phase !== "completed" || state.disposition || state.abandonment || checkpointUncertainties(state).length) deny2("ROTATION_LOCAL_ACTIVITY");
+        references(state);
+      }
+    }
+    try {
+      assertIdleCatalog(settings, evidence.states);
+    } catch (e) {
+      deny2("ROTATION_LOCAL_ACTIVITY");
+    }
+    const records = readPageCreationRecords(runtime), original = records.find((record) => record.requestId === request2.requestId);
+    for (const record of records) references(record);
+    const directory3 = path15.join(original.request.repository, WORKTREE_FOLDER, original.pageId);
+    const resources2 = { ...settings, workPages: [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)] };
+    try {
+      assertPageDirectoryAvailable(resources2, directory3);
+      await assertPageBranchAvailable(resources2, original.request.repository, original.request.branch);
+    } catch (e) {
+      deny2("ROTATION_RESOURCE_CONFLICT");
+    }
+    check();
+    const operational2 = await observeOperational(runtime, owner.ownerToken, evidence.states, check);
+    const settingsHash = await hashJsonCooperatively(settings);
+    check();
+    const finalSource = await inspectPageHistorySource(location.vault, request2.requestId, { installationDirectory: location.installationDirectory, assertCurrent: check });
+    check();
+    if (finalSource.status !== "verified_pre_git" || JSON.stringify(finalSource.proof) !== JSON.stringify(source.proof) || source.proof.evidenceHash !== evidence.evidenceHash) deny2("ROTATION_OBSERVATION_CHANGED");
+    const finalOperational = await observeOperational(runtime, owner.ownerToken, evidence.states, check);
+    if (finalOperational.hash !== operational2.hash) deny2("ROTATION_OBSERVATION_CHANGED");
+    operational2.assertUnchanged();
+    finalOperational.assertUnchanged();
+    evidence.assertUnchanged();
+    check();
+    const { journalsHash: _journals, evidenceHash: _evidence, ...stableSource } = source.proof;
+    const sourceHash = await hashJsonCooperatively(stableSource);
+    const evidenceHash = await hashJsonCooperatively([evidence.contentHash, evidence.runs, evidence.catalogHash]);
+    const binding = {
+      sourceHash,
+      settingsHash,
+      evidenceHash,
+      operationalHash: operational2.hash,
+      selectedRunIds: selected,
+      closureRunIds: evidence.closureRunIds,
+      pageId: source.proof.pageId
+    };
+    const reviewHash2 = await hashJsonCooperatively(binding);
+    operational2.assertUnchanged();
+    finalOperational.assertUnchanged();
+    evidence.assertUnchanged();
+    check();
+    return { ...base2, status: "reviewed", ...binding, reviewHash: reviewHash2, unknownEffectsPreserved: true };
+  } catch (error) {
+    const reason = error instanceof ReviewBlocked ? error.reason : reasons2.includes(error == null ? void 0 : error.reason) ? error.reason : "ROTATION_EVIDENCE_INVALID";
+    return { ...base2, status: "blocked", reason, nextAction };
+  }
+}
+async function observeOperational(runtime, ownerToken, states, check) {
+  const rows = [], observed = [];
+  let entries2 = 0, total = 0;
+  const remember = async (file, directory3 = false) => {
+    check();
+    const stat = await fs12.promises.lstat(file);
+    if (stat.isSymbolicLink() || (directory3 ? !stat.isDirectory() || await fs12.promises.realpath(file) !== file : !stat.isFile() || stat.nlink !== 1 || stat.size > 524288)) deny2("ROTATION_INVENTORY_INCOMPLETE");
+    observed.push({ file, stat });
+    check();
+    return stat;
+  };
+  const names4 = async (directory3) => {
+    await remember(directory3, true);
+    const result = [], handle = await fs12.promises.opendir(directory3);
+    try {
+      for (; ; ) {
+        const entry = await handle.read();
+        if (!entry) break;
+        if (++entries2 > 1024) deny2("ROTATION_INVENTORY_INCOMPLETE");
+        result.push(entry.name);
+        check();
+      }
+    } finally {
+      await handle.close();
+    }
+    return result.sort();
+  };
+  const json = async (file) => {
+    const stat = await remember(file);
+    total += stat.size;
+    if (total > 8 * 1024 * 1024) deny2("ROTATION_INVENTORY_INCOMPLETE");
+    const handle = await fs12.promises.open(file, fs12.constants.O_RDONLY | (fs12.constants.O_NOFOLLOW || 0));
+    let bytes;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size || opened.mtimeMs !== stat.mtimeMs || opened.ctimeMs !== stat.ctimeMs)
+        deny2("ROTATION_OBSERVATION_CHANGED");
+      bytes = Buffer.alloc(stat.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        check();
+        const read4 = await handle.read(bytes, offset, Math.min(65536, bytes.length - offset), offset);
+        if (!read4.bytesRead) deny2("ROTATION_OBSERVATION_CHANGED");
+        offset += read4.bytesRead;
+      }
+    } finally {
+      await handle.close();
+    }
+    check();
+    const hash4 = (0, import_crypto15.createHash)("sha256").update(bytes).digest("hex");
+    rows.push([path15.relative(runtime, file), hash4]);
+    try {
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch (e) {
+      return deny2("ROTATION_INVENTORY_INCOMPLETE");
+    }
+  };
+  for (const name of await names4(runtime)) {
+    const file = path15.join(runtime, name);
+    if (name === "execution.lock") continue;
+    if (name === "page-requests" || name === "page-definitions" || /^[a-zA-Z0-9-]+(?:\.stop)?\.json$/.test(name) || /^(disposition|abandonment)-[a-zA-Z0-9-]+\.snapshot$/.test(name)) continue;
+    if (/^plugin-observation-[a-f0-9-]{36}\.proof$/.test(name)) {
+      const proof = await json(file);
+      if (!keys(proof, ["schemaVersion", "token", "journalHash"]) || proof.schemaVersion !== 1 || name !== `plugin-observation-${proof.token}.proof` || !sha.test(proof.journalHash)) deny2("ROTATION_INVENTORY_INCOMPLETE");
+    } else if (name === "timings") {
+      for (const child of await names4(file)) {
+        if (!/^timing-[a-f0-9-]{36}\.json$/.test(child)) deny2("ROTATION_INVENTORY_INCOMPLETE");
+        const timing = await json(path15.join(file, child));
+        if (timing.schemaVersion !== 1 || child !== `timing-${timing.attemptId}.json` || timing.finished !== true || !Number.isFinite(timing.startedAt) || !Number.isFinite(timing.updatedAt) || timing.runId !== void 0 && !states.has(timing.runId) || !timing.phases || typeof timing.phases !== "object" || !Array.isArray(timing.spans) || Object.values(timing.phases).some((metric) => !metric || metric.active !== 0) || timing.spans.some((span) => !span || span.active !== false)) deny2("ROTATION_LOCAL_ACTIVITY");
+      }
+    } else if (/^cli-[a-f0-9-]{36}$/.test(name)) {
+      if (name === `cli-${ownerToken}`) continue;
+      if ((await names4(file)).length) deny2("ROTATION_INVENTORY_INCOMPLETE");
+    } else deny2("ROTATION_INVENTORY_INCOMPLETE");
+  }
+  const assertUnchanged = () => {
+    check();
+    for (const { file, stat } of observed) {
+      const now = fs12.lstatSync(file);
+      if (now.dev !== stat.dev || now.ino !== stat.ino || now.mode !== stat.mode || now.nlink !== stat.nlink || now.size !== stat.size || now.mtimeMs !== stat.mtimeMs || now.ctimeMs !== stat.ctimeMs) deny2("ROTATION_OBSERVATION_CHANGED");
+    }
+  };
+  assertUnchanged();
+  return { hash: await hashJsonCooperatively(rows), assertUnchanged };
+}
+var path15, fs12, import_crypto15, id, runId, sha, reasons2, nextAction, ReviewBlocked, deny2, keys;
+var init_page_history_review = __esm({
+  "page-history-review.ts"() {
+    path15 = __toESM(require("path"));
+    fs12 = __toESM(require("fs"));
+    import_crypto15 = require("crypto");
+    init_cooperative_json();
+    init_installed_workflow_location();
+    init_page_history_source();
+    init_page_history_semantics();
+    init_page_creation();
+    init_execution_idle();
+    init_execution_journal();
+    init_work_pages();
+    id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+    runId = /^[a-zA-Z0-9-]{1,256}$/;
+    sha = /^[a-f0-9]{64}$/;
+    reasons2 = [
+      "ROTATION_REQUEST_INVALID",
+      "ROTATION_OWNER_CHANGED",
+      "ROTATION_SOURCE_UNVERIFIED",
+      "ROTATION_EVIDENCE_INVALID",
+      "ROTATION_LOCAL_REFERENCE",
+      "ROTATION_LOCAL_ACTIVITY",
+      "ROTATION_RESOURCE_CONFLICT",
+      "ROTATION_INVENTORY_INCOMPLETE",
+      "ROTATION_OBSERVATION_CHANGED",
+      "ROTATION_DEFINITION_AMBIGUOUS",
+      "ROTATION_DEFINITION_CHANGED",
+      "ROTATION_DEFINITION_PRESENT",
+      "ROTATION_STREAM_CHANGED",
+      "ROTATION_SUCCESSOR_UNRESOLVED"
+    ];
+    nextAction = "Preserve the original request and history. Resolve the reported local condition, then repeat owner-managed review; no rotation or creation is authorized.";
+    ReviewBlocked = class extends Error {
+      constructor(reason) {
+        super(reason);
+        this.reason = reason;
+      }
+    };
+    deny2 = (reason) => {
+      throw new ReviewBlocked(reason);
+    };
+    keys = (value2, allowed) => value2 && typeof value2 === "object" && !Array.isArray(value2) && Object.keys(value2).every((key) => allowed.includes(key));
+  }
+});
+
+// execution-lease.ts
+function acquireExecutionLease(runtimeDirectory) {
+  const root = fs13.realpathSync(runtimeDirectory);
+  if (fs13.existsSync(path16.join(root, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
+  const recovery = path16.join(root, "lease-recovery.lock");
+  if (fs13.existsSync(recovery)) throw new Error("Execution lease recovery is in progress");
+  const lock = path16.join(root, "execution.lock");
+  const ownerPath = path16.join(lock, "owner.json");
+  const token = (0, import_crypto16.randomUUID)();
+  fs13.mkdirSync(lock);
+  if (fs13.existsSync(recovery)) {
+    fs13.rmdirSync(lock);
+    throw new Error("Execution lease recovery is in progress");
+  }
+  try {
+    const fd = fs13.openSync(ownerPath, "wx", 384);
+    try {
+      fs13.writeFileSync(fd, JSON.stringify({ schemaVersion: 1, token, pid: process.pid, createdAt: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs13.fsyncSync(fd);
+    } finally {
+      fs13.closeSync(fd);
+    }
+  } catch (error) {
+    throw error;
+  }
+  let released = false;
+  const assertOwned = () => {
+    if (released) throw new Error("Execution lease already released");
+    if (fs13.lstatSync(lock).isSymbolicLink() || fs13.realpathSync(lock) !== lock) throw new Error("Execution lease directory changed");
+    if (fs13.lstatSync(ownerPath).isSymbolicLink()) throw new Error("Execution lease owner changed");
+    const owner = JSON.parse(fs13.readFileSync(ownerPath, "utf8"));
+    if (owner.token !== token || owner.pid !== process.pid || owner.schemaVersion !== 1) throw new Error("Execution lease ownership changed");
+  };
+  return {
+    directory: root,
+    token,
+    assertOwned,
+    release() {
+      assertOwned();
+      fs13.unlinkSync(ownerPath);
+      fs13.rmdirSync(lock);
+      released = true;
+    }
+  };
+}
+function readExecutionLeaseOwner(runtimeDirectory) {
+  const root = fs13.realpathSync(runtimeDirectory), lock = path16.join(root, "execution.lock"), file = path16.join(lock, "owner.json");
+  if (fs13.lstatSync(lock).isSymbolicLink() || fs13.realpathSync(lock) !== lock || fs13.lstatSync(file).isSymbolicLink()) throw new Error("Invalid execution lease paths");
+  let owner;
+  try {
+    owner = JSON.parse(fs13.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error("Incomplete execution lease owner; manual reconciliation required");
+  }
+  if ((owner == null ? void 0 : owner.schemaVersion) !== 1 || !/^[a-f0-9-]{36}$/.test(owner.token || "") || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(Date.parse(owner.createdAt))) throw new Error("Invalid execution lease owner");
+  return { schemaVersion: 1, token: owner.token, pid: owner.pid, createdAt: owner.createdAt };
+}
+function recoverExecutionLease(runtimeDirectory, expectedToken, assertSafe) {
+  const root = fs13.realpathSync(runtimeDirectory), guard = path16.join(root, "lease-recovery.lock");
+  fs13.mkdirSync(guard);
+  try {
+    const owner = readExecutionLeaseOwner(root);
+    if (owner.token !== expectedToken) throw new Error("Execution lease recovery identity changed");
+    let absent = false;
+    try {
+      process.kill(owner.pid, 0);
+    } catch (error) {
+      absent = error.code === "ESRCH";
+    }
+    if (!absent) throw new Error("Execution lease owner is live or cannot be verified absent");
+    assertSafe == null ? void 0 : assertSafe();
+    if (JSON.stringify(readExecutionLeaseOwner(root)) !== JSON.stringify(owner)) throw new Error("Execution lease changed during recovery");
+    const archived = `abandoned-lease-${owner.token}`;
+    if (fs13.existsSync(path16.join(root, archived))) throw new Error("Recovery archive already exists");
+    fs13.renameSync(path16.join(root, "execution.lock"), path16.join(root, archived));
+    return { recovered: true, archived, executionsResumed: false };
+  } finally {
+    fs13.rmdirSync(guard);
+  }
+}
+async function recoverExecutionLeaseAsync(runtimeDirectory, expectedToken, assertSafe) {
+  const root = fs13.realpathSync(runtimeDirectory), guard = path16.join(root, "lease-recovery.lock");
+  fs13.mkdirSync(guard);
+  try {
+    const owner = readExecutionLeaseOwner(root);
+    if (owner.token !== expectedToken) throw new Error("Execution lease recovery identity changed");
+    const assertAbsent = () => {
+      let absent = false;
+      try {
+        process.kill(owner.pid, 0);
+      } catch (e) {
+        absent = e.code === "ESRCH";
+      }
+      if (!absent) throw new Error("Execution lease owner is live or cannot be verified absent");
+    };
+    assertAbsent();
+    await assertSafe(owner);
+    assertAbsent();
+    if (JSON.stringify(readExecutionLeaseOwner(root)) !== JSON.stringify(owner)) throw new Error("Execution lease changed during recovery");
+    const archived = "abandoned-lease-" + owner.token;
+    if (fs13.existsSync(path16.join(root, archived))) throw new Error("Recovery archive already exists");
+    fs13.renameSync(path16.join(root, "execution.lock"), path16.join(root, archived));
+    return { recovered: true, archived, executionsResumed: false };
+  } finally {
+    fs13.rmdirSync(guard);
+  }
+}
+var fs13, path16, import_crypto16;
+var init_execution_lease = __esm({
+  "execution-lease.ts"() {
+    fs13 = __toESM(require("fs"));
+    path16 = __toESM(require("path"));
+    import_crypto16 = require("crypto");
+  }
+});
+
+// page-archive-finalize.ts
+var page_archive_finalize_exports = {};
+__export(page_archive_finalize_exports, {
+  assertCompletedArchive: () => assertCompletedArchive,
+  finishArchiveReturn: () => finishArchiveReturn,
+  inspectCompletedReturn: () => inspectCompletedReturn,
+  sealArchiveReturn: () => sealArchiveReturn
+});
+function stamp2(p, dir2 = false) {
+  const s = fs14.lstatSync(p, { bigint: true });
+  ok(fs14.realpathSync(p) === p && (dir2 ? s.isDirectory() : s.isFile() && s.nlink === BigInt(1)));
+  return [s.dev, s.ino, s.mode, s.nlink, s.size, s.mtimeNs, s.ctimeNs].join(":");
+}
+function names2(p) {
+  const s = stamp2(p, true), a = [], d = fs14.opendirSync(p);
+  try {
+    for (let e = d.readSync(); e; e = d.readSync()) {
+      ok(a.length < 1024);
+      a.push(e.name);
+    }
+  } finally {
+    d.closeSync();
+  }
+  ok(stamp2(p, true) === s);
+  return a.sort();
+}
+function read(p, max = 2e5) {
+  const s = stamp2(p);
+  ok(fs14.statSync(p).size <= max);
+  const fd = fs14.openSync(p, fs14.constants.O_RDONLY | fs14.constants.O_NOFOLLOW);
+  try {
+    const t = fs14.fstatSync(fd, { bigint: true });
+    ok([t.dev, t.ino, t.mode, t.nlink, t.size, t.mtimeNs, t.ctimeNs].join(":") === s);
+    const b = fs14.readFileSync(fd);
+    ok(b.length === Number(t.size) && stamp2(p) === s);
+    return b;
+  } finally {
+    fs14.closeSync(fd);
+  }
+}
+function paths(vault, id3, pkg) {
+  ok(process.platform === "linux" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(id3));
+  const l = resolveInstalledWorkflowLocation(vault, pkg), rt = l.runtimeDirectory, key = hash2(id3);
+  return {
+    ...l,
+    id: id3,
+    key,
+    active: l.installationDirectory + "/page-history-archive-" + key,
+    done: l.installationDirectory + "/completed-page-history-" + key,
+    marker: rt + "/page-history-rotation"
+  };
+}
+function tree(ar) {
+  const rows = [], pinned = [];
+  let total = 0;
+  const walk = (relative18) => {
+    const d = ar + relative18;
+    pinned.push([d, stamp2(d, true), true]);
+    for (const n of names2(d)) {
+      const rel = relative18 + "/" + n, f = ar + rel;
+      if (rel === sealName || rel === markerName) continue;
+      if (rel === "/bytes") {
+        walk(rel);
+        continue;
+      }
+      const s = stamp2(f);
+      const b = read(f, 16 * 1024 * 1024);
+      total += b.length;
+      ok(total <= 96 * 1024 * 1024);
+      const digest7 = hash2(b);
+      if (relative18 === "/bytes") ok(n === digest7);
+      rows.push([rel, digest7]);
+      pinned.push([f, s, false]);
+    }
+  };
+  walk("");
+  return { digest: hash2(JSON.stringify(rows)), check: () => {
+    for (const [f, s, d] of pinned) ok(stamp2(f, d) === s);
+  } };
+}
+function onlyClaim(l) {
+  ok((0, import_util4.isDeepStrictEqual)(names2(l.installationDirectory).filter((n) => n.startsWith("page-history-archive-")), [path17.basename(l.active)]));
+}
+function operational(l, plan, target, ownerToken) {
+  const rt = l.runtimeDirectory, left = new Map(plan.rows), dirs = new Set(plan.dirs), pins = [];
+  for (const n of plan.retire) ok(left.delete(n));
+  left.set(path17.relative(rt, target), hash2(read(target)));
+  let count = 0, total = 0, checkMailbox;
+  const walk = (prefix) => {
+    const root = path17.resolve(rt, prefix);
+    pins.push([root, stamp2(root, true), true]);
+    for (const n of names2(root)) {
+      ok(++count <= 1024);
+      const rel = prefix + n, f = path17.join(rt, rel);
+      if (!prefix && (n === "execution.lock" || n === "page-history-rotation")) continue;
+      if (!prefix && ownerToken && n === "cli-" + ownerToken) {
+        const identify = () => {
+          const dir2 = fs14.lstatSync(f, { bigint: true });
+          ok(dir2.isDirectory() && fs14.realpathSync(f) === f);
+          const fd = fs14.openSync(f + "/host", fs14.constants.O_RDONLY | fs14.constants.O_NOFOLLOW);
+          let descriptor;
+          try {
+            const s2 = fs14.fstatSync(fd);
+            ok(s2.isFile() && s2.nlink <= 1 && s2.size > 0 && s2.size <= 8192);
+            descriptor = JSON.parse(fs14.readFileSync(fd, "utf8"));
+          } finally {
+            fs14.closeSync(fd);
+          }
+          const { heartbeatAt, ...host } = descriptor;
+          ok(host.owner === ownerToken && host.pid === process.pid && host.protocol === 1 && host.pageHistoryArchive === 1 && Number.isFinite(heartbeatAt));
+          return [String(dir2.dev), String(dir2.ino), host];
+        };
+        const initial = identify();
+        checkMailbox = () => ok((0, import_util4.isDeepStrictEqual)(initial, identify()));
+        continue;
+      }
+      if (!prefix && /^abandoned-lease-[a-f0-9-]{36}$/.test(n)) {
+        ok((0, import_util4.isDeepStrictEqual)(names2(f), ["owner.json"]));
+        const owner = JSON.parse(read(f + "/owner.json", 4096).toString());
+        ok(owner.schemaVersion === 1 && n === "abandoned-lease-" + owner.token && Number.isSafeInteger(owner.pid) && owner.pid > 0 && Number.isFinite(Date.parse(owner.createdAt)));
+        pins.push([f, stamp2(f, true), true], [f + "/owner.json", stamp2(f + "/owner.json"), false]);
+        continue;
+      }
+      if (dirs.delete(rel)) {
+        walk(rel + "/");
+        continue;
+      }
+      const expected = left.get(rel);
+      ok(expected);
+      const s = stamp2(f), b = read(f, 16 * 1024 * 1024);
+      total += b.length;
+      ok(total <= 64 * 1024 * 1024 + 2e5 && hash2(b) === expected);
+      left.delete(rel);
+      pins.push([f, s, false]);
+    }
+  };
+  walk("");
+  ok(!left.size && !dirs.size);
+  return () => {
+    checkMailbox == null ? void 0 : checkMailbox();
+    for (const [f, s, dir2] of pins) ok(stamp2(f, dir2) === s);
+  };
+}
+async function prove(l, ar, marker, current, ownerToken) {
+  current();
+  onlyClaim(l);
+  const history = tree(ar), plan = JSON.parse(read(ar + "/plan", 256 * 1024).toString()), qb = read(ar + "/queued"), q = JSON.parse(qb.toString());
+  ok(read(marker).equals(qb) && plan.sel.requestId === l.id && plan.successor === q.requestId && plan.stablePage === q.pageId && !q.request.launch);
+  const src = l.runtimeDirectory + "/" + planSource(l), dst = l.runtimeDirectory + "/page-requests/" + hash2(q.requestId) + ".json";
+  const inventoryCheck = operational(l, plan, dst, ownerToken);
+  const files2 = [src, dst, l.configurationFile, marker], stamps = files2.map((f) => stamp2(f));
+  const records = readPageCreationRecords(l.runtimeDirectory), r = records.find((x) => x.requestId === q.requestId);
+  if (!(r == null ? void 0 : r.page) || !r.preparedEnvironment) throw new Error("Missing registered native continuation");
+  const p = r.page, repo = q.request.repository, expectedDir = path17.join(repo, WORKTREE_FOLDER, q.pageId);
+  ok(r.stage === "created" && r.registered === true && (0, import_util4.isDeepStrictEqual)(r, { ...q, stage: "created", preparedEnvironment: r.preparedEnvironment, page: p, registered: true }) && r.pageId === p.id && p.kind === "worktree" && p.repository === repo && p.directory === expectedDir && p.branch === q.request.branch && (0, import_util4.isDeepStrictEqual)(r.preparedEnvironment, { kind: "worktree", directory: expectedDir, repository: repo, branch: p.branch, baseCommit: p.baseCommit }));
+  const source = records.find((x) => x.requestId === l.id);
+  ok((source == null ? void 0 : source.stage) === "blocked" && source.registered !== true && source.pageId !== p.id);
+  const catalog = JSON.parse(read(l.configurationFile, 16 * 1024 * 1024).toString());
+  validateWorkPages(catalog);
+  ok((0, import_util4.isDeepStrictEqual)(catalog.workPages.filter((row) => row.id === p.id || row.directory === p.directory || row.repository === repo && row.branch === p.branch), [p]));
+  ok(q.request.requirementText === void 0 ? !p.requirementFile : (0, import_util4.isDeepStrictEqual)(p.requirementFile, { path: ".autooc/requirement.md", sha256: hash2(q.request.requirementText) }));
+  ok((0, import_util4.isDeepStrictEqual)(catalog.workPages[catalog.workPages.length - 1], p));
+  const prior = { ...catalog, workPages: catalog.workPages.slice(0, -1) }, previous = [prior];
+  if (!prior.workPages.length) {
+    const omitted = { ...prior };
+    delete omitted.workPages;
+    previous.push(omitted);
+  }
+  ok(previous.some((c) => [JSON.stringify(c), JSON.stringify(c, null, 2)].some((text3) => [text3, text3 + "\n"].some((b) => hash2(b) === plan.catalog))));
+  const common = path17.resolve(repo, await gitIn(repo, ["rev-parse", "--git-common-dir"]));
+  const admin = await gitIn(expectedDir, ["rev-parse", "--absolute-git-dir"]);
+  const tracked = [
+    expectedDir + "/.git",
+    admin + "/HEAD",
+    admin + "/gitdir",
+    admin + "/commondir",
+    admin + "/locked",
+    common + "/refs/heads/" + p.branch,
+    common + "/packed-refs",
+    repo + "/.gitignore",
+    common + "/index",
+    ...p.requirementFile ? [expectedDir + "/.autooc/requirement.md"] : []
+  ];
+  const signature2 = (f) => exists(f) ? stamp2(f) : null, gitStamps = tracked.map(signature2);
+  const checkOtherWriters = () => {
+    ok(!exists(l.configurationFile + ".write-lock") && !exists(path17.join(l.runtimeDirectory, "lease-recovery.lock")) && !exists(path17.join(l.runtimeDirectory, "update-pending.json")) && !exists(common + "/refs/heads/" + p.branch + ".lock"));
+  };
+  checkOtherWriters();
+  await verifyWorkPageEnvironment(p);
+  current();
+  const rows = (await gitIn(repo, ["worktree", "list", "--porcelain", "-z"])).split("\0\0").map((b) => b.split("\0"));
+  const linked = rows.filter((b) => b.includes("worktree " + expectedDir) || b.includes("branch refs/heads/" + p.branch));
+  ok(linked.length === 1 && linked[0].includes("worktree " + expectedDir) && linked[0].includes("branch refs/heads/" + p.branch) && linked[0].includes("HEAD " + p.baseCommit) && !linked[0].some((s) => /^(?:locked|prunable)(?: |$)/.test(s)) && await gitIn(repo, ["rev-parse", "--verify", "--end-of-options", q.request.base + "^{commit}"]) === p.baseCommit && await gitIn(expectedDir, ["rev-parse", "HEAD"]) === p.baseCommit);
+  const physical = (d) => {
+    stamp2(d, true);
+    const s = fs14.statSync(d, { bigint: true });
+    return [d, String(s.dev), String(s.ino)];
+  };
+  const refs = (await gitIn(repo, ["show-ref"])).split("\n"), newRef = p.baseCommit + " refs/heads/" + p.branch;
+  ok(refs.filter((line) => line === newRef).length === 1);
+  const preGit = [
+    physical(repo),
+    physical(common),
+    refs.filter((line) => line !== newRef).join("\n"),
+    rows.filter((b) => b !== linked[0]).map((b) => b.join("\0")).join("\0\0"),
+    p.baseCommit,
+    await gitIn(repo, ["ls-files", "--stage", "-z"])
+  ];
+  const ign = repo + "/.gitignore", candidates = [];
+  if (exists(ign)) {
+    const b = read(ign);
+    candidates.push(hash2(b));
+    for (const nl of ["\n", "\r\n"]) {
+      const suffix = Buffer.from(WORKTREE_IGNORE + nl);
+      if (b.length >= suffix.length && b.subarray(b.length - suffix.length).equals(suffix)) {
+        const pre = b.subarray(0, b.length - suffix.length);
+        candidates.push(hash2(pre));
+        if (!pre.length) candidates.push(null);
+        else if (pre.subarray(-nl.length).equals(Buffer.from(nl))) candidates.push(hash2(pre.subarray(0, pre.length - nl.length)));
+      }
+    }
+  } else candidates.push(null);
+  ok(candidates.some((ig) => hash2(JSON.stringify([...preGit, ig])) === plan.git));
+  const proof = {
+    schemaVersion: 1,
+    sourceId: l.id,
+    requestId: q.requestId,
+    pageId: p.id,
+    reviewHash: plan.reviewHash,
+    planHash: hash2(JSON.stringify(plan)),
+    historyHash: history.digest,
+    markerHash: hash2(qb),
+    receiptHash: hash2(read(dst)),
+    sourceHash: hash2(read(src)),
+    catalogHash: hash2(read(l.configurationFile, 16 * 1024 * 1024)),
+    git: [physical(repo), physical(common), physical(expectedDir), p.baseCommit, p.branch]
+  };
+  const check = () => {
+    current();
+    onlyClaim(l);
+    checkOtherWriters();
+    inventoryCheck();
+    history.check();
+    files2.forEach((f, i) => ok(stamp2(f) === stamps[i]));
+    tracked.forEach((f, i) => ok(signature2(f) === gitStamps[i]));
+  };
+  check();
+  return { proof, check };
+}
+function inspectCompletedReturn(vault, sourceId, pkg) {
+  const l = paths(vault, sourceId, pkg);
+  ok(!exists(l.active));
+  stamp2(l.done, true);
+  const seal = read(l.done + sealName), proof = JSON.parse(seal.toString());
+  ok(proof.schemaVersion === 1 && proof.sourceId === sourceId && proof.requestId === "continue-" + l.key && /^[a-f0-9-]{36}$/.test(proof.pageId) && /^[a-f0-9]{64}$/.test(proof.reviewHash) && /^[a-f0-9]{64}$/.test(proof.planHash));
+  const history = tree(l.done), plan = JSON.parse(read(l.done + "/plan", 256 * 1024).toString());
+  ok(proof.markerHash === hash2(read(l.done + markerName)) && proof.markerHash === hash2(read(l.done + "/queued")) && history.digest === proof.historyHash && hash2(JSON.stringify(plan)) === proof.planHash && plan.stablePage === proof.pageId && plan.reviewHash === proof.reviewHash && plan.sel.requestId === sourceId);
+  history.check();
+  ok(read(l.done + sealName).equals(seal) && !exists(l.active));
+  return { status: "finalized", sourceId, pageId: proof.pageId, requestId: proof.requestId, sealHash: hash2(seal), planHash: proof.planHash, reviewHash: proof.reviewHash, archivedFiles: plan.rows.length };
+}
+function assertCompletedArchive(runtime, name) {
+  var _a, _b, _c, _d;
+  ok(/^completed-page-history-[a-f0-9]{64}$/.test(name));
+  const pkg = path17.dirname(runtime), ar = path17.join(pkg, name);
+  const plan = JSON.parse(read(ar + "/plan", 256 * 1024).toString());
+  ok(Array.isArray(plan.locIdentity) && plan.locIdentity.length === 3 && ((_a = plan.locIdentity[1]) == null ? void 0 : _a[0]) === pkg && ((_b = plan.locIdentity[2]) == null ? void 0 : _b[0]) === runtime);
+  const l = paths((_c = plan.locIdentity[0]) == null ? void 0 : _c[0], (_d = plan.sel) == null ? void 0 : _d.requestId, pkg);
+  ok(l.runtimeDirectory === runtime && path17.basename(l.done) === name);
+  inspectCompletedReturn(l.vault, l.id, pkg);
+}
+function currentOwner(l, owner) {
+  var _a;
+  if (owner) {
+    ok(owner.lease.directory === l.runtimeDirectory);
+    owner.lease.assertOwned();
+    owner.assertCurrent();
+  }
+  const lease = (_a = owner == null ? void 0 : owner.lease) != null ? _a : acquireExecutionLease(l.runtimeDirectory);
+  return { check: () => {
+    lease.assertOwned();
+    owner == null ? void 0 : owner.assertCurrent();
+  }, release: () => {
+    if (!owner) lease.release();
+  } };
+}
+async function sealArchiveReturn(vault, sourceId, planHash, owner) {
+  ok(/^[a-f0-9]{64}$/.test(planHash));
+  const l = paths(vault, sourceId, owner == null ? void 0 : owner.installationDirectory), lease = currentOwner(l, owner);
+  try {
+    const { inspectPageHistoryArchive: inspectPageHistoryArchive2 } = await Promise.resolve().then(() => (init_page_history_archive_inspection(), page_history_archive_inspection_exports));
+    const inspected = await inspectPageHistoryArchive2(vault, sourceId, owner == null ? void 0 : owner.installationDirectory);
+    ok(inspected.stage === "registration-observed" && inspected.planHash === planHash && inspected.archiveIntegrity === "verified");
+    const saved = l.active + markerName, pending = exists(l.marker);
+    ok(pending !== exists(saved) && !exists(l.done));
+    const { proof, check: last } = await prove(l, l.active, pending ? l.marker : saved, lease.check, owner == null ? void 0 : owner.lease.token);
+    ok(proof.planHash === planHash && proof.reviewHash === inspected.reviewHash);
+    const data = JSON.stringify(proof);
+    if (exists(l.active + sealName)) {
+      ok(read(l.active + sealName).equals(Buffer.from(data)));
+      last();
+    } else {
+      ok(pending);
+      const tmp = l.installationDirectory + "/.return-intent-" + (0, import_crypto17.randomUUID)();
+      fs14.writeFileSync(tmp, data, { flag: "wx", mode: 384 });
+      sync(tmp);
+      last();
+      ok(!exists(l.active + sealName));
+      fs14.renameSync(tmp, l.active + sealName);
+      sync(l.active);
+      sync(l.installationDirectory);
+    }
+    return { status: "sealed", sourceId, pageId: proof.pageId, sealHash: hash2(data) };
+  } finally {
+    lease.release();
+  }
+}
+async function finishArchiveReturn(vault, sourceId, sealHash, owner) {
+  ok(/^[a-f0-9]{64}$/.test(sealHash));
+  const l = paths(vault, sourceId, owner == null ? void 0 : owner.installationDirectory);
+  const completed = (replay) => {
+    const r = inspectCompletedReturn(vault, sourceId, owner == null ? void 0 : owner.installationDirectory);
+    ok(r.sealHash === sealHash);
+    sync(l.installationDirectory);
+    return { ...r, replay };
+  };
+  if (exists(l.done)) return completed(true);
+  const lease = currentOwner(l, owner);
+  try {
+    const active = exists(l.active);
+    ok(active !== exists(l.done));
+    const ar = active ? l.active : l.done;
+    stamp2(ar, true);
+    const seal = read(ar + sealName);
+    ok(hash2(seal) === sealHash);
+    const proof = JSON.parse(seal.toString());
+    ok(proof.schemaVersion === 1 && proof.sourceId === sourceId);
+    if (active) {
+      for (let i = 0; i < 2; i++) {
+        ok(!exists(l.done));
+        const pending = exists(l.marker), saved = ar + markerName;
+        ok(pending !== exists(saved));
+        const { inspectPageHistoryArchive: inspectPageHistoryArchive2 } = await Promise.resolve().then(() => (init_page_history_archive_inspection(), page_history_archive_inspection_exports));
+        const seen = await inspectPageHistoryArchive2(vault, sourceId, owner == null ? void 0 : owner.installationDirectory);
+        ok(seen.stage === "registration-observed" && seen.planHash === proof.planHash && seen.reviewHash === proof.reviewHash);
+        const fresh = await prove(l, ar, pending ? l.marker : saved, lease.check, owner == null ? void 0 : owner.lease.token);
+        ok((0, import_util4.isDeepStrictEqual)(fresh.proof, proof) && read(ar + sealName).equals(seal));
+        fresh.check();
+        if (pending) {
+          fs14.renameSync(l.marker, saved);
+          sync(ar);
+          sync(l.runtimeDirectory);
+        } else {
+          ok(!exists(l.done) && !exists(l.marker));
+          fs14.renameSync(ar, l.done);
+          sync(l.installationDirectory);
+          break;
+        }
+      }
+    }
+    lease.check();
+    return completed(!active);
+  } finally {
+    lease.release();
+  }
+}
+var fs14, path17, import_crypto17, import_util4, hash2, ok, exists, sync, sealName, markerName, planSource;
+var init_page_archive_finalize = __esm({
+  "page-archive-finalize.ts"() {
+    fs14 = __toESM(require("fs"));
+    path17 = __toESM(require("path"));
+    import_crypto17 = require("crypto");
+    import_util4 = require("util");
+    init_execution_lease();
+    init_installed_workflow_location();
+    init_page_creation();
+    init_work_pages();
+    hash2 = (b) => (0, import_crypto17.createHash)("sha256").update(b).digest("hex");
+    ok = (b) => {
+      if (!b) throw new Error("Archive completion proof inconsistent; preserve both claims and inspect");
+    };
+    exists = (p) => {
+      try {
+        fs14.lstatSync(p);
+        return true;
+      } catch (e) {
+        if (e.code === "ENOENT") return false;
+        throw e;
+      }
+    };
+    sync = (p) => {
+      const fd = fs14.openSync(p, "r");
+      try {
+        fs14.fsyncSync(fd);
+      } finally {
+        fs14.closeSync(fd);
+      }
+    };
+    sealName = "/return-intent.json";
+    markerName = "/retained-rotation";
+    planSource = (l) => "page-requests/" + l.key + ".json";
+  }
+});
+
+// page-history-archive-inspection.ts
+var page_history_archive_inspection_exports = {};
+__export(page_history_archive_inspection_exports, {
+  inspectPageHistoryArchive: () => inspectPageHistoryArchive
+});
+async function inspectPageHistoryArchive(vault, requestId2, installationDirectory) {
+  var _a;
+  if (typeof requestId2 !== "string" || !requestPattern.test(requestId2)) throw new Error("Invalid archive inspection request ID");
+  const result = {
+    schemaVersion: 1,
+    requestId: requestId2,
+    status: "inspection-required",
+    archiveIntegrity: "unverified",
+    authorizesCreation: false,
+    recoveryAvailable: false,
+    effectsVerified: false,
+    nextAction: "Preserve archive, original receipts and ownership evidence. Apply/recovery remain unavailable; do not replay creation or remove internal files."
+  };
+  try {
+    const loc = resolveInstalledWorkflowLocation(vault, installationDirectory), runtime = loc.runtimeDirectory;
+    const archive = path18.join(loc.installationDirectory, "page-history-archive-" + sha2(requestId2));
+    const marker = path18.join(runtime, "page-history-rotation"), checks = [];
+    let total = 0;
+    const exists5 = (file) => {
+      try {
+        fs15.lstatSync(file);
+        return true;
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      }
+    };
+    const remember = (file, s) => checks.push(() => need(signature(fs15.lstatSync(file, { bigint: true })) === signature(s)));
+    const directory3 = (file) => {
+      const stat = fs15.lstatSync(file, { bigint: true });
+      need(stat.isDirectory() && !stat.isSymbolicLink() && fs15.realpathSync(file) === file);
+      remember(file, stat);
+    };
+    const absent = (file) => {
+      need(!exists5(file));
+      checks.push(() => need(!exists5(file)));
+    };
+    const names4 = (file) => {
+      directory3(file);
+      const found = [];
+      const handle = fs15.opendirSync(file);
+      try {
+        for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+          need(found.length < 520);
+          found.push(entry.name);
+        }
+      } finally {
+        handle.closeSync();
+      }
+      return found.sort();
+    };
+    const read4 = async (file, max = 16 * 1024 * 1024) => {
+      directory3(path18.dirname(file));
+      const before = fs15.lstatSync(file, { bigint: true });
+      need(before.isFile() && !before.isSymbolicLink() && before.nlink === BigInt(1) && before.size <= BigInt(max));
+      const handle = await fs15.promises.open(file, fs15.constants.O_RDONLY | (fs15.constants.O_NOFOLLOW || 0));
+      try {
+        need(signature(await handle.stat({ bigint: true })) === signature(before));
+        const chunks = [];
+        let size = 0;
+        for (; ; ) {
+          const buffer = Buffer.alloc(64 * 1024), { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+          if (!bytesRead) break;
+          size += bytesRead;
+          total += bytesRead;
+          need(size <= max && total <= 160 * 1024 * 1024);
+          chunks.push(buffer.subarray(0, bytesRead));
+        }
+        need(BigInt(size) === before.size && signature(await handle.stat({ bigint: true })) === signature(before));
+        remember(file, before);
+        checks[checks.length - 1]();
+        return Buffer.concat(chunks, size);
+      } finally {
+        await handle.close();
+      }
+    };
+    directory3(loc.vault);
+    directory3(loc.installationDirectory);
+    if (!exists5(archive)) {
+      if (exists5(path18.join(loc.installationDirectory, "completed-page-history-" + sha2(requestId2)))) {
+        const { inspectCompletedReturn: inspectCompletedReturn2 } = await Promise.resolve().then(() => (init_page_archive_finalize(), page_archive_finalize_exports));
+        const r = inspectCompletedReturn2(vault, requestId2, installationDirectory);
+        return {
+          ...result,
+          status: "observed",
+          stage: "finalized",
+          archiveIntegrity: "verified",
+          planHash: r.planHash,
+          reviewHash: r.reviewHash,
+          archivedFiles: r.archivedFiles,
+          sealHash: r.sealHash,
+          continuation: { requestId: r.requestId, pageId: r.pageId, status: "created", recordedCreated: true },
+          nextAction: "Archive completion was recorded. Inspect current Page status separately; this historical receipt authorizes no work."
+        };
+      }
+      absent(archive);
+      absent(marker);
+      checks.forEach((check) => check());
+      return { ...result, status: "no-archive", nextAction: "No archive for this request was observed. Inspect the original Page request and current history; this does not authorize creation." };
+    }
+    const entries2 = names4(archive), plan = JSON.parse((await read4(path18.join(archive, "plan"), 256 * 1024)).toString("utf8"));
+    need(plan && same2(Object.keys(plan).sort(), ["v", "sel", "reviewHash", "locIdentity", "catalog", "git", "rows", "dirs", "retire", "sourceFile", "successor", "stablePage"].sort()) && plan.v === 1);
+    need(validPageHistoryReviewRequest(plan.sel) && plan.sel.requestId === requestId2 && hex(plan.reviewHash) && hex(plan.catalog) && hex(plan.git));
+    const identity3 = (file) => {
+      directory3(file);
+      const stat = fs15.statSync(file, { bigint: true });
+      return [file, String(stat.dev), String(stat.ino)];
+    };
+    need(same2(plan.locIdentity, [loc.vault, loc.installationDirectory, runtime].map(identity3)));
+    const sourceFile = "page-requests/" + sha2(requestId2) + ".json", successor = "continue-" + sha2(requestId2);
+    const pageId = plan.reviewHash.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+    need(plan.sourceFile === sourceFile && plan.successor === successor && plan.stablePage === pageId);
+    need(Array.isArray(plan.rows) && plan.rows.length > 0 && plan.rows.length <= 512 && plan.rows.every((row) => Array.isArray(row) && row.length === 2 && typeof row[0] === "string" && evidenceName.test(row[0]) && hex(row[1])));
+    const rows = new Map(plan.rows);
+    need(rows.size === plan.rows.length && rows.has(sourceFile));
+    need(Array.isArray(plan.dirs) && plan.dirs.length <= 512 && new Set(plan.dirs).size === plan.dirs.length && plan.dirs.every((name) => typeof name === "string" && directoryName.test(name)));
+    need(Array.isArray(plan.retire) && plan.retire.length > 0 && plan.retire.length <= rows.size && new Set(plan.retire).size === plan.retire.length && plan.retire.every((name) => typeof name === "string" && rows.has(name) && !name.startsWith("page-requests/")));
+    const planHash = sha2(JSON.stringify(plan)), copies = path18.join(archive, "bytes"), hashes = [...new Set(rows.values())].sort();
+    need(same2(names4(copies), hashes));
+    let archivedSource;
+    for (const hash4 of hashes) {
+      const bytes = await read4(path18.join(copies, hash4));
+      need(sha2(bytes) === hash4);
+      if (rows.get(sourceFile) === hash4) archivedSource = bytes;
+    }
+    const source = JSON.parse(archivedSource.toString("utf8"));
+    need((source == null ? void 0 : source.schemaVersion) === 1 && validPageCreationRequest(source.request) && source.requestId === requestId2 && source.request.requestId === requestId2 && source.stage === "blocked" && source.request.mode === "create" && !source.request.launch && !source.page && !source.registered && !source.preparedEnvironment && !source.launchRunId && !source.launchPhase && !source.registrationOnly && !source.recoveryHistory);
+    need(source.requestHash === queuedPageReceipt(source.request, source.owner, []).requestHash);
+    need(sha2(await read4(path18.join(runtime, sourceFile), 2e5)) === rows.get(sourceFile));
+    const queuedBytes = await read4(path18.join(archive, "queued"), 2e5), queued = JSON.parse(queuedBytes.toString("utf8"));
+    const expected = queuedPageReceipt({ ...source.request, requestId: successor }, queued.owner, [], pageId);
+    expected.createdAt = queued.createdAt;
+    need(same2(queued, expected) && Number.isFinite(Date.parse(queued.createdAt)));
+    const owner = JSON.parse((await read4(path18.join(archive, "owner"), 4096)).toString("utf8"));
+    need((owner == null ? void 0 : owner.schemaVersion) === 1 && typeof owner.token === "string" && /^[a-f0-9-]{36}$/.test(owner.token) && owner.token === queued.owner && Number.isSafeInteger(owner.pid) && owner.pid > 0 && Number.isFinite(Date.parse(owner.createdAt)));
+    need(plan.retire.every((name) => !name.startsWith("plugin-observation-") || name === `plugin-observation-${owner.token}.proof`));
+    const sealed = entries2.includes("return-intent.json"), moved = entries2.includes("retained-rotation");
+    need(!moved || sealed && !exists5(marker));
+    if (sealed) {
+      const proof = JSON.parse((await read4(path18.join(archive, "return-intent.json"), 8192)).toString("utf8"));
+      need(proof.schemaVersion === 1 && proof.sourceId === requestId2 && proof.requestId === successor && proof.pageId === pageId && proof.planHash === planHash && proof.reviewHash === plan.reviewHash && proof.markerHash === sha2(queuedBytes) && proof.sourceHash === rows.get(sourceFile));
+    }
+    const allowed = /* @__PURE__ */ new Set(["plan", "bytes", "queued", "owner", "return-intent.json", "retained-rotation", ...plan.retire.map((_, i) => "step-" + i)]);
+    need(entries2.every((name) => allowed.has(name)));
+    let retired = 0, unmarked = false, presentAfterMissing = false;
+    for (const [i, name] of plan.retire.entries()) {
+      const step = path18.join(archive, "step-" + i), file = path18.join(runtime, name);
+      if (exists5(step)) {
+        need(!unmarked && (await read4(step, 64)).toString() === sha2(JSON.stringify([planHash, i, name, rows.get(name)])));
+      } else {
+        absent(step);
+        unmarked = true;
+        need(exists5(file));
+      }
+      if (exists5(file)) {
+        need(sha2(await read4(file)) === rows.get(name));
+        presentAfterMissing = true;
+      } else {
+        absent(file);
+        need(!unmarked && !presentAfterMissing);
+        retired++;
+      }
+    }
+    const target = path18.join(runtime, "page-requests", sha2(successor) + ".json");
+    let stage = "prepared";
+    let continuation;
+    if (exists5(marker) || moved) {
+      need((await read4(moved ? path18.join(archive, "retained-rotation") : marker, 2e5)).equals(queuedBytes));
+      stage = retired === plan.retire.length ? "retired" : "retiring";
+      if (exists5(target)) {
+        need(retired === plan.retire.length);
+        const native = JSON.parse((await read4(target, 2e5)).toString("utf8"));
+        if (native.stage === "created") {
+          need(native.registered === true && native.preparedEnvironment && ((_a = native.page) == null ? void 0 : _a.id) === pageId && same2(native, { ...queued, stage: "created", preparedEnvironment: native.preparedEnvironment, page: native.page, registered: true }));
+          continuation = { requestId: successor, pageId, status: "created", recordedCreated: true };
+          stage = "registration-observed";
+        } else {
+          need(!sealed && same2(native, queued));
+          continuation = { requestId: successor, pageId, status: "queued", recordedCreated: false };
+          stage = "reservation-observed";
+        }
+      } else {
+        need(!sealed);
+        absent(target);
+      }
+    } else {
+      need(!sealed);
+      absent(marker);
+      if (exists5(target)) {
+        need(retired === plan.retire.length);
+        const native = JSON.parse((await read4(target, 2e5)).toString("utf8"));
+        need((native == null ? void 0 : native.schemaVersion) === 1 && same2(native.request, queued.request) && native.requestHash === queued.requestHash && native.requestId === successor && native.pageId === pageId && ["queued", "preparing", "environment", "created", "launching", "completed", "blocked", "needs-review"].includes(native.stage));
+        continuation = { requestId: successor, pageId, status: native.stage, recordedCreated: native.registered === true };
+        stage = "continuation-observed";
+      } else {
+        absent(target);
+        need(retired === 0 && !entries2.some((name) => name.startsWith("step-")));
+      }
+    }
+    checks.forEach((check) => check());
+    return {
+      ...result,
+      status: "observed",
+      stage,
+      archiveIntegrity: "verified",
+      planHash,
+      reviewHash: plan.reviewHash,
+      archivedFiles: rows.size,
+      retiredFiles: retired,
+      continuation
+    };
+  } catch (e) {
+    return result;
+  }
+}
+var fs15, path18, import_crypto18, sha2, same2, need, hex, requestPattern, evidenceName, directoryName, signature;
+var init_page_history_archive_inspection = __esm({
+  "page-history-archive-inspection.ts"() {
+    fs15 = __toESM(require("fs"));
+    path18 = __toESM(require("path"));
+    import_crypto18 = require("crypto");
+    init_installed_workflow_location();
+    init_page_history_review();
+    init_page_creation();
+    sha2 = (value2) => (0, import_crypto18.createHash)("sha256").update(value2).digest("hex");
+    same2 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    need = (value2) => {
+      if (!value2) throw new Error("Unverified archive evidence");
+    };
+    hex = (value2) => typeof value2 === "string" && /^[a-f0-9]{64}$/.test(value2);
+    requestPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+    evidenceName = /^(?:[a-f0-9-]{36}(?:\.stop)?\.json|disposition-[a-f0-9-]{36}-\d+\.snapshot|plugin-observation-[a-f0-9-]{36}\.proof|timings\/timing-[a-f0-9-]{36}\.json|page-requests\/[a-f0-9]{64}\.json)$/;
+    directoryName = /^(?:timings|page-requests|cli-[a-f0-9-]{36})$/;
+    signature = (s) => [s.dev, s.ino, s.mode, s.nlink, s.size, s.mtimeNs, s.ctimeNs].map(String).join(":");
+  }
+});
+
+// page-archive-permit.ts
+var page_archive_permit_exports = {};
+__export(page_archive_permit_exports, {
+  acquireArchivePagePermit: () => acquireArchivePagePermit,
+  assertArchivePageRegistration: () => assertArchivePageRegistration,
+  verifyArchivePagePermit: () => verifyArchivePagePermit
+});
+function read2(file, max = 2e5) {
+  const before = stamp3(file), stat = fs16.lstatSync(file);
+  if (!stat.isFile() || stat.size > max) fail();
+  const fd = fs16.openSync(file, fs16.constants.O_RDONLY | (fs16.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs16.fstatSync(fd, { bigint: true });
+    if ([opened.dev, opened.ino, opened.mode, opened.nlink, opened.size, opened.mtimeNs, opened.ctimeNs].join(":") !== before) fail();
+    const bytes = fs16.readFileSync(fd);
+    if (bytes.length !== stat.size || stamp3(file) !== before) fail();
+    return bytes;
+  } finally {
+    fs16.closeSync(fd);
+  }
+}
+function names3(directory3) {
+  const before = stamp3(directory3), handle = fs16.opendirSync(directory3), result = [];
+  try {
+    for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+      if (result.length >= 520) fail();
+      result.push(entry.name);
+    }
+  } finally {
+    handle.closeSync();
+  }
+  if (stamp3(directory3) !== before) fail();
+  return result.sort();
+}
+async function acquireArchivePagePermit(vault, lease, sourceId, planHash, reviewHash2, current) {
+  var _a;
+  current();
+  lease.assertOwned();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(sourceId) || !/^[a-f0-9]{64}$/.test(planHash) || !/^[a-f0-9]{64}$/.test(reviewHash2)) fail();
+  const runtime = lease.directory, pkg = path19.dirname(runtime), sibling = "page-history-archive-" + sha3(sourceId);
+  const archive = path19.join(pkg, sibling), marker = path19.join(runtime, "page-history-rotation");
+  const files2 = [
+    archive,
+    ...names3(archive).map((n) => path19.join(archive, n)),
+    ...names3(path19.join(archive, "bytes")).map((n) => path19.join(archive, "bytes", n)),
+    path19.join(runtime, "page-requests", sha3(sourceId) + ".json"),
+    marker
+  ];
+  const stamps = files2.map(stamp3);
+  const catalogFile = path19.join(pkg, "data.json"), catalogStamp = stamp3(catalogFile);
+  const catalogBytes = read2(catalogFile, 16 * 1024 * 1024), catalog = JSON.parse(catalogBytes.toString("utf8"));
+  const { inspectPageHistoryArchive: inspectPageHistoryArchive2 } = await Promise.resolve().then(() => (init_page_history_archive_inspection(), page_history_archive_inspection_exports));
+  const seen = await inspectPageHistoryArchive2(vault, sourceId, pkg);
+  current();
+  lease.assertOwned();
+  if (seen.status !== "observed" || seen.stage !== "reservation-observed" || seen.planHash !== planHash || seen.reviewHash !== reviewHash2 || ((_a = seen.continuation) == null ? void 0 : _a.status) !== "queued" || seen.continuation.recordedCreated) fail();
+  const plan = JSON.parse(read2(path19.join(archive, "plan"), 256 * 1024).toString("utf8"));
+  if (sha3(catalogBytes) !== plan.catalog || stamp3(catalogFile) !== catalogStamp) fail();
+  const queuedText = read2(path19.join(archive, "queued")).toString("utf8"), queued = JSON.parse(queuedText);
+  if (queued.owner !== lease.token || read2(marker).toString("utf8") !== queuedText) fail();
+  const { requestId: requestId2, pageId } = seen.continuation, target = path19.join(runtime, "page-requests", sha3(requestId2) + ".json");
+  const repository = fs16.realpathSync(queued.request.repository), directory3 = path19.join(repository, WORKTREE_FOLDER, pageId);
+  const params = JSON.stringify(queued.request), permit = Object.freeze({
+    runtime,
+    sibling,
+    requestId: requestId2,
+    pageId,
+    repository,
+    directory: directory3,
+    branch: queued.request.branch
+  });
+  let publishedCatalog;
+  const check = () => {
+    lease.assertOwned();
+    if (files2.some((file, i) => stamp3(file) !== stamps[i])) fail();
+    const record = JSON.parse(read2(target).toString("utf8"));
+    if (record.requestId !== requestId2 || record.pageId !== pageId || record.requestHash !== queued.requestHash || JSON.stringify(record.request) !== params || record.owner !== lease.token || record.request.launch || !Array.isArray(record.waitForRuns) || record.waitForRuns.length || !["queued", "preparing", "environment", "created", "blocked", "needs-review"].includes(record.stage)) fail();
+    const intent = record.preparedEnvironment, page = record.page, request2 = queued.request;
+    if (intent && (intent.kind !== "worktree" || intent.directory !== directory3 || intent.repository !== repository || intent.branch !== permit.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit))) fail();
+    if (["preparing", "environment", "created"].includes(record.stage) && !intent) fail();
+    if (["environment", "created"].includes(record.stage) && !page) fail();
+    if (page) {
+      if (!intent || page.id !== pageId || page.kind !== "worktree" || page.directory !== directory3 || page.repository !== repository || page.branch !== permit.branch || page.baseCommit !== intent.baseCommit || page.name !== request2.name || page.objective !== request2.objective || page.requirementId !== request2.requirementId || !Array.isArray(page.workflowIds) || page.workflowIds.length || !Array.isArray(page.taskIds) || page.taskIds.length || Object.keys(page).some((key) => ![
+        "id",
+        "name",
+        "objective",
+        "kind",
+        "directory",
+        "repository",
+        "branch",
+        "baseCommit",
+        "workflowIds",
+        "taskIds",
+        "requirementId",
+        "requirementFile"
+      ].includes(key))) fail();
+      if (page.requirementFile && (request2.requirementText === void 0 || page.requirementFile.path !== ".autooc/requirement.md" || page.requirementFile.sha256 !== sha3(request2.requirementText))) fail();
+    }
+    const now = stamp3(catalogFile);
+    if (now !== catalogStamp) {
+      const approved = publishedCatalog;
+      if (!approved) return fail();
+      if (JSON.stringify(page) !== approved.page) fail();
+      if (now !== approved.stamp) {
+        if (sha3(read2(catalogFile, 16 * 1024 * 1024)) !== approved.hash) fail();
+        approved.stamp = now;
+      }
+    }
+  };
+  const registration = (file, previous, next) => {
+    var _a2;
+    check();
+    if (file !== catalogFile || !previous || !next || JSON.stringify(previous) !== JSON.stringify(catalog)) fail();
+    const record = JSON.parse(read2(target).toString("utf8")), pages = previous.workPages || [], page = (_a2 = next.workPages) == null ? void 0 : _a2[pages.length];
+    if (record.stage !== "environment" || record.registered || !record.page || !page || page.id !== pageId || pages.some((p) => p.id === pageId) || JSON.stringify(page) !== JSON.stringify(record.page) || JSON.stringify({ ...previous, workPages: [...pages, page] }) !== JSON.stringify(next)) fail();
+    const approved = { hash: sha3(JSON.stringify(next, null, 2)), page: JSON.stringify(page) };
+    if (publishedCatalog && (publishedCatalog.hash !== approved.hash || publishedCatalog.page !== approved.page)) fail();
+    publishedCatalog != null ? publishedCatalog : publishedCatalog = approved;
+  };
+  check();
+  permits.set(permit, { check, registration });
+  return { permit, release: () => {
+    permits.delete(permit);
+  } };
+}
+function verifyArchivePagePermit(runtime, permit) {
+  const state = permits.get(permit);
+  if (!state || runtime !== permit.runtime) fail();
+  state.check();
+}
+function assertArchivePageRegistration(permit, file, previous, next) {
+  const state = permits.get(permit);
+  if (!state) fail();
+  state.registration(file, previous, next);
+}
+var fs16, path19, import_crypto19, permits, sha3, fail, stamp3;
+var init_page_archive_permit = __esm({
+  "page-archive-permit.ts"() {
+    fs16 = __toESM(require("fs"));
+    path19 = __toESM(require("path"));
+    import_crypto19 = require("crypto");
+    init_work_pages();
+    permits = /* @__PURE__ */ new WeakMap();
+    sha3 = (bytes) => (0, import_crypto19.createHash)("sha256").update(bytes).digest("hex");
+    fail = () => {
+      throw new Error("Scoped continuation evidence changed");
+    };
+    stamp3 = (file) => {
+      const stat = fs16.lstatSync(file, { bigint: true });
+      if (stat.isSymbolicLink() || fs16.realpathSync(file) !== file || !stat.isDirectory() && (!stat.isFile() || stat.nlink !== BigInt(1))) fail();
+      return [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+    };
+  }
+});
+
+// page-history-barrier.ts
+function assertNoPageHistoryRotation(runtime, permit) {
+  if (permit) verifyArchivePagePermit(runtime, permit);
+  let blocked = false;
+  try {
+    fs17.lstatSync(path20.join(runtime, "page-history-rotation"));
+    blocked = !permit;
+  } catch (error) {
+    if (error.code !== "ENOENT") blocked = true;
+  }
+  if (!blocked) {
+    let directory3;
+    try {
+      directory3 = fs17.opendirSync(path20.dirname(runtime));
+      let count = 0;
+      for (let entry = directory3.readSync(); entry; entry = directory3.readSync()) {
+        if (++count > 1024) {
+          blocked = true;
+          break;
+        }
+        if (entry.name.startsWith("page-history-archive-") && entry.name !== (permit == null ? void 0 : permit.sibling)) {
+          blocked = true;
+          break;
+        }
+        if (entry.name.startsWith("completed-page-history-")) assertCompletedArchive(runtime, entry.name);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") blocked = true;
+    } finally {
+      directory3 == null ? void 0 : directory3.closeSync();
+    }
+  }
+  if (!blocked) return;
+  throw Object.assign(new Error("Page history rotation requires inspection and recovery before starting or changing work"), {
+    code: "PAGE_HISTORY_ROTATION_PENDING"
+  });
+}
+var fs17, path20;
+var init_page_history_barrier = __esm({
+  "page-history-barrier.ts"() {
+    fs17 = __toESM(require("fs"));
+    path20 = __toESM(require("path"));
+    init_page_archive_permit();
+    init_page_archive_finalize();
+  }
+});
 
 // node_modules/@lezer/javascript/dist/index.cjs
 var require_dist = __commonJS({
@@ -392,9 +5663,9 @@ var require_dist2 = __commonJS({
     ]);
     function defID(type) {
       return (node, def) => {
-        let id2 = node.node.getChild("VariableDefinition");
-        if (id2)
-          def(id2, type);
+        let id3 = node.node.getChild("VariableDefinition");
+        if (id3)
+          def(id3, type);
         return true;
       };
     }
@@ -480,16 +5751,16 @@ var require_dist2 = __commonJS({
         validFor: Identifier
       };
     }
-    function pathFor(read2, member, name) {
+    function pathFor(read4, member, name) {
       var _a;
-      let path54 = [];
+      let path63 = [];
       for (; ; ) {
         let obj = member.firstChild, prop;
         if ((obj === null || obj === void 0 ? void 0 : obj.name) == "VariableName") {
-          path54.push(read2(obj));
-          return { path: path54.reverse(), name };
+          path63.push(read4(obj));
+          return { path: path63.reverse(), name };
         } else if ((obj === null || obj === void 0 ? void 0 : obj.name) == "MemberExpression" && ((_a = prop = obj.lastChild) === null || _a === void 0 ? void 0 : _a.name) == "PropertyName") {
-          path54.push(read2(prop));
+          path63.push(read4(prop));
           member = obj;
         } else {
           return null;
@@ -497,18 +5768,18 @@ var require_dist2 = __commonJS({
       }
     }
     function completionPath(context) {
-      let read2 = (node) => context.state.doc.sliceString(node.from, node.to);
+      let read4 = (node) => context.state.doc.sliceString(node.from, node.to);
       let inner = language.syntaxTree(context.state).resolveInner(context.pos, -1);
       if (inner.name == "PropertyName") {
-        return pathFor(read2, inner.parent, read2(inner));
+        return pathFor(read4, inner.parent, read4(inner));
       } else if ((inner.name == "." || inner.name == "?.") && inner.parent.name == "MemberExpression") {
-        return pathFor(read2, inner.parent, "");
+        return pathFor(read4, inner.parent, "");
       } else if (dontComplete.indexOf(inner.name) > -1) {
         return null;
-      } else if (inner.name == "VariableName" || inner.to - inner.from < 20 && Identifier.test(read2(inner))) {
-        return { path: [], name: read2(inner) };
+      } else if (inner.name == "VariableName" || inner.to - inner.from < 20 && Identifier.test(read4(inner))) {
+        return { path: [], name: read4(inner) };
       } else if (inner.name == "MemberExpression") {
-        return pathFor(read2, inner, "");
+        return pathFor(read4, inner, "");
       } else {
         return context.explicit ? { path: [], name: "" } : null;
       }
@@ -542,20 +5813,20 @@ var require_dist2 = __commonJS({
     function scopeCompletionSource(scope) {
       let cache2 = /* @__PURE__ */ new Map();
       return (context) => {
-        let path54 = completionPath(context);
-        if (!path54)
+        let path63 = completionPath(context);
+        if (!path63)
           return null;
         let target = scope;
-        for (let step of path54.path) {
+        for (let step of path63.path) {
           target = target[step];
           if (!target)
             return null;
         }
         let options = cache2.get(target);
         if (!options)
-          cache2.set(target, options = enumeratePropertyCompletions(target, !path54.path.length));
+          cache2.set(target, options = enumeratePropertyCompletions(target, !path63.path.length));
         return {
-          from: context.pos - path54.name.length,
+          from: context.pos - path63.name.length,
           options,
           validFor: Identifier
         };
@@ -591,22 +5862,22 @@ var require_dist2 = __commonJS({
           }),
           language.foldNodeProp.add({
             "Block ClassBody SwitchBody EnumBody ObjectExpression ArrayExpression ObjectType": language.foldInside,
-            BlockComment(tree2) {
-              return { from: tree2.from + 2, to: tree2.to - 2 };
+            BlockComment(tree3) {
+              return { from: tree3.from + 2, to: tree3.to - 2 };
             },
-            JSXElement(tree2) {
-              let open = tree2.firstChild;
+            JSXElement(tree3) {
+              let open = tree3.firstChild;
               if (!open || open.name == "JSXSelfClosingTag")
                 return null;
-              let close = tree2.lastChild;
-              return { from: open.to, to: close.type.isError ? tree2.to : close.from };
+              let close = tree3.lastChild;
+              return { from: open.to, to: close.type.isError ? tree3.to : close.from };
             },
-            "JSXSelfClosingTag JSXOpenTag"(tree2) {
+            "JSXSelfClosingTag JSXOpenTag"(tree3) {
               var _a;
-              let name = (_a = tree2.firstChild) === null || _a === void 0 ? void 0 : _a.nextSibling, close = tree2.lastChild;
+              let name = (_a = tree3.firstChild) === null || _a === void 0 ? void 0 : _a.nextSibling, close = tree3.lastChild;
               if (!name || name.type.isError)
                 return null;
-              return { from: name.to, to: close.type.isError ? tree2.to : close.from };
+              return { from: name.to, to: close.type.isError ? tree3.to : close.from };
             }
           })
         ]
@@ -656,8 +5927,8 @@ var require_dist2 = __commonJS({
         node = node.parent;
       }
     }
-    function elementName(doc, tree2, max = doc.length) {
-      for (let ch = tree2 === null || tree2 === void 0 ? void 0 : tree2.firstChild; ch; ch = ch.nextSibling) {
+    function elementName(doc, tree3, max = doc.length) {
+      for (let ch = tree3 === null || tree3 === void 0 ? void 0 : tree3.firstChild; ch; ch = ch.nextSibling) {
         if (ch.name == "JSXIdentifier" || ch.name == "JSXBuiltin" || ch.name == "JSXNamespacedName" || ch.name == "JSXMemberExpression")
           return doc.sliceString(ch.from, Math.min(ch.to, max));
       }
@@ -7155,7 +12426,7 @@ var require_manifest = __commonJS({
     module2.exports = {
       id: "auto-oc",
       name: "AutoOC \u2014 OpenCode Task Scheduler",
-      version: "1.7.36",
+      version: "1.7.37",
       minAppVersion: "1.0.0",
       description: "Schedule and run OpenCode CLI tasks and visual workflows from Obsidian.",
       author: "JuanPe",
@@ -7212,7 +12483,7 @@ function workflowEditSizeError(value2) {
   return bytes > WORKFLOW_EDIT_MAX_CHANGES_BYTES ? `Workflow edit changes size ${bytes} exceeds maximum ${WORKFLOW_EDIT_MAX_CHANGES_BYTES} UTF-8 bytes` : void 0;
 }
 var object = (value2) => value2 && typeof value2 === "object" && !Array.isArray(value2);
-var only = (value2, keys) => object(value2) && Object.keys(value2).every((key) => keys.includes(key));
+var only = (value2, keys2) => object(value2) && Object.keys(value2).every((key) => keys2.includes(key));
 function validWorkflowEdit(value2) {
   if (!object(value2) || value2.command !== "edit-workflow" || typeof value2.workflowId !== "string" || !value2.workflowId.length || value2.workflowId.length > 256 || /[\0\r\n]/.test(value2.workflowId) || typeof value2.expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(value2.expectedHash) || value2.taskId !== void 0 || value2.runId !== void 0) return false;
   const c = value2.changes;
@@ -7251,8 +12522,8 @@ async function applyWorkflowEdit(host, command) {
   const workflow = matches[0];
   if (workflowEditHash(workflow) !== command.expectedHash) throw new Error("Workflow edit conflict; export the current definition before editing again");
   const edits = [];
-  const add = (target, patch, keys) => {
-    for (const key of keys) if (Object.prototype.hasOwnProperty.call(patch, key)) edits.push({ target, key, had: Object.prototype.hasOwnProperty.call(target, key), before: target[key], after: patch[key] });
+  const add = (target, patch, keys2) => {
+    for (const key of keys2) if (Object.prototype.hasOwnProperty.call(patch, key)) edits.push({ target, key, had: Object.prototype.hasOwnProperty.call(target, key), before: target[key], after: patch[key] });
   };
   add(workflow, command.changes, ["name", "description"]);
   for (const patch of command.changes.stepChanges || []) {
@@ -7322,11 +12593,14 @@ async function applyTaskEdit(host, command) {
   return { taskId: task.id, definitionHash: expected };
 }
 
+// main.ts
+init_page_history_barrier();
+
 // execution-history.ts
-var fs = __toESM(require("fs"));
-var path = __toESM(require("path"));
+var fs18 = __toESM(require("fs"));
+var path21 = __toESM(require("path"));
 function historyDirectoryIdentity(directory3) {
-  const stat = fs.lstatSync(directory3);
+  const stat = fs18.lstatSync(directory3);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe execution history directory");
   return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
 }
@@ -7355,16 +12629,16 @@ function resolveLoadedHistoryRetention(catalog, file, version) {
   if (catalog !== null && catalog !== void 0) return resolveExecutionHistoryRetention(catalog);
   if (file && (!version || version.textHash !== null)) throw new Error("Invalid AutoOC history configuration");
   if (file) {
-    const directory3 = path.dirname(file), name = path.basename(file);
-    const stat = fs.lstatSync(directory3);
+    const directory3 = path21.dirname(file), name = path21.basename(file);
+    const stat = fs18.lstatSync(directory3);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe history configuration directory");
-    const entries2 = fs.readdirSync(directory3);
+    const entries2 = fs18.readdirSync(directory3);
     if (entries2.some((entry) => entry === name || entry.startsWith(name + "."))) {
       throw new Error("Configuration missing or changed with existing evidence; inspect settings recovery before creating a catalog");
     }
     if (entries2.includes("runtime")) {
-      const runtime = path.join(directory3, "runtime"), st = fs.lstatSync(runtime);
-      if (!st.isDirectory() || st.isSymbolicLink() || fs.readdirSync(runtime).some((entry) => entry !== "execution.lock")) {
+      const runtime = path21.join(directory3, "runtime"), st = fs18.lstatSync(runtime);
+      if (!st.isDirectory() || st.isSymbolicLink() || fs18.readdirSync(runtime).some((entry) => entry !== "execution.lock")) {
         throw new Error("Configuration missing with existing runtime evidence; inspect settings recovery before creating a catalog");
       }
     }
@@ -7373,1447 +12647,40 @@ function resolveLoadedHistoryRetention(catalog, file, version) {
 }
 
 // execution-history-cleanup.ts
-var fs9 = __toESM(require("fs"));
-var path11 = __toESM(require("path"));
-var import_crypto9 = require("crypto");
-
-// installed-workflow-location.ts
-var fs3 = __toESM(require("fs"));
-var path3 = __toESM(require("path"));
-
-// path-identity.ts
-var fs2 = __toESM(require("fs"));
-var path2 = __toESM(require("path"));
-function physicalPath(location) {
-  return process.platform === "win32" ? fs2.realpathSync.native(location) : fs2.realpathSync(location);
-}
-function samePhysicalPath(left, right) {
-  return path2.relative(physicalPath(left), physicalPath(right)) === "";
-}
-function isWithinPhysicalPath(root, location) {
-  const relative15 = path2.relative(physicalPath(root), physicalPath(location));
-  return relative15 !== ".." && !relative15.startsWith(".." + path2.sep) && !path2.isAbsolute(relative15);
-}
-
-// installed-workflow-location.ts
-function regularDirectory(directory3) {
-  const stat = fs3.lstatSync(directory3);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Installation must use regular directories");
-}
-function optionalStat(file) {
-  try {
-    return fs3.lstatSync(file);
-  } catch (error) {
-    if (error.code === "ENOENT") return void 0;
-    throw error;
-  }
-}
-function resolveInstalledWorkflowLocation(vaultPath, installationDirectory) {
-  if (!path3.isAbsolute(vaultPath)) throw new Error("Explicit absolute vault required");
-  const vault = physicalPath(vaultPath);
-  regularDirectory(vault);
-  let relative15 = path3.join(".obsidian", "plugins", "auto-oc");
-  if (installationDirectory !== void 0) {
-    if (typeof installationDirectory !== "string" || !installationDirectory || installationDirectory.includes("\0") || installationDirectory.split(/[\\/]/).some((part) => part === "." || part === "..")) {
-      throw new Error("Invalid installation location");
-    }
-    if (process.platform === "win32" && path3.isAbsolute(installationDirectory)) {
-      let inspected = path3.parse(installationDirectory).root;
-      for (const part of installationDirectory.slice(inspected.length).split(/[\\/]/)) {
-        if (!part || part.includes(":")) throw new Error("Invalid installation component");
-        inspected = path3.join(inspected, part);
-        regularDirectory(inspected);
-      }
-      relative15 = path3.relative(vault, physicalPath(inspected));
-    } else {
-      relative15 = path3.isAbsolute(installationDirectory) ? path3.relative(path3.resolve(vaultPath), installationDirectory) : installationDirectory;
-    }
-    if (!relative15 || path3.isAbsolute(relative15) || relative15.split(/[\\/]/).some((part) => part === ".." || part.includes(":"))) {
-      throw new Error("Installation must remain inside the vault");
-    }
-  }
-  let directory3 = vault;
-  for (const part of relative15.split(/[\\/]/)) {
-    if (!part) throw new Error("Invalid installation component");
-    directory3 = path3.join(directory3, part);
-    regularDirectory(directory3);
-  }
-  directory3 = physicalPath(directory3);
-  if (!isWithinPhysicalPath(vault, directory3)) throw new Error("Installation must remain inside the vault");
-  const configurationFile = path3.join(directory3, "data.json");
-  const configStat = optionalStat(configurationFile);
-  if (configStat && (configStat.isSymbolicLink() || !configStat.isFile())) throw new Error("Configuration must be a regular file");
-  const runtimeDirectory = path3.join(directory3, "runtime");
-  const runtimeStat = optionalStat(runtimeDirectory);
-  if (runtimeStat && (runtimeStat.isSymbolicLink() || !runtimeStat.isDirectory())) throw new Error("Invalid runtime directory");
-  return { vault, installationDirectory: directory3, configurationFile, runtimeDirectory };
-}
-function ensureInstalledWorkflowRuntime(location) {
-  const current = resolveInstalledWorkflowLocation(location.vault, location.installationDirectory);
-  if (current.runtimeDirectory !== location.runtimeDirectory) throw new Error("Installation location changed");
-  try {
-    fs3.mkdirSync(current.runtimeDirectory);
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-  }
-  regularDirectory(current.runtimeDirectory);
-}
-
-// execution-journal.ts
-var fs6 = __toESM(require("fs"));
-var path6 = __toESM(require("path"));
-var import_crypto6 = require("crypto");
-var import_util2 = require("util");
-
-// settings-writer.ts
-var fs5 = __toESM(require("fs"));
-var path5 = __toESM(require("path"));
-var import_crypto5 = require("crypto");
-var import_string_decoder = require("string_decoder");
-var import_perf_hooks3 = require("perf_hooks");
-var import_timers2 = require("timers");
-var import_child_process = require("child_process");
-
-// execution-timing.ts
-var fs4 = __toESM(require("fs"));
-var path4 = __toESM(require("path"));
-var import_crypto3 = require("crypto");
-var import_perf_hooks = require("perf_hooks");
-
-// execution-failure.ts
-var stages = /* @__PURE__ */ new WeakMap();
-var names = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AbortError"];
-var codes = ["EACCES", "EPERM", "EBUSY", "EIO", "ENOSPC", "ENOENT", "EEXIST", "EMFILE", "EINVAL", "ETIMEDOUT", "EPIPE"];
-var reasons = {
-  "Catalog progress does not match the durable checkpoint": "checkpoint_mismatch",
-  "Progress identity or definition mismatch": "definition_mismatch",
-  "Stale progress cannot replace current execution": "stale_progress",
-  "AutoOC confirmed catalog changed externally; reload before saving": "confirmed_catalog_changed",
-  "AutoOC configuration changed externally; reload before saving": "catalog_changed",
-  "AutoOC configuration changed during preparation; reload before saving": "catalog_changed_during_preparation",
-  "AutoOC configuration changed during replacement; reload before saving": "catalog_changed_during_replacement",
-  "Configuration changed while reading": "catalog_changed_during_read",
-  "Configuration identity changed while reading": "catalog_identity_changed",
-  "Settings write lock ownership changed": "settings_lock_changed",
-  "Settings intent ownership changed": "settings_intent_owner_changed",
-  "Settings write evidence retained for recovery": "settings_recovery_required",
-  "Catalog has no confirmed version": "catalog_version_missing",
-  "AutoOC settings changed while loading; reload before saving": "settings_changed_during_load",
-  "AutoOC settings changed during recovery; reload before saving": "settings_changed_during_recovery",
-  "AutoOC settings changed during execution; local edits preserved; reload before continuing": "settings_changed_during_execution",
-  "Confirmed catalog progress identity mismatch": "host_progress_identity_mismatch",
-  "CLI receipt identity changed": "receipt_identity_changed",
-  "CLI publication temporary identity changed": "receipt_temporary_changed"
-};
-function markExecutionFailure(error, stage) {
-  if (error && (typeof error === "object" || typeof error === "function") && !stages.has(error)) stages.set(error, stage);
-}
-async function withFailureStage(stage, operation) {
-  try {
-    return await operation();
-  } catch (error) {
-    markExecutionFailure(error, stage);
-    throw error;
-  }
-}
-function describeExecutionFailure(error) {
-  const result = { stage: "execution", name: "Error", reason: "unclassified", frames: [] };
-  try {
-    if (!error || typeof error !== "object") return result;
-    result.stage = stages.get(error) || "execution";
-    const value2 = error;
-    const name = value2.name;
-    if (typeof name === "string" && names.includes(name)) result.name = name;
-    const code = value2.code;
-    if (typeof code === "string" && codes.includes(code)) result.code = code;
-    const message = value2.message;
-    if (typeof message === "string" && Object.prototype.hasOwnProperty.call(reasons, message)) result.reason = reasons[message];
-    const stack = value2.stack;
-    if (typeof stack === "string") for (const line of stack.slice(0, 16384).split("\n").slice(1)) {
-      const match = line.match(/[\\/](main\.(?:js|ts)|autooc-(?:runtime|cli)\.cjs|settings-writer\.ts|workflow-catalog-progress\.ts|cli-plugin-requests\.ts|workflow-session\.ts|installed-workflow-host\.ts):(\d+):(\d+)\)?$/);
-      if (match && result.frames.length < 8) result.frames.push({ file: match[1], line: Number(match[2]), column: Number(match[3]) });
-    }
-  } catch (e) {
-  }
-  return result;
-}
-
-// execution-timing.ts
-var idPattern = /^[a-zA-Z0-9-]{1,256}$/;
-function safeFile(file) {
-  try {
-    const stat = fs4.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 524288) throw new Error("Unsafe timing file");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-}
-function publish(context) {
-  if (context.failed || !fs4.existsSync(context.runtime) || !context.value.requestId && !context.value.runId) return;
-  context.value.updatedAt = Date.now();
-  context.pending = JSON.stringify(context.value);
-  if (context.writing) return;
-  context.writing = true;
-  context.tail = (async () => {
-    while (context.pending !== void 0) {
-      const bytes = context.pending;
-      context.pending = void 0;
-      const root = fs4.realpathSync(context.runtime), stat = fs4.lstatSync(context.runtime);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe timing directory");
-      const directory3 = path4.join(root, "timings");
-      try {
-        fs4.mkdirSync(directory3, { mode: 448 });
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-      }
-      const directoryStat = fs4.lstatSync(directory3);
-      if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || fs4.realpathSync(directory3) !== directory3) throw new Error("Unsafe timing directory");
-      const file = path4.join(directory3, "timing-" + context.value.attemptId + ".json"), temp = file + "." + (0, import_crypto3.randomUUID)() + ".tmp";
-      safeFile(file);
-      try {
-        await fs4.promises.writeFile(temp, bytes, { flag: "wx", mode: 384 });
-        safeFile(file);
-        await fs4.promises.rename(temp, file);
-      } finally {
-        try {
-          await fs4.promises.unlink(temp);
-        } catch (e) {
-        }
-      }
-    }
-  })().catch(() => {
-    context.failed = true;
-  }).finally(() => {
-    context.writing = false;
-    if (context.pending !== void 0 && !context.failed) publish(context);
-  });
-}
-function startPhaseTiming(phase, stepId, context) {
-  var _a;
-  if (!context) return () => {
-  };
-  const metric = (_a = context.value.phases)[phase] || (_a[phase] = { count: 0, totalMs: 0, maxMs: 0, active: 0 });
-  let span;
-  if (stepId && stepId.length <= 256) {
-    if (context.value.spans.length < 256) {
-      span = { phase, stepId, index: context.value.spans.length, startedAt: Date.now(), active: true };
-      context.value.spans.push(span);
-    } else context.value.droppedSpans++;
-  }
-  const started = import_perf_hooks.performance.now();
-  let ended = false;
-  metric.active++;
-  publish(context);
-  return () => {
-    if (ended) return;
-    ended = true;
-    const elapsed = Math.max(0, import_perf_hooks.performance.now() - started);
-    metric.active--;
-    metric.count++;
-    metric.totalMs += elapsed;
-    metric.maxMs = Math.max(metric.maxMs, elapsed);
-    if (span) {
-      span.durationMs = elapsed;
-      span.active = false;
-    }
-    publish(context);
-  };
-}
-function bindTimingRun(runId, context) {
-  if (!context) return;
-  if (!idPattern.test(runId) || context.value.runId && context.value.runId !== runId) {
-    context.failed = true;
-    return;
-  }
-  context.value.runId = runId;
-  publish(context);
-}
-async function withExecutionTiming(runtime, identity2, operation, existing) {
-  runtime = fs4.existsSync(runtime) ? fs4.realpathSync(runtime) : path4.resolve(runtime);
-  if ((existing == null ? void 0 : existing.runtime) === runtime) return operation(existing);
-  const now = Date.now(), value2 = { schemaVersion: 1, attemptId: (0, import_crypto3.randomUUID)(), requestId: identity2.requestId, runId: identity2.runId, startedAt: now, updatedAt: now, finished: false, phases: {}, spans: [], droppedSpans: 0 };
-  if (identity2.queueMs !== void 0 && Number.isFinite(identity2.queueMs) && identity2.queueMs >= 0) value2.phases.queue = { count: 1, totalMs: identity2.queueMs, maxMs: identity2.queueMs, active: 0 };
-  const context = { runtime, value: value2, tail: Promise.resolve(), failed: false, writing: false };
-  publish(context);
-  try {
-    return await operation(context);
-  } catch (error) {
-    value2.failure = describeExecutionFailure(error);
-    throw error;
-  } finally {
-    value2.finished = true;
-    publish(context);
-    while (context.writing || context.pending !== void 0 && !context.failed) await context.tail;
-  }
-}
-
-// cooperative-json.ts
-var import_crypto4 = require("crypto");
-var import_timers = require("timers");
-var import_perf_hooks2 = require("perf_hooks");
-var import_util = require("util");
-var CHUNK = 16 * 1024;
-var invalid = () => new SyntaxError("Cannot read valid AutoOC configuration");
-async function run(work) {
-  let deadline = import_perf_hooks2.performance.now() + 4;
-  for (; ; ) {
-    const next = work.next();
-    if (next.done) return next.value;
-    if (import_perf_hooks2.performance.now() >= deadline) {
-      await new Promise((resolve19) => (0, import_timers.setImmediate)(resolve19));
-      deadline = import_perf_hooks2.performance.now() + 4;
-    }
-  }
-}
-async function parseCooperatively(text3) {
-  let offset = 0, budget = CHUNK;
-  const decoded = /* @__PURE__ */ new Map();
-  let decodedSize = 0;
-  const strings = /* @__PURE__ */ new Map();
-  let stringsSize = 0;
-  function decode(source) {
-    const previous = decoded.get(source);
-    if (previous !== void 0) return previous;
-    const value3 = JSON.parse('"' + source + '"');
-    const size = 2 * (source.length + value3.length);
-    if (decodedSize + size <= 1024 * 1024 && decoded.size < 1024) {
-      decoded.set(source, value3);
-      decodedSize += size;
-    }
-    return value3;
-  }
-  function* step() {
-    if (--budget <= 0) {
-      budget = CHUNK;
-      yield;
-    }
-  }
-  function* whitespace() {
-    while (offset < text3.length && /[\x20\t\r\n]/.test(text3[offset])) {
-      offset++;
-      yield* step();
-    }
-  }
-  function* string() {
-    if (text3[offset++] !== '"') throw invalid();
-    const start = offset, boundaries = [];
-    let chunkStart = start;
-    while (offset < text3.length) {
-      const char = text3.charCodeAt(offset++);
-      if (char === 34) {
-        const end = offset - 1, length = end - start;
-        const encoded = length >= CHUNK && length <= 4 * 1024 * 1024 ? text3.slice(start, end) : void 0;
-        const previous = encoded === void 0 ? void 0 : strings.get(encoded);
-        if (previous !== void 0) return previous;
-        const pieces = [];
-        chunkStart = start;
-        for (const boundary of boundaries) {
-          pieces.push(decode(text3.slice(chunkStart, boundary)));
-          chunkStart = boundary;
-          yield;
-        }
-        pieces.push(decode(text3.slice(chunkStart, end)));
-        const value3 = pieces.join("");
-        const size = encoded === void 0 ? 0 : 2 * (encoded.length + value3.length);
-        if (encoded !== void 0 && strings.size < 1024 && stringsSize + size <= 16 * 1024 * 1024) {
-          strings.set(encoded, value3);
-          stringsSize += size;
-        }
-        return value3;
-      }
-      if (char < 32) throw invalid();
-      if (char === 92) {
-        if (text3[offset] === "u") offset += 5;
-        else offset++;
-      }
-      if (offset - chunkStart >= CHUNK) {
-        boundaries.push(offset);
-        chunkStart = offset;
-        yield;
-      }
-    }
-    throw invalid();
-  }
-  const stack = [];
-  let root;
-  function accept(item) {
-    const parent = stack[stack.length - 1];
-    if (!parent) {
-      root = item;
-      return;
-    }
-    if (parent.array) parent.result.push(item);
-    else Object.defineProperty(parent.result, parent.key, { value: item, writable: true, enumerable: true, configurable: true });
-    parent.state = "separator";
-  }
-  function* value2() {
-    yield* whitespace();
-    const char = text3[offset];
-    if (char === '"') {
-      accept(yield* string());
-      return;
-    }
-    if (char === "{" || char === "[") {
-      const array = char === "[", result = array ? [] : {};
-      accept(result);
-      offset++;
-      stack.push({ array, result, state: "first" });
-      return;
-    }
-    const start = offset;
-    while (offset < text3.length && !/[\x20\t\r\n,\]}]/.test(text3[offset])) {
-      offset++;
-      yield* step();
-    }
-    if (offset === start) throw invalid();
-    accept(JSON.parse(text3.slice(start, offset)));
-  }
-  try {
-    return await run(function* () {
-      yield* value2();
-      while (stack.length) {
-        yield* step();
-        yield* whitespace();
-        const frame = stack[stack.length - 1], end = frame.array ? "]" : "}";
-        if (frame.state === "first" && text3[offset] === end) {
-          offset++;
-          stack.pop();
-          continue;
-        }
-        if (frame.state === "separator") {
-          const separator = text3[offset++];
-          if (separator === end) {
-            stack.pop();
-            continue;
-          }
-          if (separator !== ",") throw invalid();
-          frame.state = frame.array ? "value" : "key";
-          continue;
-        }
-        if (!frame.array && (frame.state === "first" || frame.state === "key")) {
-          frame.key = yield* string();
-          yield* whitespace();
-          if (text3[offset++] !== ":") throw invalid();
-          frame.state = "value";
-          continue;
-        }
-        yield* value2();
-      }
-      yield* whitespace();
-      if (offset !== text3.length) throw invalid();
-      return root;
-    }());
-  } catch (e) {
-    throw invalid();
-  }
-}
-function captureJsonStructure(value2, space = 2) {
-  const strings = [];
-  const skeleton = JSON.stringify(value2, (_key, item) => {
-    if (import_util.types.isStringObject(item)) item = String(item);
-    if (typeof item !== "string") return item;
-    const index = strings.push(item) - 1;
-    return `@autooc-string-${index}`;
-  }, space);
-  if (skeleton === void 0) throw new Error("Settings are not serializable");
-  return { skeleton, strings };
-}
-function matchesJsonStructure(value2, captured) {
-  const current = captureJsonStructure(value2);
-  return current.skeleton === captured.skeleton && current.strings.length === captured.strings.length && current.strings.every((item, index) => item === captured.strings[index]);
-}
-function cloneJsonStructure(value2) {
-  return cloneCapturedJson(captureJsonStructure(value2));
-}
-function cloneCapturedJson({ skeleton, strings }) {
-  return JSON.parse(skeleton, (_key, item) => typeof item === "string" && /^@autooc-string-\d+$/.test(item) ? strings[Number(item.slice(15))] : item);
-}
-function encodeCapturedJson({ skeleton, strings }) {
-  return function* () {
-    const markers = /"@autooc-string-(\d+)"(?!\s*:)/g;
-    let previous = 0, match;
-    while (match = markers.exec(skeleton)) {
-      yield skeleton.slice(previous, match.index);
-      yield '"';
-      const source = strings[Number(match[1])];
-      for (let start = 0; start < source.length; ) {
-        let end = Math.min(start + CHUNK, source.length);
-        if (end < source.length && source.charCodeAt(end - 1) >= 55296 && source.charCodeAt(end - 1) <= 56319 && source.charCodeAt(end) >= 56320 && source.charCodeAt(end) <= 57343) end--;
-        yield JSON.stringify(source.slice(start, end)).slice(1, -1);
-        start = end;
-      }
-      yield '"';
-      previous = markers.lastIndex;
-    }
-    yield skeleton.slice(previous);
-  }();
-}
-async function consume(parts, accept) {
-  await run(function* () {
-    for (const part of parts) {
-      accept(part);
-      yield;
-    }
-  }());
-}
-async function hashJsonCooperatively(value2) {
-  const source = encodeCapturedJson(captureJsonStructure(value2)), hash3 = (0, import_crypto4.createHash)("sha256");
-  await consume(source, (part) => {
-    hash3.update(part, "utf8");
-  });
-  return hash3.digest("hex");
-}
-async function hashTextCooperatively(text3) {
-  const hash3 = (0, import_crypto4.createHash)("sha256");
-  await consume(function* () {
-    for (let start = 0; start < text3.length; ) {
-      let end = Math.min(start + CHUNK, text3.length);
-      if (end < text3.length && text3.charCodeAt(end - 1) >= 55296 && text3.charCodeAt(end - 1) <= 56319 && text3.charCodeAt(end) >= 56320 && text3.charCodeAt(end) <= 57343) end--;
-      yield text3.slice(start, end);
-      start = end;
-    }
-  }(), (part) => {
-    hash3.update(part, "utf8");
-  });
-  return hash3.digest("hex");
-}
-
-// settings-writer.ts
-var uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-async function settingsProcessStart(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try {
-    if (process.platform === "linux") {
-      const text3 = await fs5.promises.readFile(`/proc/${pid}/stat`, "utf8");
-      const ticks = text3.slice(text3.lastIndexOf(")") + 2).split(" ")[19];
-      const boot = (await fs5.promises.readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
-      return /^\d+$/.test(ticks) ? `linux:${boot}:${ticks}` : null;
-    }
-    const systemRoot = process.env.SystemRoot || "C:\\Windows";
-    if (process.platform === "win32" && !path5.isAbsolute(systemRoot)) return null;
-    const executable2 = process.platform === "win32" ? path5.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "/bin/ps";
-    const args = process.platform === "win32" ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()`] : ["-p", String(pid), "-o", "lstart="];
-    if (process.platform !== "win32" && process.platform !== "darwin") return null;
-    const value2 = await new Promise((resolve19, reject) => (0, import_child_process.execFile)(
-      executable2,
-      args,
-      { windowsHide: true, timeout: 5e3, maxBuffer: 4096 },
-      (error, stdout) => error ? reject(error) : resolve19(stdout.trim())
-    ));
-    if (process.platform === "win32") return /^\d{15,20}$/.test(value2) ? `windows:${value2}` : null;
-    return /^[A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(value2) ? `darwin:${value2}` : null;
-  } catch (e) {
-    return null;
-  }
-}
-var processStartKey = Symbol.for("autooc.settings.process-start.v1");
-function ownProcessStart() {
-  const host = process;
-  return host[processStartKey] || (host[processStartKey] = settingsProcessStart(process.pid));
-}
-function parseSettingsWriteLock(text3) {
-  if (uuid.test(text3)) return { token: text3, legacy: true };
-  let value2;
-  try {
-    value2 = JSON.parse(text3);
-  } catch (e) {
-    throw new Error("Incomplete settings write lock identity");
-  }
-  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !uuid.test(value2.token) || !uuid.test(value2.transactionId) || !Number.isSafeInteger(value2.pid) || value2.pid <= 0 || typeof value2.directoryIdentity !== "string" || !/^[0-9]+:[0-9]+:[0-9.]+$/.test(value2.directoryIdentity) || !(value2.processStart === null || typeof value2.processStart === "string" && /^(?:linux:[a-f0-9-]{36}:\d+|windows:\d{15,20}|darwin:[A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})$/.test(value2.processStart))) {
-    throw new Error("Incomplete settings write lock identity");
-  }
-  return {
-    schemaVersion: 1,
-    token: value2.token,
-    transactionId: value2.transactionId,
-    pid: value2.pid,
-    processStart: value2.processStart,
-    directoryIdentity: value2.directoryIdentity
-  };
-}
-function settingsWriteLockToken(file) {
-  const stat = fs5.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16384) throw new Error("Unsafe settings write lock");
-  return parseSettingsWriteLock(fs5.readFileSync(file, "utf8")).token;
-}
-function assertNoSettingsRecovery(directory3) {
-  try {
-    fs5.lstatSync(path5.join(directory3, "runtime", "lease-recovery.lock"));
-  } catch (error) {
-    if (error.code === "ENOENT") return;
-    throw error;
-  }
-  throw new Error("Settings recovery guard requires reconciliation");
-}
-function settingsDirectoryIdentity(directory3) {
-  const stat = fs5.lstatSync(directory3);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe settings directory");
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
-}
-function regularIntentText(file) {
-  const stat = fs5.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16384) throw new Error("Unsafe settings write intent");
-  return fs5.readFileSync(file, "utf8");
-}
-async function beginSettingsWriteIntent(file, token, originalHash) {
-  if (path5.basename(file) !== "data.json") return;
-  const directory3 = path5.dirname(file), runtime = path5.join(directory3, "runtime"), ownerFile = path5.join(runtime, "execution.lock", "owner.json");
-  let ownerText;
-  try {
-    ownerText = regularIntentText(ownerFile);
-  } catch (error) {
-    if (error.code === "ENOENT") return;
-    throw error;
-  }
-  const owner = JSON.parse(ownerText);
-  const ownerDirectoryIdentity = settingsDirectoryIdentity(path5.dirname(ownerFile));
-  let ownerStat = fs5.lstatSync(ownerFile);
-  if ((owner == null ? void 0 : owner.schemaVersion) !== 1 || owner.pid !== process.pid || !/^[a-f0-9-]{36}$/.test(owner.token || "") || !Number.isFinite(Date.parse(owner.createdAt))) throw new Error("Settings writer does not own the execution lease");
-  const leaseOwner = { schemaVersion: 1, token: owner.token, pid: owner.pid, createdAt: owner.createdAt };
-  const intent = { schemaVersion: 1, token, directoryIdentity: settingsDirectoryIdentity(directory3), runtimeIdentity: settingsDirectoryIdentity(runtime), owner: leaseOwner, originalHash };
-  const intentFile = file + ".write-intent", updateFile = intentFile + "." + token + ".tmp";
-  let published;
-  const assertOwned = () => {
-    const currentOwnerStat = fs5.lstatSync(ownerFile);
-    if (currentOwnerStat.dev !== ownerStat.dev || currentOwnerStat.ino !== ownerStat.ino || currentOwnerStat.size !== ownerStat.size || currentOwnerStat.mtimeMs !== ownerStat.mtimeMs || currentOwnerStat.ctimeMs !== ownerStat.ctimeMs || settingsDirectoryIdentity(path5.dirname(ownerFile)) !== ownerDirectoryIdentity || regularIntentText(ownerFile) !== ownerText || settingsWriteLockToken(file + ".write-lock") !== token || settingsDirectoryIdentity(directory3) !== intent.directoryIdentity || settingsDirectoryIdentity(runtime) !== intent.runtimeIdentity) throw new Error("Settings intent ownership changed");
-    if (published !== void 0 && regularIntentText(intentFile) !== published) throw new Error("Settings write intent changed");
-  };
-  const replaceMetadata = async (from, to) => {
-    for (let attempt = 0; ; attempt++) {
-      assertOwned();
-      try {
-        await fs5.promises.rename(from, to);
-        return;
-      } catch (error) {
-        if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code || "") || attempt >= 4) throw error;
-        await new Promise((resolve19) => setTimeout(resolve19, 50 * (attempt + 1)));
-      }
-    }
-  };
-  const publishOwnerAnchor = async (hash3) => {
-    assertOwned();
-    const next = JSON.parse(ownerText);
-    if (hash3) next.settingsWriteIntent = { token, sha256: hash3 };
-    else delete next.settingsWriteIntent;
-    const nextText = JSON.stringify(next), temporary = path5.join(path5.dirname(ownerFile), "owner.settings-intent." + token + ".tmp");
-    const handle = await fs5.promises.open(temporary, "wx", 384);
-    try {
-      await handle.writeFile(nextText, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    assertOwned();
-    await replaceMetadata(temporary, ownerFile);
-    ownerText = nextText;
-    ownerStat = fs5.lstatSync(ownerFile);
-  };
-  const publish2 = async (initial = false) => {
-    assertOwned();
-    const text3 = JSON.stringify(intent), target = initial ? intentFile : updateFile;
-    const handle = await fs5.promises.open(target, "wx", 384);
-    try {
-      await handle.writeFile(text3, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    assertOwned();
-    if (!initial) await replaceMetadata(updateFile, intentFile);
-    published = text3;
-    await publishOwnerAnchor((0, import_crypto5.createHash)("sha256").update(text3, "utf8").digest("hex"));
-  };
-  await publish2(true);
-  return {
-    async prepared(temporary, preparedHash) {
-      intent.temporary = path5.basename(temporary);
-      if (preparedHash) intent.preparedHash = preparedHash;
-      await publish2();
-    },
-    async finish() {
-      assertOwned();
-      const current = await settingsFingerprint(file);
-      if (current !== intent.originalHash && current !== intent.preparedHash || fs5.existsSync(updateFile) || intent.temporary && fs5.existsSync(path5.join(directory3, intent.temporary))) throw new Error("Settings write evidence retained for recovery");
-      assertOwned();
-      await publishOwnerAnchor();
-      await fs5.promises.unlink(intentFile);
-    }
-  };
-}
-var SettingsWriter = class _SettingsWriter {
-  constructor() {
-    this.tail = Promise.resolve();
-    this.observed = /* @__PURE__ */ new Map();
-    this.cached = /* @__PURE__ */ new Map();
-    this.pending = 0;
-    this.transactions = /* @__PURE__ */ new Set();
-  }
-  // Register host transactions synchronously, before their queued I/O begins.
-  // Updates/unload must see these saves even while another session publishes.
-  trackTransaction(operation) {
-    this.transactions.add(operation);
-    void operation.then(() => this.transactions.delete(operation), () => this.transactions.delete(operation));
-    return operation;
-  }
-  async drain() {
-    while (this.transactions.size) await Promise.all([...this.transactions]);
-    await this.tail;
-    if (this.writeFailure) throw this.writeFailure;
-  }
-  get hasPendingWrites() {
-    return this.pending > 0 || this.transactions.size > 0;
-  }
-  fork() {
-    const fork = new _SettingsWriter();
-    for (const [file, version] of this.observed) fork.observed.set(file, { ...version });
-    for (const [file, value2] of this.cached) fork.cached.set(file, cloneJsonStructure(value2));
-    return fork;
-  }
-  confirmedVersion(file) {
-    const version = this.observed.get(path5.resolve(file));
-    if (!version) throw new Error("Catalog has no confirmed version");
-    return { ...version };
-  }
-  adoptConfirmed(file, version, accept) {
-    this.pending++;
-    const operation = this.tail.then(async () => {
-      if (!version.textHash || !/^[a-f0-9]{64}$/.test(version.textHash) || version.valueHash !== version.textHash || await settingsFingerprint(file) !== version.textHash) {
-        throw new Error("AutoOC confirmed catalog changed externally; reload before saving");
-      }
-      if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
-      this.observed.set(path5.resolve(file), { ...version });
-      this.cached.delete(path5.resolve(file));
-    });
-    const tracked = operation.finally(() => {
-      this.pending--;
-    });
-    this.tail = tracked.then(() => {
-    }, () => {
-    });
-    return tracked;
-  }
-  async assertUnchanged(file) {
-    const observed = this.observed.get(path5.resolve(file));
-    if (!observed || await settingsFingerprint(file) !== observed.textHash) {
-      throw new Error("AutoOC configuration changed during preflight; reload before execution");
-    }
-  }
-  // Read exactly the version against which subsequent writes are compared.
-  // A missing file is distinct from an existing empty/null configuration.
-  load(file) {
-    const text3 = readSettingsText(file);
-    const value2 = parseSettings(text3);
-    const hash3 = (source) => (0, import_crypto5.createHash)("sha256").update(source, "utf8").digest("hex");
-    this.observed.set(path5.resolve(file), {
-      textHash: text3 === null ? null : hash3(text3),
-      valueHash: text3 === null ? null : hash3(JSON.stringify(value2, null, 2))
-    });
-    this.cached.set(path5.resolve(file), cloneJsonStructure(value2));
-    return value2;
-  }
-  // Share the write queue: a late load cannot change the baseline of an
-  // in-flight save. The caller may reject publication after a local edit.
-  loadAsync(file, accept = () => true) {
-    this.pending++;
-    const operation = this.tail.then(async () => {
-      file = path5.resolve(file);
-      const observed = this.observed.get(file);
-      if (observed && this.cached.has(file) && await settingsFingerprint(file) === observed.textHash) {
-        if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
-        return cloneJsonStructure(this.cached.get(file));
-      }
-      let text3 = await readSettingsTextAsync(file);
-      const value2 = text3 === null ? null : await parseCooperatively(text3);
-      const missing = text3 === null, textHash = missing ? null : await hashTextCooperatively(text3);
-      text3 = null;
-      const version = { textHash, valueHash: missing ? null : await hashJsonCooperatively(value2) };
-      if (!accept()) throw new Error("AutoOC settings changed while loading; reload before saving");
-      this.observed.set(file, version);
-      this.cached.set(file, cloneJsonStructure(value2));
-      return value2;
-    });
-    const tracked = operation.finally(() => {
-      this.pending--;
-    });
-    this.tail = tracked.then(() => {
-    }, () => {
-    });
-    return tracked;
-  }
-  save(file, snapshot2, validate, timing) {
-    const queued = startPhaseTiming("settingsQueue", void 0, timing);
-    let saved;
-    this.pending++;
-    const operation = this.tail.then(async () => {
-      queued();
-      saved = startPhaseTiming("settingsSave", void 0, timing);
-      file = path5.resolve(file);
-      await fs5.promises.mkdir(path5.dirname(file), { recursive: true });
-      assertNoSettingsRecovery(path5.dirname(file));
-      const processStart = await ownProcessStart();
-      assertNoSettingsRecovery(path5.dirname(file));
-      const lock = file + ".write-lock";
-      const token = (0, import_crypto5.randomUUID)();
-      const lockText = JSON.stringify({
-        schemaVersion: 1,
-        token,
-        transactionId: (0, import_crypto5.randomUUID)(),
-        pid: process.pid,
-        processStart,
-        directoryIdentity: settingsDirectoryIdentity(path5.dirname(file))
-      });
-      const descriptor = fs5.openSync(lock, "wx", 384);
-      let lockStat;
-      let intent;
-      try {
-        lockStat = fs5.fstatSync(descriptor);
-        fs5.writeFileSync(descriptor, lockText);
-        await new Promise((resolve19, reject) => fs5.fsync(descriptor, (error) => error ? reject(error) : resolve19()));
-      } finally {
-        fs5.closeSync(descriptor);
-      }
-      try {
-        assertNoSettingsRecovery(path5.dirname(file));
-        const observed = this.observed.get(file), currentHash = await settingsFingerprint(file);
-        if (!observed || observed.textHash !== currentHash) {
-          const current = await readSettingsTextAsync(file);
-          const currentValue = current === null ? null : await parseCooperatively(current);
-          if (observed && (observed.textHash === null || current === null || observed.valueHash !== await hashJsonCooperatively(currentValue))) {
-            throw new Error("AutoOC configuration changed externally; reload before saving");
-          }
-        }
-        validate == null ? void 0 : validate();
-        intent = await beginSettingsWriteIntent(file, token, currentHash);
-        const captured = captureJsonStructure(snapshot2());
-        if (fs5.lstatSync(lock).isSymbolicLink() || fs5.readFileSync(lock, "utf8") !== lockText) {
-          throw new Error("Settings write lock ownership changed");
-        }
-        if (await settingsFingerprint(file) !== currentHash) {
-          throw new Error("AutoOC configuration changed during preparation; reload before saving");
-        }
-        const nextHash = await atomicSettingsTextWrite(file, encodeCapturedJson(captured), fs5.promises, async () => {
-          validate == null ? void 0 : validate();
-          if (await settingsFingerprint(file) !== currentHash) {
-            throw new Error("AutoOC configuration changed during replacement; reload before saving");
-          }
-          assertNoSettingsRecovery(path5.dirname(file));
-          if (fs5.lstatSync(lock).isSymbolicLink() || fs5.readFileSync(lock, "utf8") !== lockText) {
-            throw new Error("Settings write lock ownership changed");
-          }
-          validate == null ? void 0 : validate();
-        }, intent == null ? void 0 : intent.prepared);
-        this.observed.set(file, { textHash: nextHash, valueHash: nextHash });
-        this.cached.set(file, cloneCapturedJson(captured));
-      } finally {
-        try {
-          await (intent == null ? void 0 : intent.finish());
-        } finally {
-          const currentLock = fs5.lstatSync(lock);
-          if (currentLock.isSymbolicLink() || currentLock.dev !== lockStat.dev || currentLock.ino !== lockStat.ino || currentLock.birthtimeMs !== lockStat.birthtimeMs || fs5.readFileSync(lock, "utf8") !== lockText) {
-            throw new Error("Settings write lock ownership changed");
-          }
-          fs5.unlinkSync(lock);
-        }
-      }
-    });
-    const tracked = operation.finally(() => {
-      this.pending--;
-    });
-    void tracked.then(() => saved == null ? void 0 : saved(), () => saved == null ? void 0 : saved());
-    this.tail = tracked.catch((error) => {
-      this.writeFailure = error;
-    });
-    return tracked;
-  }
-};
-function ioBudget() {
-  let started = import_perf_hooks3.performance.now();
-  return () => {
-    if (import_perf_hooks3.performance.now() - started < 4) return;
-    return new Promise((resolve19) => (0, import_timers2.setImmediate)(() => {
-      started = import_perf_hooks3.performance.now();
-      resolve19();
-    }));
-  };
-}
-function sameSettingsFile(before, after) {
-  return after.isFile() && before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
-}
-async function settingsFingerprint(file) {
-  let handle;
-  let inspected = false;
-  try {
-    const stat = await fs5.promises.lstat(file);
-    inspected = true;
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
-    handle = await fs5.promises.open(file, "r");
-    const opened = await handle.stat();
-    if (!sameSettingsFile(stat, opened)) throw new Error("Configuration identity changed while reading");
-    const buffer = Buffer.allocUnsafe(256 * 1024), hash3 = (0, import_crypto5.createHash)("sha256"), budget = ioBudget();
-    let total = 0;
-    for (; ; ) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (!bytesRead) {
-        const after = await handle.stat();
-        const current = await fs5.promises.lstat(file);
-        if (total !== opened.size || !sameSettingsFile(opened, after) || current.isSymbolicLink() || !sameSettingsFile(opened, current)) throw new Error("Configuration changed while reading");
-        return hash3.digest("hex");
-      }
-      total += bytesRead;
-      if (total > opened.size) throw new Error("Configuration changed while reading");
-      hash3.update(buffer.subarray(0, bytesRead));
-      const pause = budget();
-      if (pause) await pause;
-    }
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      if (!inspected) return null;
-      throw new Error("Configuration changed while reading");
-    }
-    throw error;
-  } finally {
-    await (handle == null ? void 0 : handle.close());
-  }
-}
-async function readSettingsTextAsync(file) {
-  let inspected = false;
-  try {
-    const stat = await fs5.promises.lstat(file);
-    inspected = true;
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
-    const handle = await fs5.promises.open(file, "r");
-    try {
-      const opened = await handle.stat();
-      if (!sameSettingsFile(stat, opened)) throw new Error("Configuration identity changed while reading");
-      let bytes = Buffer.allocUnsafe(opened.size);
-      const budget = ioBudget();
-      for (let offset = 0; offset < bytes.length; ) {
-        const { bytesRead } = await handle.read(bytes, offset, Math.min(256 * 1024, bytes.length - offset), null);
-        if (!bytesRead) throw new Error("Configuration changed while reading");
-        offset += bytesRead;
-        const pause = budget();
-        if (pause) await pause;
-      }
-      const after = await handle.stat();
-      const afterRead = await fs5.promises.lstat(file);
-      if (!sameSettingsFile(opened, after) || afterRead.isSymbolicLink() || !sameSettingsFile(opened, afterRead)) throw new Error("Configuration changed while reading");
-      if (bytes.length <= 256 * 1024) return bytes.toString("utf8");
-      const isAscii = require("buffer").isAscii;
-      let ascii = true;
-      for (let offset = 0; offset < bytes.length; offset += 256 * 1024) {
-        const slice = bytes.subarray(offset, offset + 256 * 1024);
-        if (isAscii ? !isAscii(slice) : slice.some((byte) => byte > 127)) {
-          ascii = false;
-          break;
-        }
-        await new Promise((resolve19) => (0, import_timers2.setImmediate)(resolve19));
-      }
-      if (ascii) {
-        const final2 = await handle.stat();
-        const current2 = await fs5.promises.lstat(file);
-        if (!sameSettingsFile(opened, final2) || current2.isSymbolicLink() || !sameSettingsFile(opened, current2)) throw new Error("Configuration changed while reading");
-        return bytes.toString("utf8");
-      }
-      const decoder = new import_string_decoder.StringDecoder("utf8"), parts = [];
-      for (let offset = 0; offset < bytes.length; offset += 256 * 1024) {
-        parts.push(decoder.write(bytes.subarray(offset, offset + 256 * 1024)));
-        await new Promise((resolve19) => (0, import_timers2.setImmediate)(resolve19));
-      }
-      parts.push(decoder.end());
-      bytes = void 0;
-      const final = await handle.stat();
-      const current = await fs5.promises.lstat(file);
-      if (!sameSettingsFile(opened, final) || current.isSymbolicLink() || !sameSettingsFile(opened, current)) throw new Error("Configuration changed while reading");
-      return parts.join("");
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      if (!inspected) return null;
-      throw new Error("Configuration changed while reading");
-    }
-    throw error;
-  }
-}
-function readSettingsText(file) {
-  try {
-    const stat = fs5.lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Configuration must be a regular file");
-    try {
-      return fs5.readFileSync(file, "utf8");
-    } catch (e) {
-      throw new Error("Cannot read valid AutoOC configuration");
-    }
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-}
-function parseSettings(text3) {
-  if (text3 === null) return null;
-  try {
-    return JSON.parse(text3);
-  } catch (e) {
-    throw new Error("Cannot read valid AutoOC configuration");
-  }
-}
-async function atomicSettingsWrite(file, data, io = fs5.promises, beforeReplace, timing) {
-  const finished = startPhaseTiming("settingsSave", void 0, timing);
-  try {
-    const text3 = JSON.stringify(data, null, 2);
-    if (text3 === void 0) throw new Error("Settings are not serializable");
-    await atomicSettingsTextWrite(file, text3, io, beforeReplace);
-  } finally {
-    finished();
-  }
-}
-async function atomicSettingsTextWrite(file, text3, io = fs5.promises, beforeReplace, prepared) {
-  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  await io.mkdir(path5.dirname(file), { recursive: true });
-  let handle;
-  const hash3 = (0, import_crypto5.createHash)("sha256");
-  try {
-    await (prepared == null ? void 0 : prepared(temp));
-    handle = await io.open(temp, "wx", 384);
-    const parts = typeof text3 === "string" ? [text3] : text3;
-    let batch = [], size = 0;
-    const flush = async () => {
-      const part = batch.join("");
-      batch = [];
-      size = 0;
-      hash3.update(part, "utf8");
-      await handle.writeFile(part, "utf8");
-    };
-    for (const part of parts) for (let start = 0; start < part.length; ) {
-      let end = Math.min(start + 64 * 1024, part.length);
-      if (end < part.length && part.charCodeAt(end - 1) >= 55296 && part.charCodeAt(end - 1) <= 56319 && part.charCodeAt(end) >= 56320 && part.charCodeAt(end) <= 57343) end--;
-      const chunk = part.slice(start, end);
-      batch.push(chunk);
-      size += chunk.length;
-      start = end;
-      if (size >= 64 * 1024) await flush();
-    }
-    if (size) await flush();
-    await handle.sync();
-    await handle.close();
-    handle = void 0;
-    await (prepared == null ? void 0 : prepared(temp, hash3.copy().digest("hex")));
-    const baseline = beforeReplace ? void 0 : await io.readFile(file).catch((error) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    for (let attempt = 0; ; attempt++) {
-      await (beforeReplace == null ? void 0 : beforeReplace());
-      try {
-        await io.rename(temp, file);
-        break;
-      } catch (error) {
-        if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code || "") || attempt >= 4) throw error;
-        await new Promise((resolve19) => setTimeout(resolve19, 50 * (attempt + 1)));
-        if (beforeReplace) continue;
-        const current = await io.readFile(file).catch((readError) => {
-          if (readError.code === "ENOENT") return null;
-          throw readError;
-        });
-        if (baseline == null ? current !== null : current === null || !baseline.equals(current)) {
-          throw new Error("AutoOC configuration changed during replacement; reload before saving");
-        }
-      }
-    }
-    return hash3.digest("hex");
-  } finally {
-    if (handle) await handle.close().catch(() => {
-    });
-    await io.unlink(temp).catch(() => {
-    });
-  }
-}
-
-// execution-journal.ts
-var writes = /* @__PURE__ */ new Map();
-function checkpointUncertainties(state) {
-  return state.steps.flatMap((step, index) => {
-    var _a;
-    return [
-      ...step.status === "in_flight" ? [`${index}:in_flight`] : [],
-      ...step.approval ? [`${index}:approval`] : [],
-      ...((_a = step.result) == null ? void 0 : _a.cancelled) ? [`${index}:cancelled`] : [],
-      ...(step.evaluations || []).filter((e) => e.status !== "completed").map((e) => `${index}:evaluation:${e.key}`)
-    ];
-  });
-}
-function directoryIdentity(directory3) {
-  const stat = fs6.lstatSync(directory3);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe disposition directory");
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
-}
-function dispositionLocation(location) {
-  const vault = physicalPath(location.vault), installationDirectory = physicalPath(location.installationDirectory), runtimeDirectory = physicalPath(location.runtimeDirectory);
-  if (path6.relative(installationDirectory, runtimeDirectory) !== "runtime" || path6.relative(vault, installationDirectory).split(path6.sep).includes("..")) throw new Error("Disposition location mismatch");
-  let current = vault;
-  for (const part of path6.relative(vault, runtimeDirectory).split(path6.sep)) {
-    current = path6.join(current, part);
-    directoryIdentity(current);
-  }
-  return { vault, installationDirectory, runtimeDirectory, vaultIdentity: directoryIdentity(vault), installationIdentity: directoryIdentity(installationDirectory), runtimeIdentity: directoryIdentity(runtimeDirectory) };
-}
-function historicalAbsolutePath(value2) {
-  if (typeof value2 !== "string" || !value2 || /[\0-\x1f]/.test(value2)) return false;
-  if (value2.startsWith("/") && !value2.startsWith("//")) return path6.posix.isAbsolute(value2);
-  if (/^[a-z]:[\\/]/i.test(value2)) return true;
-  return /^(?:\\\\|\/\/)[^\\/?*:<>|]+[\\/][^\\/?*:<>|]+(?:[\\/]|$)/.test(value2) && !/^(?:\\\\|\/\/)[?.][\\/]/.test(value2);
-}
-function historicalDispositionLocation(d) {
-  if (![d.vault, d.installationDirectory, d.runtimeDirectory].every(historicalAbsolutePath)) return false;
-  const syntax = d.vault.startsWith("/") && !d.vault.startsWith("//") ? path6.posix : path6.win32;
-  const relative15 = syntax.relative(d.vault, d.installationDirectory);
-  return !syntax.isAbsolute(relative15) && !relative15.split(syntax.sep).includes("..") && syntax.relative(d.installationDirectory, d.runtimeDirectory) === "runtime";
-}
-function assertDispositionApplicable(directory3, state) {
-  const d = state.disposition;
-  if (!d) return;
-  if (physicalPath(directory3) !== d.runtimeDirectory) throw new Error("Disposition installation identity changed");
-  const location = dispositionLocation(d);
-  if (Object.entries(location).some(([key, value2]) => d[key] !== value2)) throw new Error("Disposition installation identity changed");
-}
-function validateExecutionCheckpoint(value2) {
-  if ((value2 == null ? void 0 : value2.historyPolicy) !== void 0) {
-    const policy = value2.historyPolicy;
-    if (!policy || policy.schemaVersion !== 1 || typeof policy.retainResolvedExecutions !== "boolean" || !["vault", "installationDirectory", "runtimeDirectory"].every((key) => historicalAbsolutePath(policy[key])) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof policy[key] === "string" && policy[key])) {
-      throw new Error("Invalid execution history policy");
-    }
-  }
-  const validDate = (date) => date === void 0 || typeof date === "string" && Number.isFinite(Date.parse(date));
-  if (!value2 || value2.schemaVersion !== 1 || !/^[a-zA-Z0-9-]+$/.test(value2.runId || "") || typeof value2.workflowId !== "string" || !value2.workflowId || !/^[a-f0-9]{64}$/.test(value2.definitionHash || "") || !Number.isSafeInteger(value2.revision) || value2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(value2.phase) || !(value2.nextStepId === null || typeof value2.nextStepId === "string" && value2.nextStepId.length > 0) || !Array.isArray(value2.steps) || !validDate(value2.createdAt)) throw new Error("Invalid execution checkpoint");
-  for (const [index, step] of value2.steps.entries()) {
-    if ((step == null ? void 0 : step.branch) && (!historicalAbsolutePath(step.branch.directory) || typeof step.branch.name !== "string" || !step.branch.name)) throw new Error("Invalid branch checkpoint");
-    if ((step == null ? void 0 : step.result) && (typeof step.result.succeeded !== "boolean" || typeof step.result.output !== "string" || step.result.cancelled !== void 0 && (typeof step.result.cancelled !== "boolean" || step.result.cancelled && step.result.succeeded))) throw new Error("Invalid observed result");
-    if ((step == null ? void 0 : step.evaluations) !== void 0 && (!step.result || !Array.isArray(step.evaluations) || new Set(step.evaluations.map((e) => e.key)).size !== step.evaluations.length || step.evaluations.some((e) => typeof e.key !== "string" || !["in_flight", "completed"].includes(e.status) || e.status === "completed" && typeof e.output !== "string"))) throw new Error("Invalid evaluation checkpoint");
-    if ((step == null ? void 0 : step.approval) && (step.status !== "in_flight" || !/^[a-f0-9-]+$/.test(step.approval.token) || !/^[a-f0-9-]+$/.test(step.approval.ownerToken) || !["string", "number"].includes(typeof step.approval.requestId) || !["command", "file-change", "permissions"].includes(step.approval.kind) || typeof step.approval.summary !== "string")) throw new Error("Invalid approval checkpoint");
-    if (!validDate(step == null ? void 0 : step.startedAt)) throw new Error("Invalid step timestamp");
-    if (!validDate(step == null ? void 0 : step.finishedAt) || (step == null ? void 0 : step.finishedAt) !== void 0 && (step.status === "in_flight" || !step.startedAt || Date.parse(step.finishedAt) < Date.parse(step.startedAt))) throw new Error("Invalid step finish timestamp");
-    if ((step == null ? void 0 : step.codexThreadId) !== void 0 && (typeof step.codexThreadId !== "string" || !step.codexThreadId.trim())) throw new Error("Invalid Codex identity");
-    if ((step == null ? void 0 : step.codexTurnId) !== void 0 && (!step.codexThreadId || typeof step.codexTurnId !== "string" || !step.codexTurnId.trim())) throw new Error("Invalid Codex turn identity");
-    if (!step || typeof step.stepId !== "string" || !step.stepId || !["in_flight", "completed", "failed"].includes(step.status) || step.status !== "in_flight" && typeof step.output !== "string" || step.status === "in_flight" && (index !== value2.steps.length - 1 || step.output !== void 0))
-      throw new Error("Invalid step checkpoint");
-  }
-  const last = value2.steps[value2.steps.length - 1];
-  if (value2.disposition !== void 0) {
-    const d = value2.disposition;
-    if (!["failed", "completed"].includes(value2.phase) || typeof d.at !== "string" || !validDate(d.at) || typeof d.reason !== "string" || !d.reason.trim() || d.reason.length > 1e3 || d.outcome !== "unknown" || d.acknowledgedUnknownEffects !== true || d.previousRevision !== value2.revision - 1 || d.snapshot !== `disposition-${value2.runId}-${d.previousRevision}.snapshot` || !/^[a-f0-9]{64}$/.test(d.snapshotHash || "") || d.runId !== value2.runId || d.workflowId !== value2.workflowId || d.definitionHash !== value2.definitionHash || !historicalDispositionLocation(d) || !["vaultIdentity", "installationIdentity", "runtimeIdentity"].every((key) => typeof d[key] === "string" && d[key]) || !checkpointUncertainties(value2).length || JSON.stringify(d.causes) !== JSON.stringify(checkpointUncertainties(value2))) throw new Error("Invalid terminal disposition");
-  }
-  const abandoned = value2.phase === "abandoned", decision = value2.abandonment;
-  if (abandoned ? !decision || typeof decision.at !== "string" || !validDate(decision.at) || typeof decision.reason !== "string" || !decision.reason.trim() || decision.reason.length > 1e3 || decision.outcome !== "unknown" || decision.acknowledgedUnknownEffects !== true || !["ready", "in_flight"].includes(decision.previousPhase) || typeof decision.previousNextStepId !== "string" || !decision.previousNextStepId || !Number.isSafeInteger(decision.previousRevision) || decision.previousRevision !== value2.revision - 1 || decision.snapshot !== `abandonment-${value2.runId}-${decision.previousRevision}.snapshot` || decision.previousPhase === "in_flight" !== ((last == null ? void 0 : last.status) === "in_flight") || decision.previousPhase === "in_flight" && decision.previousNextStepId !== (last == null ? void 0 : last.stepId) : decision !== void 0) throw new Error("Invalid abandonment decision");
-  if (!abandoned && value2.phase === "in_flight" !== ((last == null ? void 0 : last.status) === "in_flight") || value2.phase === "in_flight" && value2.nextStepId !== last.stepId || ["ready", "in_flight"].includes(value2.phase) && value2.nextStepId === null || ["completed", "failed", "abandoned"].includes(value2.phase) && value2.nextStepId !== null)
-    throw new Error("Inconsistent execution checkpoint");
-}
-function assertCheckpointSnapshot(state, kind, prior) {
-  validateExecutionCheckpoint(prior);
-  const { [kind]: decision, ...expected } = state;
-  if (!decision) throw new Error("Missing checkpoint decision");
-  expected.revision = decision.previousRevision;
-  if (kind === "abandonment") {
-    expected.phase = state.abandonment.previousPhase;
-    expected.nextStepId = state.abandonment.previousNextStepId;
-  }
-  const matches = kind === "abandonment" ? (0, import_util2.isDeepStrictEqual)(prior, expected) : matchesJsonStructure(prior, captureJsonStructure(expected));
-  if (!matches) throw new Error(`${kind} snapshot does not match checkpoint`);
-}
-function readExecutionCheckpoint(directory3, runId) {
-  if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
-  const file = path6.join(directory3, runId + ".json");
-  const stat = fs6.lstatSync(file);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) throw new Error("Execution checkpoint must be a regular file");
-  let state;
-  try {
-    state = JSON.parse(fs6.readFileSync(file, "utf8"));
-  } catch (e) {
-    throw new Error("Cannot read valid execution checkpoint");
-  }
-  validateExecutionCheckpoint(state);
-  if (state.runId !== runId) throw new Error("Execution identity changed");
-  if (state.abandonment) {
-    const d = state.abandonment, snapshot2 = path6.join(directory3, d.snapshot);
-    let prior;
-    try {
-      const stat2 = fs6.lstatSync(snapshot2);
-      if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new Error("Unsafe abandonment snapshot");
-      prior = JSON.parse(fs6.readFileSync(snapshot2, "utf8"));
-      validateExecutionCheckpoint(prior);
-    } catch (e) {
-      throw new Error("Missing, unsafe or invalid abandonment snapshot");
-    }
-    assertCheckpointSnapshot(state, "abandonment", prior);
-  }
-  if (state.disposition) {
-    const d = state.disposition;
-    const snapshot2 = path6.join(directory3, d.snapshot), stat2 = fs6.lstatSync(snapshot2);
-    if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new Error("Unsafe disposition snapshot");
-    const original = fs6.readFileSync(snapshot2);
-    if ((0, import_crypto6.createHash)("sha256").update(original).digest("hex") !== d.snapshotHash) throw new Error("Disposition snapshot changed");
-    assertCheckpointSnapshot(state, "disposition", JSON.parse(original.toString("utf8")));
-  }
-  return state;
-}
-var ExecutionJournal = class _ExecutionJournal {
-  constructor(lease, file, state, timing) {
-    this.lease = lease;
-    this.file = file;
-    this.state = state;
-    this.timing = timing;
-  }
-  static async create(lease, workflowId, definitionHash, entryStep, timing, historyPolicy) {
-    lease.assertOwned();
-    const state = { schemaVersion: 1, runId: (0, import_crypto6.randomUUID)(), workflowId, definitionHash, revision: 0, createdAt: (/* @__PURE__ */ new Date()).toISOString(), phase: "ready", nextStepId: entryStep, steps: [] };
-    if (historyPolicy) state.historyPolicy = { ...historyPolicy };
-    validateExecutionCheckpoint(state);
-    const file = path6.join(lease.directory, state.runId + ".json");
-    if (fs6.existsSync(file)) throw new Error("Execution identity already exists");
-    await atomicSettingsWrite(file, state, fs6.promises, void 0, timing);
-    lease.assertOwned();
-    return new _ExecutionJournal(lease, file, state, timing);
-  }
-  static open(lease, runId, definitionHash, timing) {
-    lease.assertOwned();
-    if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
-    const file = path6.join(lease.directory, runId + ".json");
-    if (fs6.lstatSync(file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
-    const state = readExecutionCheckpoint(lease.directory, runId);
-    assertDispositionApplicable(lease.directory, state);
-    if (state.runId !== runId || state.definitionHash !== definitionHash) throw new Error("Execution identity or definition changed");
-    return new _ExecutionJournal(lease, file, state, timing);
-  }
-  snapshot() {
-    return JSON.parse(JSON.stringify(this.state));
-  }
-  disposeTerminal(expectedRevision, reason, acknowledgedUnknownEffects, location) {
-    return this.update((state, original) => {
-      if (state.revision !== expectedRevision) throw new Error("Execution revision changed; inspect again");
-      if (state.disposition) throw new Error("Terminal execution already disposed");
-      if (!["failed", "completed"].includes(state.phase) || !checkpointUncertainties(state).length) throw new Error("No terminal uncertainty to dispose");
-      if (acknowledgedUnknownEffects !== true) throw new Error("Explicit acknowledgement of unknown effects is required");
-      if (typeof reason !== "string" || !reason.trim() || reason.length > 1e3) throw new Error("A concise disposition reason is required");
-      const identity2 = dispositionLocation(location);
-      if (identity2.runtimeDirectory !== physicalPath(this.lease.directory)) throw new Error("Disposition lease identity mismatch");
-      const snapshot2 = `disposition-${state.runId}-${state.revision}.snapshot`, file = path6.join(this.lease.directory, snapshot2);
-      if (fs6.existsSync(file)) {
-        const stat = fs6.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(file, "utf8") !== original) throw new Error("Disposition snapshot changed");
-      } else {
-        const fd = fs6.openSync(file, "wx", 384);
-        try {
-          fs6.writeFileSync(fd, original);
-          fs6.fsyncSync(fd);
-        } finally {
-          fs6.closeSync(fd);
-        }
-      }
-      this.lease.assertOwned();
-      state.disposition = {
-        ...identity2,
-        at: (/* @__PURE__ */ new Date()).toISOString(),
-        reason: reason.trim(),
-        outcome: "unknown",
-        acknowledgedUnknownEffects: true,
-        previousRevision: state.revision,
-        snapshot: snapshot2,
-        snapshotHash: (0, import_crypto6.createHash)("sha256").update(original).digest("hex"),
-        workflowId: state.workflowId,
-        runId: state.runId,
-        definitionHash: state.definitionHash,
-        causes: checkpointUncertainties(state)
-      };
-    });
-  }
-  abandon(expectedRevision, reason, acknowledgedUnknownEffects) {
-    return this.update((state) => {
-      if (state.revision !== expectedRevision) throw new Error("Execution revision changed; inspect again");
-      if (!["ready", "in_flight"].includes(state.phase)) throw new Error("Execution is already terminal");
-      if (acknowledgedUnknownEffects !== true) throw new Error("Explicit acknowledgement of unknown effects is required");
-      if (typeof reason !== "string" || !reason.trim() || reason.length > 1e3) throw new Error("A concise abandonment reason is required");
-      const snapshot2 = `abandonment-${state.runId}-${state.revision}.snapshot`, file = path6.join(this.lease.directory, snapshot2);
-      const original = JSON.stringify(state);
-      if (fs6.existsSync(file)) {
-        const stat = fs6.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(file, "utf8") !== original) throw new Error("Abandonment snapshot changed");
-      } else {
-        const fd = fs6.openSync(file, "wx", 384);
-        try {
-          fs6.writeFileSync(fd, original);
-          fs6.fsyncSync(fd);
-        } finally {
-          fs6.closeSync(fd);
-        }
-      }
-      state.abandonment = {
-        at: (/* @__PURE__ */ new Date()).toISOString(),
-        reason: reason.trim(),
-        outcome: "unknown",
-        acknowledgedUnknownEffects: true,
-        previousPhase: state.phase,
-        previousNextStepId: state.nextStepId,
-        previousRevision: state.revision,
-        snapshot: snapshot2
-      };
-      state.phase = "abandoned";
-      state.nextStepId = null;
-    });
-  }
-  update(change) {
-    const operation = (writes.get(this.file) || Promise.resolve()).then(async () => {
-      this.lease.assertOwned();
-      if (fs6.lstatSync(this.file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
-      const previous = fs6.readFileSync(this.file, "utf8");
-      if (JSON.stringify(JSON.parse(previous)) !== JSON.stringify(this.state)) throw new Error("Execution checkpoint changed");
-      const next = this.snapshot();
-      if (next.disposition) throw new Error("Terminal execution already disposed; historical evidence is immutable");
-      change(next, previous);
-      next.revision++;
-      validateExecutionCheckpoint(next);
-      await atomicSettingsWrite(this.file, next, fs6.promises, async () => {
-        this.lease.assertOwned();
-        const stat = fs6.lstatSync(this.file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(this.file, "utf8") !== previous) throw new Error("Execution checkpoint changed before publication");
-        if (next.disposition) {
-          const d = next.disposition;
-          if (Object.entries(dispositionLocation(d)).some(([key, value2]) => d[key] !== value2)) throw new Error("Disposition identity changed");
-          const snapshot2 = path6.join(this.lease.directory, d.snapshot), stat2 = fs6.lstatSync(snapshot2);
-          if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1 || fs6.readFileSync(snapshot2, "utf8") !== previous) throw new Error("Disposition snapshot changed before publication");
-        }
-      }, this.timing);
-      this.lease.assertOwned();
-      this.state = next;
-    });
-    const settled = operation.catch(() => {
-    });
-    writes.set(this.file, settled);
-    void settled.then(() => {
-      if (writes.get(this.file) === settled) writes.delete(this.file);
-    });
-    return operation;
-  }
-  reopenPublicationFailure(expected) {
-    return this.update((state, original) => {
-      const failed = state.steps[state.steps.length - 1];
-      const hash3 = (0, import_crypto6.createHash)("sha256").update(original).digest("hex");
-      if (state.phase !== "failed" || state.revision !== expected.revision || state.definitionHash !== expected.definitionHash || hash3 !== expected.journalHash || (failed == null ? void 0 : failed.status) !== "failed" || failed.output !== "[progress publication failed before step effects]" || Object.keys(failed).some((key) => !["stepId", "status", "startedAt", "finishedAt", "output"].includes(key)))
-        throw new Error("Publication failure evidence changed or step effects cannot be excluded");
-      const archive = path6.join(this.lease.directory, `publication-${state.runId}-${state.revision}-${hash3}.snapshot`);
-      if (!fs6.existsSync(archive)) {
-        const fd = fs6.openSync(archive, "wx", 384);
-        try {
-          fs6.writeFileSync(fd, original);
-          fs6.fsyncSync(fd);
-        } finally {
-          fs6.closeSync(fd);
-        }
-      }
-      const stat = fs6.lstatSync(archive);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs6.readFileSync(archive, "utf8") !== original)
-        throw new Error("Historical publication snapshot differs");
-      state.steps.pop();
-      state.phase = "ready";
-      state.nextStepId = failed.stepId;
-    });
-  }
-  begin(stepId) {
-    return this.update((state) => {
-      if (state.phase !== "ready" || state.nextStepId !== stepId) throw new Error("Step is not ready; reconcile any interrupted execution first");
-      state.phase = "in_flight";
-      state.steps.push({ stepId, status: "in_flight", startedAt: (/* @__PURE__ */ new Date()).toISOString() });
-    });
-  }
-  recordCodexThread(stepId, threadId, turnId, expectedStepIndex) {
-    return this.update((state) => {
-      if (expectedStepIndex !== void 0 && expectedStepIndex !== state.steps.length - 1) throw new Error("Codex step occurrence changed");
-      const step = state.steps[state.steps.length - 1];
-      if (state.phase !== "in_flight" || (step == null ? void 0 : step.stepId) !== stepId) throw new Error("No matching step in flight");
-      if (step.codexThreadId && step.codexThreadId !== threadId) throw new Error("Codex execution identity changed");
-      step.codexThreadId = threadId;
-      if (turnId !== void 0) {
-        if (step.codexTurnId && step.codexTurnId !== turnId) throw new Error("Codex turn identity changed");
-        step.codexTurnId = turnId;
-      }
-    });
-  }
-  finish(stepId, succeeded, redactedOutput, nextStepId) {
-    return this.update((state) => {
-      const step = state.steps[state.steps.length - 1];
-      if (state.phase !== "in_flight" || (step == null ? void 0 : step.stepId) !== stepId) throw new Error("No matching step in flight");
-      step.status = succeeded ? "completed" : "failed";
-      step.output = redactedOutput;
-      if (step.startedAt) step.finishedAt = new Date(Math.max(Date.now(), Date.parse(step.startedAt))).toISOString();
-      delete step.approval;
-      state.nextStepId = nextStepId;
-      state.phase = nextStepId !== null ? "ready" : succeeded ? "completed" : "failed";
-    });
-  }
-  recordBranch(branch) {
-    return this.update((state) => {
-      this.current(state).branch = branch;
-    });
-  }
-  recordResult(result) {
-    return this.update((state) => {
-      const step = this.current(state);
-      if (step.result) throw new Error("Result already observed");
-      step.result = result;
-      delete step.approval;
-    });
-  }
-  recordEvaluation(key, output) {
-    return this.update((state) => {
-      const step = this.current(state);
-      if (!step.result) throw new Error("Observe task result before evaluation");
-      const entries2 = step.evaluations || (step.evaluations = []), entry = entries2.find((e) => e.key === key);
-      if (output === void 0) {
-        if (entry) throw new Error("Evaluation already started");
-        entries2.push({ key, status: "in_flight" });
-      } else {
-        if (!entry || entry.status !== "in_flight") throw new Error("Evaluation is not in flight");
-        entry.status = "completed";
-        entry.output = output;
-      }
-    });
-  }
-  recordApproval(approval) {
-    return this.update((state) => {
-      const step = this.current(state);
-      if (approval && step.approval) throw new Error("Approval already pending");
-      step.approval = approval;
-    });
-  }
-  current(state) {
-    const step = state.steps[state.steps.length - 1];
-    if (state.phase !== "in_flight" || (step == null ? void 0 : step.status) !== "in_flight") throw new Error("No step in flight");
-    return step;
-  }
-};
+var fs20 = __toESM(require("fs"));
+var path23 = __toESM(require("path"));
+var import_crypto20 = require("crypto");
+init_installed_workflow_location();
+init_path_identity();
+init_execution_journal();
+init_settings_writer();
 
 // checkpoint-observation.ts
-var path7 = __toESM(require("path"));
-var fs7 = __toESM(require("fs"));
-async function observeCheckpoint(directory3, runId) {
-  if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
+var path22 = __toESM(require("path"));
+var fs19 = __toESM(require("fs"));
+init_execution_journal();
+init_settings_writer();
+init_cooperative_json();
+async function observeCheckpoint(directory3, runId2) {
+  if (!/^[a-zA-Z0-9-]+$/.test(runId2)) throw new Error("Invalid execution identity");
   const evidence = [];
   const assertCurrent = () => {
     for (const { file, stat } of evidence) {
-      const current = fs7.lstatSync(file);
+      const current = fs19.lstatSync(file);
       if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || current.ctimeMs !== stat.ctimeMs) throw new Error("Execution checkpoint or snapshot changed during observation");
     }
   };
-  const read2 = async (file) => {
-    const stat = fs7.lstatSync(file);
+  const read4 = async (file) => {
+    const stat = fs19.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe execution checkpoint or snapshot");
     const text4 = await readSettingsTextAsync(file);
     if (text4 === null) throw new Error("Execution checkpoint or snapshot is absent");
-    const hash3 = await hashTextCooperatively(text4);
-    evidence.push({ file, stat, hash: hash3 });
+    const hash4 = await hashTextCooperatively(text4);
+    evidence.push({ file, stat, hash: hash4 });
     assertCurrent();
-    return { text: text4, hash: hash3 };
+    return { text: text4, hash: hash4 };
   };
-  const { text: text3 } = await read2(path7.join(directory3, runId + ".json"));
+  const { text: text3 } = await read4(path22.join(directory3, runId2 + ".json"));
   let checkpoint;
   try {
     checkpoint = await parseCooperatively(text3);
@@ -8821,809 +12688,49 @@ async function observeCheckpoint(directory3, runId) {
     throw new Error("Cannot read valid execution checkpoint");
   }
   validateExecutionCheckpoint(checkpoint);
-  if (checkpoint.runId !== runId) throw new Error("Execution identity changed");
+  if (checkpoint.runId !== runId2) throw new Error("Execution identity changed");
   for (const kind of ["abandonment", "disposition"]) {
     const decision = checkpoint[kind];
     if (!decision) continue;
-    const snapshot2 = path7.join(directory3, decision.snapshot), original = await read2(snapshot2);
+    const snapshot2 = path22.join(directory3, decision.snapshot), original = await read4(snapshot2);
     if (kind === "disposition" && (original.hash !== checkpoint.disposition.snapshotHash || await settingsFingerprint(snapshot2) !== original.hash)) throw new Error("Disposition snapshot changed");
     const prior = await parseCooperatively(original.text);
     assertCheckpointSnapshot(checkpoint, kind, prior);
   }
   assertCurrent();
   return { checkpoint, text: text3, assertCurrent, async assertUnchanged() {
-    for (const { file, hash: hash3 } of evidence) {
-      if (await settingsFingerprint(file) !== hash3) throw new Error("Execution checkpoint or snapshot changed during observation");
+    for (const { file, hash: hash4 } of evidence) {
+      if (await settingsFingerprint(file) !== hash4) throw new Error("Execution checkpoint or snapshot changed during observation");
     }
     assertCurrent();
   } };
 }
 
-// catalog-transaction.ts
-var path8 = __toESM(require("path"));
-var tails = /* @__PURE__ */ new Map();
-var owners = /* @__PURE__ */ new WeakMap();
-function catalogTransaction(file, operation, transaction) {
-  const key = path8.join(physicalPath(path8.dirname(file)), path8.basename(file));
-  if (transaction) {
-    const current = owners.get(transaction);
-    if (!(current == null ? void 0 : current.active) || current.key !== key) return Promise.reject(new Error("Invalid or expired catalog transaction"));
-    return operation(transaction);
-  }
-  const result = (tails.get(key) || Promise.resolve()).then(async () => {
-    const state = { key, active: true };
-    const owner = Object.freeze({});
-    owners.set(owner, state);
-    try {
-      return await operation(owner);
-    } finally {
-      state.active = false;
-    }
-  });
-  const tail = result.then(() => {
-  }, () => {
-  });
-  tails.set(key, tail);
-  void tail.then(() => {
-    if (tails.get(key) === tail) tails.delete(key);
-  });
-  return result;
-}
-
-// work-pages.ts
-var fs8 = __toESM(require("fs"));
-var path10 = __toESM(require("path"));
-var import_crypto7 = require("crypto");
-var import_child_process3 = require("child_process");
-
-// workspace-conflicts.ts
-var path9 = __toESM(require("path"));
-var import_child_process2 = require("child_process");
-function independentGitWorkspaces(a, b) {
-  try {
-    a = physicalPath(a);
-    b = physicalPath(b);
-    if (samePhysicalPath(a, b)) return false;
-    const git3 = (cwd, ...args) => (0, import_child_process2.execFileSync)(
-      "git",
-      ["-c", "safe.directory=" + cwd.replace(/\\/g, "/"), ...args],
-      { cwd, encoding: "utf8", windowsHide: true, timeout: 5e3, stdio: ["ignore", "pipe", "pipe"] }
-    ).trim();
-    const identity2 = (cwd) => ({
-      root: physicalPath(git3(cwd, "rev-parse", "--show-toplevel")),
-      common: physicalPath(path9.resolve(cwd, git3(cwd, "rev-parse", "--git-common-dir"))),
-      gitDir: physicalPath(path9.resolve(cwd, git3(cwd, "rev-parse", "--git-dir")))
-    });
-    const left = identity2(a), right = identity2(b);
-    if (!samePhysicalPath(a, left.root) || !samePhysicalPath(b, right.root) || !samePhysicalPath(left.common, right.common) || samePhysicalPath(left.gitDir, right.gitDir)) return false;
-    const roots = git3(a, "worktree", "list", "--porcelain", "-z").split("\0").filter((field) => field.startsWith("worktree ")).map((field) => field.slice(9));
-    if (![a, b].every((root) => roots.some((entry) => samePhysicalPath(entry, root)))) return false;
-    const parent = isWithinPhysicalPath(a, b) ? a : isWithinPhysicalPath(b, a) ? b : void 0;
-    if (parent) {
-      const child = parent === a ? b : a;
-      git3(parent, "check-ignore", "--quiet", "--", path9.relative(parent, child).replace(/\\/g, "/") + "/");
-    }
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-// work-pages.ts
-var WORKTREE_FOLDER = ".autooc/worktrees";
-var WORKTREE_IGNORE = "/.autooc/worktrees/";
-function catalogAbsolutePath(directory3, archived) {
-  return path10.isAbsolute(directory3) || archived && /^[a-zA-Z]:[\\/]/.test(directory3) && !directory3.includes("\0");
-}
-function validateWorkPages(settings) {
-  var _a, _b, _c, _d, _e, _f, _g;
-  if (settings.worktreesEnabled !== void 0 && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
-  if (settings.workPages !== void 0 && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
-  if (settings.deletedWorkPages !== void 0 && !Array.isArray(settings.deletedWorkPages)) throw new Error("Invalid deleted page history; existing data has been preserved");
-  for (const entry of settings.deletedWorkPages || []) {
-    if (!entry || !entry.page || entry.page.archived !== true || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt)) || entry.page.worktreeRemoval && entry.page.worktreeRemoval.status !== "removed") throw new Error("Invalid deleted page evidence; existing data has been preserved");
-  }
-  const ids = /* @__PURE__ */ new Set();
-  for (const page of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
-    if (!page || !/^[a-zA-Z0-9-]{1,80}$/.test(page.id) || ["main", "general"].includes(page.id) || ids.has(page.id) || typeof page.name !== "string" || !page.name.trim() || typeof page.objective !== "string" || typeof page.directory !== "string" || !catalogAbsolutePath(page.directory, page.archived === true) || !["folder", "worktree"].includes(page.kind) || !Array.isArray(page.workflowIds) || !Array.isArray(page.taskIds) || [...page.workflowIds, ...page.taskIds].some((id2) => typeof id2 !== "string" || !id2)) {
-      throw new Error("Invalid work page; existing data has been preserved");
-    }
-    ids.add(page.id);
-    if (page.requirementId !== void 0 && (typeof page.requirementId !== "string" || !page.requirementId.trim() || page.requirementId.length > 200) || page.requirementFile !== void 0 && (!page.requirementId || ((_a = page.requirementFile) == null ? void 0 : _a.path) !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test((_b = page.requirementFile) == null ? void 0 : _b.sha256))) throw new Error("Invalid page requirement metadata");
-    const removal = page.worktreeRemoval;
-    if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!((_c = removal.proof) == null ? void 0 : _c.discard) || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && ((_d = removal.proof) == null ? void 0 : _d.discard) !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
-    if (removal !== void 0 && (!removal || page.kind !== "worktree" || page.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !catalogAbsolutePath(removal.proof[key], page.archived === true)) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
-      throw new Error("Invalid worktree removal evidence; existing data has been preserved");
-    }
-  }
-  for (const key of ["pageRuns", "pageTerminalClaims", "worktreeNoticeDismissed"]) {
-    if (settings[key] !== void 0 && !Array.isArray(settings[key])) throw new Error("Invalid " + key + "; existing data has been preserved");
-  }
-  if ((_e = settings.worktreeNoticeDismissed) == null ? void 0 : _e.some((key) => typeof key !== "string" || !key)) throw new Error("Invalid worktree notice preferences");
-  if ((_f = settings.pageTerminalClaims) == null ? void 0 : _f.some((claim) => !claim || typeof claim.id !== "string" || !claim.id || typeof claim.pageId !== "string" || typeof claim.directory !== "string" || !path10.isAbsolute(claim.directory) || typeof claim.createdAt !== "string" || claim.exclusive !== void 0 && typeof claim.exclusive !== "boolean")) throw new Error("Invalid page terminal reservations; existing data has been preserved");
-  if ((_g = settings.pageRuns) == null ? void 0 : _g.some((run2) => !run2 || typeof run2.runId !== "string" || !/^[a-f0-9-]+$/.test(run2.runId) || typeof run2.pageId !== "string" || typeof run2.sourceId !== "string" || typeof run2.task !== "boolean" || typeof run2.workflowId !== "string" || typeof run2.name !== "string" || typeof run2.createdAt !== "string" || typeof run2.uncertain !== "boolean" || !Number.isSafeInteger(run2.revision) || run2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(run2.phase))) throw new Error("Invalid page history; existing data has been preserved");
-}
-function pageDeletionBlockers(settings, page) {
-  var _a;
-  return [
-    ...!page.archived ? ["Archive this page before deleting it."] : [],
-    ...page.worktreeRemoval && page.worktreeRemoval.status !== "removed" ? ["Worktree removal is pending. Check its outcome before deleting this page."] : [],
-    ...((_a = settings.pageRuns) == null ? void 0 : _a.some((run2) => run2.pageId === page.id && (run2.uncertain || !["completed", "failed", "abandoned"].includes(run2.phase)))) ? ["This page has unfinished or uncertain executions. Review them before deleting it."] : []
-  ];
-}
-function selectWorkPage(settings, id2) {
-  validateWorkPages(settings);
-  const matches = (settings.workPages || []).filter((page) => page.id === id2);
-  if (matches.length !== 1) throw new Error("Work page is missing or ambiguous");
-  return matches[0];
-}
-async function registerWorkPage(settings, page, save, assertAdmission) {
-  var _a, _b;
-  validateWorkPages(settings);
-  validateWorkPages({ workPages: [page] });
-  if ((_a = settings.deletedWorkPages) == null ? void 0 : _a.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
-  if (page.kind === "worktree") {
-    for (; ; ) {
-      const observed = JSON.stringify(settings.workPages);
-      await assertPageBranchOwnership(settings, page.repository, page.branch, page.id);
-      if (observed === JSON.stringify(settings.workPages)) break;
-    }
-    validateWorkPages(settings);
-    if ((_b = settings.deletedWorkPages) == null ? void 0 : _b.some((entry) => entry.page.id === page.id)) throw new Error("Page ID belongs to deleted page history. Create a new page with a new ID.");
-  }
-  assertAdmission == null ? void 0 : assertAdmission();
-  const previous = settings.workPages, existing = previous == null ? void 0 : previous.find((item) => item.id === page.id);
-  if (existing) {
-    if (JSON.stringify(existing) !== JSON.stringify(page)) throw new Error("Page ID already exists with different settings");
-    return;
-  }
-  assertPageDirectoryAvailable(settings, page.directory);
-  const next = [...previous || [], page];
-  settings.workPages = next;
-  try {
-    await save();
-  } catch (error) {
-    if (settings.workPages === next) settings.workPages = previous;
-    throw error;
-  }
-}
-var PageDirectoryError = class extends Error {
-  constructor(code, pageId, directory3, message) {
-    super(message);
-    this.code = code;
-    this.pageId = pageId;
-    this.directory = directory3;
-  }
-};
-function pageResourcePath(directory3) {
-  if (!path10.isAbsolute(directory3)) throw new Error("Page resources require a native absolute path");
-  let current = path10.resolve(directory3);
-  const missing = [];
-  for (; ; ) {
-    try {
-      fs8.lstatSync(current);
-      const resolved = physicalPath(current);
-      if (!fs8.statSync(resolved).isDirectory()) throw new Error("Not a directory");
-      return path10.join(resolved, ...missing);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-      try {
-        fs8.lstatSync(current);
-        throw new Error("Unresolvable directory identity");
-      } catch (probe) {
-        if (probe.code !== "ENOENT") throw probe;
-      }
-      const parent = path10.dirname(current);
-      if (parent === current) throw error;
-      missing.unshift(path10.basename(current));
-      current = parent;
-    }
-  }
-}
-function pageResourcesOverlap(left, right) {
-  const within2 = (root, child) => {
-    const rel = path10.relative(root, child);
-    return rel !== ".." && !rel.startsWith(".." + path10.sep) && !path10.isAbsolute(rel);
-  };
-  return within2(left, right) || within2(right, left);
-}
-function assertPageDirectoryAvailable(settings, directory3, exceptId) {
-  var _a;
-  validateWorkPages(settings);
-  const target = directory3 === void 0 ? void 0 : pageResourcePath(directory3);
-  for (const page of settings.workPages || []) {
-    if (page.id === exceptId || page.archived === true && ((_a = page.worktreeRemoval) == null ? void 0 : _a.status) === "removed") continue;
-    let resolved;
-    try {
-      if (!path10.isAbsolute(page.directory)) throw new Error("Page ownership requires a native absolute path");
-      resolved = target === void 0 ? physicalPath(page.directory) : pageResourcePath(page.directory);
-      if (target === void 0 && !fs8.statSync(resolved).isDirectory()) throw new Error("Not a directory");
-    } catch (e) {
-      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.directory, `Page "${page.name}" (${page.id}) has an unavailable folder: ${page.directory}. Review this Page before preparing another one.`);
-    }
-    if (target !== void 0 && pageResourcesOverlap(resolved, target) && !independentGitWorkspaces(resolved, target))
-      throw new PageDirectoryError("PAGE_DIRECTORY_IN_USE", page.id, page.directory, `Page "${page.name}" (${page.id}) reserves folder ${page.directory}. Choose an independent folder, or finish the owning Page's supported lifecycle operation before reusing it.`);
-  }
-}
-async function assertPageBranchAvailable(settings, repository, branch, exceptId) {
-  validateWorkPages(settings);
-  await gitIn(repository, ["check-ref-format", "--branch", branch]);
-  await assertPageBranchOwnership(settings, repository, branch, exceptId);
-  if ((await gitIn(repository, ["branch", "--list", branch])).trim()) throw new PageDirectoryError(
-    "ENVIRONMENT_COLLISION",
-    "main",
-    repository,
-    `Main workspace (${repository}) already contains branch ${branch}. Choose a new branch, or link its existing independent worktree instead of creating it again.`
-  );
-}
-async function assertPageBranchOwnership(settings, repository, branch, exceptId) {
-  const identity2 = async (directory3) => physicalPath(path10.resolve(directory3, await gitIn(directory3, ["rev-parse", "--git-common-dir"])));
-  for (const page of settings.workPages || []) {
-    if (page.id === exceptId || page.branch !== branch || !page.repository) continue;
-    let same = path10.relative(pageResourcePath(page.repository), pageResourcePath(repository)) === "";
-    if (!same) {
-      try {
-        same = path10.relative(await identity2(page.repository), await identity2(repository)) === "";
-      } catch (e) {
-        throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.repository, `Page "${page.name}" (${page.id}) has unverifiable repository ${page.repository} for branch ${branch}. Inspect its Git identity or choose another branch.`);
-      }
-    }
-    if (same) throw new PageDirectoryError(
-      "PAGE_BRANCH_IN_USE",
-      page.id,
-      page.directory,
-      `Page "${page.name}" (${page.id}) reserves branch ${branch} in ${repository}. Choose a new branch, or inspect that Page before reusing its resources.`
-    );
-  }
-}
-function assertPagePreparationTerminals(settings, scope) {
-  const target = scope.creating ? path10.resolve(physicalPath(scope.repository), WORKTREE_FOLDER, path10.basename(scope.directory)) : physicalPath(scope.directory);
-  if (scope.creating && path10.relative(target, scope.directory) !== "") throw new Error("Invalid new worktree directory");
-  const within2 = (root, child) => {
-    const rel = path10.relative(root, child);
-    return rel !== ".." && !rel.startsWith(".." + path10.sep) && !path10.isAbsolute(rel);
-  };
-  for (const claim of settings.pageTerminalClaims || []) {
-    let cwd;
-    try {
-      cwd = pageResourcePath(claim.directory);
-    } catch (e) {
-      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", claim.pageId, claim.directory, `A terminal folder is unavailable for Page ${claim.pageId}: ${claim.directory}. Review its session before preparing a Page.`);
-    }
-    if (scope.creating && claim.pageId === "main" && path10.relative(cwd, physicalPath(scope.repository)) === "") continue;
-    if (!within2(cwd, target) && !within2(target, cwd)) continue;
-    if (!scope.creating && independentGitWorkspaces(cwd, target)) continue;
-    throw new PageDirectoryError("PAGE_TERMINAL_CONFLICT", claim.pageId, claim.directory, `A terminal reserves the selected Page folder. Owner: ${claim.pageId === "main" ? "Main workspace" : `Page ${claim.pageId}`}; resource: ${claim.directory}. Close that session and confirm its exit through Page controls before preparing this folder, or choose an independent folder.`);
-  }
-}
-function pageExecutionId(pageId, sourceId, task = false) {
-  return "@page:" + pageId + ":" + (task ? "task:" : "workflow:") + sourceId;
-}
-function normalizePageSelection(id2) {
-  if (id2 === void 0 || id2 === "main") return void 0;
-  if (typeof id2 !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(id2) || id2 === "general") throw new Error("Invalid page ID; use pages --vault to list workspaces. Overview cannot execute work.");
-  return id2;
-}
-function directoriesOverlap(a, b) {
-  return isWithinPhysicalPath(a, b) || isWithinPhysicalPath(b, a);
-}
-function assertNoPageTerminal(settings, directory3, scopedWorkspace = false) {
-  for (const claim of settings.pageTerminalClaims || []) {
-    if (!claim || typeof claim.directory !== "string") throw new Error("Invalid terminal reservation; review existing sessions");
-    if (claim.exclusive) throw new Error("An exclusive page terminal reserves execution. Close its session before starting another writer.");
-    if (directoriesOverlap(claim.directory, directory3) && !(scopedWorkspace && independentGitWorkspaces(claim.directory, directory3))) throw new Error("A page terminal reserves this folder. Close the session and confirm its completion in the page before starting another writer.");
-  }
-}
-function gitIn(directory3, args) {
-  if (!path10.isAbsolute(directory3)) return Promise.reject(new Error("Page Git operations require a native absolute path"));
-  return new Promise((resolve19, reject) => (0, import_child_process3.execFile)(
-    "git",
-    ["-c", "safe.directory=" + directory3.replace(/\\/g, "/"), ...args],
-    { cwd: directory3, encoding: "utf8", windowsHide: true, timeout: 3e4, maxBuffer: 4 * 1024 * 1024 },
-    (error, stdout, stderr) => error ? reject(Object.assign(new Error("Git: " + String(stderr || error.message).trim()), { gitExitCode: error.code })) : resolve19(stdout.trim())
-  ));
-}
-async function readWorkspaceGitState(directory3) {
-  try {
-    return { kind: "branch", branch: await gitIn(directory3, ["symbolic-ref", "--quiet", "--short", "HEAD"]) };
-  } catch (error) {
-    if (error.gitExitCode === 1) {
-      return { kind: "detached", commit: await gitIn(directory3, ["rev-parse", "--short=8", "HEAD"]) };
-    }
-    if (/not a git repository/i.test(error instanceof Error ? error.message : String(error))) return { kind: "no-repository" };
-    throw error;
-  }
-}
-function regularPath(root, relative15) {
-  let current = root;
-  for (const part of relative15.split("/")) {
-    current = path10.join(current, part);
-    try {
-      if (fs8.lstatSync(current).isSymbolicLink()) throw new Error("Worktree preparation cannot follow symbolic links");
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-}
-async function inspectWorktreePreparation(project) {
-  const repository = physicalPath(await gitIn(physicalPath(project), ["rev-parse", "--show-toplevel"]));
-  regularPath(repository, WORKTREE_FOLDER);
-  regularPath(repository, ".gitignore");
-  const ignoreFile = path10.join(repository, ".gitignore");
-  if (fs8.existsSync(ignoreFile) && !fs8.statSync(ignoreFile).isFile()) throw new Error(".gitignore is not a regular file");
-  if ((await gitIn(repository, ["ls-files", "--", WORKTREE_FOLDER])).length) throw new Error("The worktree folder contains tracked files. .gitignore cannot untrack them; review the location first.");
-  let excluded = false;
-  try {
-    excluded = !!await gitIn(repository, ["check-ignore", "--no-index", "--", WORKTREE_FOLDER + "/autooc-probe"]);
-  } catch (error) {
-    if (error.gitExitCode !== 1) throw error;
-  }
-  const directory3 = path10.join(repository, WORKTREE_FOLDER);
-  return { repository, ignoreFile, directory: directory3, excluded, preferenceKey: repository + "\n" + directory3 + "\n" + WORKTREE_IGNORE };
-}
-async function prepareWorktreeIgnore(observed) {
-  return catalogTransaction(observed.ignoreFile, async () => {
-    const current = await inspectWorktreePreparation(observed.repository);
-    if (current.preferenceKey !== observed.preferenceKey) throw new Error("Worktree location changed; review it again");
-    if (current.excluded) return current;
-    const exists4 = fs8.existsSync(current.ignoreFile);
-    const before = exists4 ? fs8.readFileSync(current.ignoreFile) : Buffer.alloc(0);
-    const text3 = before.toString("utf8"), newline = text3.includes("\r\n") ? "\r\n" : "\n";
-    const addition = (before.length && !text3.endsWith("\n") ? newline : "") + WORKTREE_IGNORE + newline;
-    const temporary = current.ignoreFile + ".autooc-" + (0, import_crypto7.randomUUID)() + ".tmp";
-    const bytes = Buffer.concat([before, Buffer.from(addition, "utf8")]);
-    fs8.writeFileSync(temporary, bytes, { flag: "wx", mode: exists4 ? fs8.statSync(current.ignoreFile).mode : 384 });
-    regularPath(current.repository, ".gitignore");
-    if (exists4 !== fs8.existsSync(current.ignoreFile) || exists4 && !fs8.readFileSync(current.ignoreFile).equals(before)) {
-      throw new Error(".gitignore changed during preparation; original edits and the prepared temporary file were preserved. Review and retry.");
-    }
-    if (exists4) fs8.renameSync(temporary, current.ignoreFile);
-    else {
-      fs8.writeFileSync(current.ignoreFile, bytes, { flag: "wx", mode: 384 });
-      fs8.unlinkSync(temporary);
-    }
-    const verified = await inspectWorktreePreparation(current.repository);
-    if (!verified.excluded) throw new Error("Worktree folder is not effectively ignored; no worktree was created");
-    return verified;
-  });
-}
-async function createPageWorktree(prepared, pageId, branch, base2) {
-  if (!/^[a-zA-Z0-9-]{1,80}$/.test(pageId) || !branch.trim() || !base2.trim()) throw new Error("A page ID, branch and base are required");
-  return catalogTransaction(path10.join(prepared.repository, ".autooc-worktree-preparation"), async () => {
-    const verified = await inspectWorktreePreparation(prepared.repository);
-    if (!verified.excluded || verified.preferenceKey !== prepared.preferenceKey) throw new Error("Prepare the worktree location first");
-    await gitIn(verified.repository, ["check-ref-format", "--branch", branch]);
-    const baseCommit = await gitIn(verified.repository, ["rev-parse", "--verify", "--end-of-options", base2 + "^{commit}"]);
-    regularPath(verified.repository, WORKTREE_FOLDER);
-    fs8.mkdirSync(verified.directory, { recursive: true });
-    const directory3 = path10.join(verified.directory, pageId);
-    if (fs8.existsSync(directory3)) throw new Error("Page folder already exists; link it instead");
-    await gitIn(verified.repository, ["worktree", "add", "-b", branch, "--", directory3, baseCommit]);
-    return { kind: "worktree", directory: physicalPath(directory3), repository: verified.repository, branch, baseCommit };
-  });
-}
-async function describePageFolder(directory3, worktree) {
-  if (!path10.isAbsolute(directory3)) throw new Error("Choose an absolute folder path");
-  const resolved = physicalPath(directory3);
-  if (!fs8.statSync(resolved).isDirectory()) throw new Error("The selected path is not a folder");
-  if (!worktree) return { directory: resolved, kind: "folder" };
-  const top = physicalPath(await gitIn(resolved, ["rev-parse", "--show-toplevel"]));
-  if (top !== resolved || !fs8.statSync(path10.join(top, ".git")).isFile()) throw new Error("Select the root of an existing linked worktree");
-  const common = physicalPath(path10.resolve(top, await gitIn(top, ["rev-parse", "--git-common-dir"])));
-  const branch = await gitIn(top, ["branch", "--show-current"]);
-  if (!branch) throw new Error("The worktree must have an attached branch");
-  const primary = (await gitIn(top, ["worktree", "list", "--porcelain", "-z"])).split("\0").find((field) => field.startsWith("worktree "));
-  if (!primary) throw new Error("The worktree repository is unavailable");
-  const repository = physicalPath(primary.slice(9));
-  if (physicalPath(path10.resolve(repository, await gitIn(repository, ["rev-parse", "--git-common-dir"]))) !== common) throw new Error("The worktree repository changed; review it again");
-  return { kind: "worktree", directory: resolved, repository, branch };
-}
-async function verifyWorkPageEnvironment(page) {
-  if (!path10.isAbsolute(page.directory) || page.repository !== void 0 && !path10.isAbsolute(page.repository)) throw new Error("Page operations require a native absolute path");
-  if (physicalPath(page.directory) !== page.directory || !fs8.statSync(page.directory).isDirectory()) throw new Error("Page folder is unavailable or changed");
-  if (page.requirementFile) {
-    validateWorkPages({ workPages: [page] });
-    regularPath(page.directory, ".autooc/requirement.md");
-    const file = path10.join(page.directory, page.requirementFile.path), stat = fs8.lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16e4 || (0, import_crypto7.createHash)("sha256").update(fs8.readFileSync(file)).digest("hex") !== page.requirementFile.sha256) throw new Error("Page requirement snapshot changed; preserve its original contents before running");
-  }
-  if (page.kind !== "worktree") return;
-  if (!page.repository || !page.branch) throw new Error("Worktree identity is incomplete");
-  const top = physicalPath(await gitIn(page.directory, ["rev-parse", "--show-toplevel"]));
-  if (top !== page.directory || !fs8.lstatSync(path10.join(top, ".git")).isFile()) throw new Error("Page is no longer the root of a linked worktree");
-  const common = physicalPath(path10.resolve(page.directory, await gitIn(page.directory, ["rev-parse", "--git-common-dir"])));
-  const expected = physicalPath(path10.resolve(page.repository, await gitIn(page.repository, ["rev-parse", "--git-common-dir"])));
-  if (common !== expected || await gitIn(page.directory, ["branch", "--show-current"]) !== page.branch) throw new Error("Page repository or branch changed; review its environment before continuing");
-}
-async function pageChanges(page) {
-  const status2 = await gitIn(page.directory, ["--no-optional-locks", "status", "--short"]);
-  let base2;
-  try {
-    base2 = await gitIn(page.directory, ["rev-parse", "--verify", "--end-of-options", (page.baseCommit || "HEAD") + "^{commit}"]);
-  } catch (error) {
-    if (page.baseCommit) throw error;
-  }
-  const args = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
-  const summary3 = await gitIn(page.directory, [...args, "--stat", ...base2 ? [base2] : ["--cached"], "--"]);
-  let patch;
-  try {
-    patch = await gitIn(page.directory, [...args, "--unified=3", ...base2 ? [base2] : ["--cached"], "--"]);
-    if (!base2) patch += "\n" + await gitIn(page.directory, [...args, "--unified=3", "--"]);
-    const lines = patch.split(/\r?\n/);
-    if (lines.length > 1200 || patch.length > 16e4) patch = lines.slice(0, 1200).join("\n").slice(0, 16e4) + "\nPreview shortened. Review the full diff in your Git tool.";
-  } catch (e) {
-    patch = "Patch preview unavailable or too large. Review changes in your Git tool. No files were changed.";
-  }
-  return "Working folder status (untracked file contents are not included):\n" + (status2 || "No uncommitted changes.") + "\n\n" + (page.baseCommit ? "Compared with the worktree creation commit" : base2 ? "Compared with HEAD (staged and unstaged changes)" : "New repository (staged and unstaged changes)") + "\n" + (summary3 || "No file differences.") + "\n\n" + patch;
-}
-function pageIdentityHash(page) {
-  const identity2 = [page.id, physicalPath(page.directory), page.kind, page.repository, page.branch];
-  if (page.requirementId !== void 0 || page.requirementFile !== void 0) identity2.push({ requirementId: page.requirementId, requirementFile: page.requirementFile });
-  return (0, import_crypto7.createHash)("sha256").update(JSON.stringify(identity2)).digest("hex");
-}
-
-// workflow-definition.ts
-var import_crypto8 = require("crypto");
-
-// opencode-profile.ts
-var OPENCODE2_DEFAULTS = Object.freeze({
-  opencode2Path: "opencode",
-  defaultOpencode2Model: "",
-  defaultOpencode2Agent: "build"
-});
-function isOpenCodeTask(kind) {
-  return !kind || kind === "opencode" || kind === "opencode2";
-}
-function openCodeRunArgs(major, model, agent, forceModel = false) {
-  if (major === 2) return [
-    "run",
-    "--standalone",
-    "--print-logs",
-    "--log-level",
-    "info",
-    "--auto",
-    "--model",
-    model,
-    ...forceModel ? [] : ["--agent", agent]
-  ];
-  return [
-    "run",
-    "--print-logs",
-    "--log-level",
-    "INFO",
-    "--auto",
-    "-m",
-    model,
-    ...forceModel ? [] : ["--agent", agent],
-    "--dangerously-skip-permissions"
-  ];
-}
-function openCodeInteractiveArgs(major, model, agent, prompt) {
-  return [
-    ...major === 2 ? ["mini", "--standalone"] : [],
-    "-m",
-    model,
-    ...agent ? ["--agent", agent] : [],
-    "--prompt",
-    prompt
-  ];
-}
-
-// execution-defaults.ts
-var EXECUTION_DEFAULTS = Object.freeze({
-  opencodePath: "opencode",
-  codexPath: "codex",
-  copilotPath: "copilot",
-  defaultCopilotModel: "",
-  defaultAiEngine: "opencode",
-  defaultModel: "",
-  defaultCodexModel: "",
-  defaultCodexReasoningEffort: "medium",
-  defaultAgent: "build",
-  workingDirectory: "",
-  cmdTemplate: '{opencode} run --model {model} -- "{prompt}"',
-  taskTimeoutSeconds: 7200,
-  defaultInteractiveTerminal: false,
-  linuxTerminal: ""
-});
-function effectiveExecutionSettings(settings, includeOpenCode2 = false) {
-  const effective = Object.fromEntries(Object.entries(EXECUTION_DEFAULTS).map(([key, value2]) => [key, settings[key] === void 0 ? value2 : settings[key]]));
-  if (includeOpenCode2) Object.assign(effective, Object.fromEntries(Object.entries(OPENCODE2_DEFAULTS).map(([key, value2]) => [key, settings[key] === void 0 ? value2 : settings[key]])));
-  return effective;
-}
-
-// workflow-definition.ts
-var import_timers3 = require("timers");
-var import_perf_hooks4 = require("perf_hooks");
-
-// execution-concurrency-settings.ts
-function validateConcurrency(item) {
-  if (item.concurrency !== void 0 && !["exclusive", "independent", "parallel"].includes(item.concurrency)) {
-    throw new Error("Invalid concurrency policy");
-  }
-}
-function concurrencySettings(settings) {
-  const defaultConcurrency = settings.defaultConcurrency === void 0 ? "parallel" : settings.defaultConcurrency;
-  validateConcurrency({ concurrency: defaultConcurrency });
-  const maxConcurrentExecutions = settings.maxConcurrentExecutions === void 0 ? 0 : settings.maxConcurrentExecutions;
-  if (!Number.isSafeInteger(maxConcurrentExecutions) || maxConcurrentExecutions < 0) {
-    throw new Error("Maximum simultaneous runs must be a whole number of zero or more");
-  }
-  return { defaultConcurrency, maxConcurrentExecutions };
-}
-
-// workflow-routing.ts
-var vm = __toESM(require("vm"));
-function workflowStepTransitions(steps, index) {
-  var _a;
-  const step = steps[index];
-  if (!step) throw new Error("Workflow step is absent");
-  if ((_a = step.transitions) == null ? void 0 : _a.length) return step.transitions;
-  const next = steps[index + 1];
-  if (!next) return [];
-  if (step.stepKind === "code" || step.stepKind === "delay") return [{ toStepId: next.id, mode: "default" }];
-  return [{ toStepId: next.id, mode: step.transitionMode || "default", evaluatePrompt: step.evaluatePrompt, forceContinue: step.forceContinue }];
-}
-function findWorkflowEntry(steps) {
-  if (!steps.length) return null;
-  const incoming = new Set(steps.flatMap((step) => (step.transitions || []).map((t) => t.toStepId)));
-  const candidates = steps.filter((step) => !incoming.has(step.id));
-  if (!candidates.length) return steps[0];
-  return candidates.sort((a, b) => {
-    var _a, _b, _c, _d;
-    return ((_b = (_a = a.position) == null ? void 0 : _a.x) != null ? _b : 0) - ((_d = (_c = b.position) == null ? void 0 : _c.x) != null ? _d : 0);
-  })[0];
-}
-function evaluateWorkflowCondition(expression, input, outputs) {
-  if (!expression || !expression.trim()) return false;
-  const sandbox = {
-    input: input || "",
-    outputs,
-    String,
-    Number,
-    Boolean,
-    Array,
-    Object,
-    JSON,
-    Math,
-    Date,
-    RegExp,
-    console: { log: () => {
-    } }
-  };
-  const source = expression.trim().startsWith("return") ? `(function(){ ${expression} })()` : `(${expression})`;
-  return !!vm.runInNewContext(source, sandbox, { timeout: 500 });
-}
-async function resolveWorkflowTransition(steps, index, input, succeeded, transitions, outputs, host) {
-  var _a;
-  if (!(transitions == null ? void 0 : transitions.length)) {
-    const next = steps[index + 1];
-    return { nextStepId: (_a = next == null ? void 0 : next.id) != null ? _a : null, reason: next ? "linear" : "end" };
-  }
-  for (const transition of transitions) {
-    const target = steps.find((step) => step.id === transition.toStepId);
-    if (!target) continue;
-    if (transition.mode === "force" || transition.forceContinue) return { nextStepId: target.id, reason: "force" };
-    if (transition.mode === "default") {
-      if (succeeded) return { nextStepId: target.id, reason: "default" };
-    } else if (transition.mode === "eval") {
-      try {
-        const response = await host.evaluate(transition, target, input);
-        if (/\bYES\b/i.test(response) && !/\bNO\b/i.test(response)) return { nextStepId: target.id, reason: "eval:yes" };
-      } catch (error) {
-        host.onError("eval", error);
-      }
-    } else if (transition.mode === "conditional") {
-      try {
-        if (evaluateWorkflowCondition(transition.condition || "", input, outputs)) return { nextStepId: target.id, reason: "conditional:true" };
-      } catch (error) {
-        host.onError("condition", error);
-      }
-    }
-  }
-  return { nextStepId: null, reason: "no-match" };
-}
-
-// workflow-nesting.ts
-var MAX_WORKFLOW_DEPTH = 16;
-var MAX_PLAN_STEPS = 1e4;
-function validateNestedWorkflowExport(data) {
-  var _a;
-  if (!Array.isArray(data.workflows) || !data.workflows.some((w) => Array.isArray(w == null ? void 0 : w.steps) && w.steps.some((s) => (s == null ? void 0 : s.stepKind) === "workflow"))) return;
-  if (((_a = data.autoOCExport) == null ? void 0 : _a.schemaVersion) !== "1.7.0") throw new Error("Nested workflows require export schema 1.7.0");
-  const workflows = data.workflows.map((w) => {
-    var _a2;
-    return { ...w, id: w.exportId, steps: (_a2 = w.steps) == null ? void 0 : _a2.map((s) => ({ ...s, workflowId: s.workflowExportId })) };
-  });
-  if (workflows.some((w) => typeof w.id !== "string" || !w.id) || new Set(workflows.map((w) => w.id)).size !== workflows.length) throw new Error("Missing or duplicate workflow exportId");
-  const tasks = new Set((data.tasks || []).map((t) => t.exportId));
-  for (const w of workflows) {
-    workflowClosure(w, workflows);
-    for (const s of w.steps) if ((s.stepKind === "task" || !s.stepKind) && !tasks.has(s.taskExportId)) throw new Error("Missing referenced task in nested workflow package");
-  }
-}
-function workflowClosure(root, catalog = []) {
-  const found = /* @__PURE__ */ new Map();
-  let visits = 0;
-  const visit = (workflow, ancestors) => {
-    if (++visits > MAX_PLAN_STEPS) throw new Error(`Expanded workflow exceeds ${MAX_PLAN_STEPS} invocations`);
-    if (ancestors.includes(workflow.id)) throw new Error(`Workflow nesting cycle: ${[...ancestors, workflow.id].join(" -> ")}`);
-    if (ancestors.length >= MAX_WORKFLOW_DEPTH) throw new Error(`Workflow nesting exceeds ${MAX_WORKFLOW_DEPTH} levels`);
-    if (!workflow.id || !Array.isArray(workflow.steps) || !workflow.steps.length || workflow.steps.some((step) => !step || typeof step.id !== "string" || !step.id) || new Set(workflow.steps.map((step) => step.id)).size !== workflow.steps.length) throw new Error("Invalid workflow identity or steps");
-    for (const step of workflow.steps) {
-      if (step.stepKind !== "workflow") continue;
-      const matches = catalog.filter((item) => item.id === step.workflowId);
-      if (typeof step.workflowId !== "string" || !step.workflowId || matches.length !== 1) throw new Error(`Missing or ambiguous referenced workflow (${step.workflowId || step.id})`);
-      const child = matches[0];
-      visit(child, [...ancestors, workflow.id]);
-      found.set(child.id, child);
-    }
-  };
-  visit(root, []);
-  return [...found.values()];
-}
-function workflowExecutionPlan(definition) {
-  const root = definition.workflow;
-  const scopes = /* @__PURE__ */ new Map(), steps = [];
-  const used = new Set(root.steps.map((step) => step.id));
-  const internal = (parts) => {
-    let id2 = `@nested:${JSON.stringify(parts)}`;
-    while (used.has(id2)) id2 = "@" + id2;
-    used.add(id2);
-    return id2;
-  };
-  const expand = (workflow, path54, returnId, enterId, inheritedBranch = false) => {
-    var _a;
-    const ids = new Map(workflow.steps.map((step) => [step.id, path54.length ? internal([...path54, step.id]) : step.id]));
-    const entries2 = new Map(workflow.steps.map((step) => [step.id, step.stepKind === "workflow" ? internal([...path54, step.id, "enter"]) : ids.get(step.id)]));
-    for (const [index, source] of workflow.steps.entries()) {
-      const id2 = ids.get(source.id);
-      const scope = { workflow, path: path54, localId: source.id, rootStepId: path54[0] || source.id, returnId, enterId, handoffBranch: inheritedBranch || !!workflow.handoffBranch };
-      const transitions = workflowStepTransitions(workflow.steps, index).map((edge) => {
-        if (!entries2.has(edge.toStepId)) throw new Error("Workflow transition references a missing step");
-        return { ...edge, toStepId: entries2.get(edge.toStepId) };
-      });
-      if (source.stepKind === "workflow") {
-        const child = (_a = definition.workflows) == null ? void 0 : _a.find((item) => item.id === source.workflowId);
-        if (!child) throw new Error("Referenced workflow is unavailable");
-        const entryId = entries2.get(source.id);
-        scopes.set(entryId, { ...scope, boundary: "enter" });
-        const entryStep = { id: entryId, stepKind: "workflow", transitions: [] };
-        steps.push(entryStep);
-        const childEntry = expand(child, [...path54, source.id], id2, entryId, scope.handoffBranch);
-        entryStep.transitions = [{ toStepId: childEntry, mode: "default" }];
-        scopes.set(id2, { ...scope, boundary: "return" });
-      } else scopes.set(id2, scope);
-      steps.push({ ...source, id: id2, transitions });
-      if (steps.length > MAX_PLAN_STEPS) throw new Error(`Expanded workflow exceeds ${MAX_PLAN_STEPS} steps`);
-    }
-    return entries2.get(findWorkflowEntry(workflow.steps).id);
-  };
-  const entry = expand(root, []);
-  return { steps, entry, scopes };
-}
-function workflowStepContext(plan, stepId, state) {
-  var _a, _b;
-  const scope = plan.scopes.get(stepId);
-  let start = 0;
-  if (scope.enterId) {
-    for (let i = state.steps.length - 1; i >= 0; i--) if (state.steps[i].stepId === scope.enterId) {
-      start = i + 1;
-      break;
-    }
-  }
-  const outputs = /* @__PURE__ */ Object.create(null);
-  let previous;
-  for (const item of state.steps.slice(start)) {
-    const known = plan.scopes.get(item.stepId);
-    if (item.status === "in_flight" || !known || known.boundary === "enter" || JSON.stringify(known.path) !== JSON.stringify(scope.path)) continue;
-    outputs[known.localId] = item.output || "";
-    previous = { stepId: known.localId, output: item.output || "" };
-  }
-  const input = (_b = previous == null ? void 0 : previous.output) != null ? _b : scope.enterId ? ((_a = state.steps[start - 1]) == null ? void 0 : _a.output) || "" : "";
-  return { scope, outputs, input, previous: previous || (scope.enterId ? { stepId: "workflow input", output: input } : void 0) };
-}
-function workflowPlanNext(plan, stepId, next) {
-  var _a;
-  return next || ((_a = plan.scopes.get(stepId)) == null ? void 0 : _a.returnId) || null;
-}
-
-// workflow-definition.ts
-var runtimeFields = /* @__PURE__ */ new Set(["disabled", "codeExecution", "status", "lastRun", "output", "createdAt", "currentStep", "lastCodexThreadId", "lastCodexTurnId", "pendingCodexApproval", "runtimeExecution", "legacyExecution"]);
-function withoutRuntime(value2) {
-  return Object.fromEntries(Object.entries(value2).filter(([key]) => !runtimeFields.has(key)));
-}
-function canonical(value2) {
-  if (Array.isArray(value2)) return value2.map(canonical);
-  if (value2 && typeof value2 === "object") return Object.fromEntries(Object.keys(value2).sort().filter((key) => value2[key] !== void 0).map((key) => [key, canonical(value2[key])]));
-  return value2;
-}
-function freeze(value2) {
-  if (value2 && typeof value2 === "object") {
-    Object.values(value2).forEach(freeze);
-    Object.freeze(value2);
-  }
-  return value2;
-}
-function definitionPayload(workflow, tasks, settings) {
-  if (!workflow.id || !workflow.steps.length || new Set(workflow.steps.map((s) => s.id)).size !== workflow.steps.length) throw new Error("Invalid workflow identity or steps");
-  const children = workflow.steps.some((s) => s.stepKind === "workflow") ? workflowClosure(workflow, settings.workflows || []) : [];
-  const refs = [...new Set([workflow, ...children].flatMap((w) => w.steps).filter((s) => s.stepKind === "task" || !s.stepKind && s.taskId).map((s) => s.taskId))];
-  const selected = refs.map((id2) => {
-    const matches = tasks.filter((t) => t.id === id2);
-    if (!id2 || matches.length !== 1) throw new Error("Missing or ambiguous referenced task");
-    return withoutRuntime(matches[0]);
-  });
-  const usesOpenCode2 = selected.some((task) => task.taskKind === "opencode2" || task.taskKind === "cli" && task.cliProvider === "opencode2") || settings.defaultAiEngine === "opencode2";
-  const effectiveSettings = effectiveExecutionSettings(settings, usesOpenCode2);
-  if (selected.some((task) => task.taskKind === "cli" && task.cliProvider === "claude")) effectiveSettings.claudePath = settings.claudePath || "claude";
-  const clean2 = (w) => ({ ...withoutRuntime(w), steps: w.steps.map((s) => withoutRuntime(s)) });
-  return canonical({ workflow: clean2(workflow), ...children.length ? { workflows: children.map(clean2) } : {}, tasks: selected, settings: effectiveSettings });
-}
-function withAvailability(payload, workflow, tasks, catalog = []) {
-  return {
-    ...payload,
-    ...payload.workflows ? { workflows: payload.workflows.map((child) => withAvailability({ workflow: child, tasks: [] }, catalog.find((w) => w.id === child.id), [], []).workflow) } : {},
-    workflow: {
-      ...payload.workflow,
-      ...workflow.disabled !== void 0 ? { disabled: workflow.disabled } : {},
-      steps: payload.workflow.steps.map((step) => {
-        const source = workflow.steps.find((item) => item.id === step.id);
-        return { ...step, ...(source == null ? void 0 : source.disabled) !== void 0 ? { disabled: source.disabled } : {} };
-      })
-    },
-    tasks: payload.tasks.map((task) => {
-      const source = tasks.find((item) => item.id === task.id);
-      return { ...task, ...(source == null ? void 0 : source.disabled) !== void 0 ? { disabled: source.disabled } : {} };
-    })
-  };
-}
-function prepareWorkflowDefinition(workflow, tasks, settings) {
-  const payload = definitionPayload(workflow, tasks, settings);
-  const digest5 = (0, import_crypto8.createHash)("sha256");
-  for (const part of encodeCapturedJson(captureJsonStructure(payload, 0))) digest5.update(part, "utf8");
-  const hash3 = digest5.digest("hex");
-  return freeze({ ...withAvailability(payload, workflow, tasks, settings.workflows), hash: hash3, admissionSettings: concurrencySettings(settings) });
-}
-async function prepareWorkflowDefinitionAsync(workflow, tasks, settings) {
-  const payload = freeze(definitionPayload(workflow, tasks, settings));
-  const availablePayload = freeze(withAvailability(payload, workflow, tasks, settings.workflows));
-  const admissionSettings = Object.freeze(concurrencySettings(settings));
-  const captured = captureJsonStructure(payload, 0), digest5 = (0, import_crypto8.createHash)("sha256");
-  await new Promise((resolve19) => (0, import_timers3.setImmediate)(resolve19));
-  let deadline = import_perf_hooks4.performance.now() + 4;
-  for (const part of encodeCapturedJson(captured)) {
-    digest5.update(part, "utf8");
-    if (import_perf_hooks4.performance.now() >= deadline) {
-      await new Promise((resolve19) => (0, import_timers3.setImmediate)(resolve19));
-      deadline = import_perf_hooks4.performance.now() + 4;
-    }
-  }
-  return Object.freeze({ ...availablePayload, hash: digest5.digest("hex"), admissionSettings });
-}
-
 // execution-history-cleanup.ts
-var digest = (bytes) => (0, import_crypto9.createHash)("sha256").update(bytes).digest("hex");
-function tree(runtime) {
+init_catalog_transaction();
+init_work_pages();
+init_workflow_definition();
+var digest2 = (bytes) => (0, import_crypto20.createHash)("sha256").update(bytes).digest("hex");
+function tree2(runtime) {
   const files2 = /* @__PURE__ */ new Map();
   const directories = /* @__PURE__ */ new Map();
-  const visit = (relative15) => {
-    const full = path11.join(runtime, relative15), st = fs9.lstatSync(full);
+  const visit = (relative18) => {
+    const full = path23.join(runtime, relative18), st = fs20.lstatSync(full);
     if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("History inventory requires regular runtime directories");
-    const names2 = fs9.readdirSync(full).sort();
-    directories.set(relative15, JSON.stringify([st.dev, st.ino, names2]));
-    for (const name of names2) {
-      const entry = path11.join(relative15, name);
+    const names4 = fs20.readdirSync(full).sort();
+    directories.set(relative18, JSON.stringify([st.dev, st.ino, names4]));
+    for (const name of names4) {
+      const entry = path23.join(relative18, name);
       if (entry === "execution.lock") continue;
-      const file = path11.join(runtime, entry), stat = fs9.lstatSync(file);
+      const file = path23.join(runtime, entry), stat = fs20.lstatSync(file);
       if (stat.isSymbolicLink()) throw new Error("History inventory preserves linked evidence; inspect unsafe paths");
       if (stat.isDirectory()) {
         visit(entry);
         continue;
       }
       if (!stat.isFile() || stat.nlink !== 1) throw new Error("History inventory preserves non-regular or shared evidence");
-      const bytes = fs9.readFileSync(file);
-      files2.set(entry, { bytes, identity: JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, digest(bytes)]) });
+      const bytes = fs20.readFileSync(file);
+      files2.set(entry, { bytes, identity: JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, digest2(bytes)]) });
     }
   };
   visit("");
@@ -9639,19 +12746,19 @@ async function inventory(selection, writer) {
   if (!Array.isArray(catalog.tasks) || !Array.isArray(catalog.workflows)) throw new Error("Invalid history catalog");
   validateWorkPages(catalog);
   assertNoSettingsRecovery(location.installationDirectory);
-  const entries2 = tree(location.runtimeDirectory), states = /* @__PURE__ */ new Map(), skipped = [];
+  const entries2 = tree2(location.runtimeDirectory), states = /* @__PURE__ */ new Map(), skipped = [];
   for (const name of entries2.files.keys()) {
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
-    const runId = name.slice(0, -5);
+    const runId2 = name.slice(0, -5);
     try {
-      states.set(runId, readExecutionCheckpoint(location.runtimeDirectory, runId));
+      states.set(runId2, readExecutionCheckpoint(location.runtimeDirectory, runId2));
     } catch (e) {
-      skipped.push({ runId, reason: "Unknown or invalid journal; inspect preserved evidence" });
+      skipped.push({ runId: runId2, reason: "Unknown or invalid journal; inspect preserved evidence" });
     }
   }
   const references = /* @__PURE__ */ new Set();
   const referenceText = (text3, except) => {
-    for (const id2 of states.keys()) if (id2 !== except && text3.includes(id2)) references.add(id2);
+    for (const id3 of states.keys()) if (id3 !== except && text3.includes(id3)) references.add(id3);
   };
   const { pageRuns, ...required2 } = catalog;
   referenceText(JSON.stringify(required2));
@@ -9662,13 +12769,13 @@ async function inventory(selection, writer) {
       referenceText(text3, name.slice(0, -5));
       continue;
     }
-    if (name.startsWith("timings" + path11.sep)) {
+    if (name.startsWith("timings" + path23.sep)) {
       let value2;
       try {
         value2 = JSON.parse(text3);
       } catch (e) {
       }
-      if ((value2 == null ? void 0 : value2.schemaVersion) === 1 && value2.finished === true && states.has(value2.runId) && /^timing-[a-f0-9-]{36}\.json$/.test(path11.basename(name))) {
+      if ((value2 == null ? void 0 : value2.schemaVersion) === 1 && value2.finished === true && states.has(value2.runId) && /^timing-[a-f0-9-]{36}\.json$/.test(path23.basename(name))) {
         timingFiles.set(value2.runId, [...timingFiles.get(value2.runId) || [], name]);
         continue;
       }
@@ -9678,13 +12785,13 @@ async function inventory(selection, writer) {
   }
   const eligible = [];
   const { retainResolvedExecutions: _retention, ...localIdentity } = captureExecutionHistoryPolicy(catalog, location);
-  const localRuns = new Set([...states].filter(([, state]) => state.historyPolicy && Object.entries(localIdentity).every(([key, value2]) => state.historyPolicy[key] === value2)).map(([id2]) => id2));
-  for (const [runId, state] of states) {
+  const localRuns = new Set([...states].filter(([, state]) => state.historyPolicy && Object.entries(localIdentity).every(([key, value2]) => state.historyPolicy[key] === value2)).map(([id3]) => id3));
+  for (const [runId2, state] of states) {
     let reason = "";
-    const policy = state.historyPolicy, rows = (pageRuns || []).filter((row) => row.runId === runId);
-    if (!policy || !localRuns.has(runId)) reason = "Missing or foreign installation policy; evidence preserved";
+    const policy = state.historyPolicy, rows = (pageRuns || []).filter((row) => row.runId === runId2);
+    if (!policy || !localRuns.has(runId2)) reason = "Missing or foreign installation policy; evidence preserved";
     else if (!["completed", "failed"].includes(state.phase) || state.abandonment || state.disposition || checkpointUncertainties(state).length) reason = "Pending, uncertain or recovery-dependent execution";
-    else if (references.has(runId)) reason = "Required catalog, request, receipt or recovery reference";
+    else if (references.has(runId2)) reason = "Required catalog, request, receipt or recovery reference";
     else if (!state.createdAt || [...states.values()].some((other) => other.workflowId === state.workflowId && !other.createdAt) || ![...states.values()].some((other) => localRuns.has(other.runId) && other.workflowId === state.workflowId && other.createdAt && Date.parse(other.createdAt) > Date.parse(state.createdAt))) reason = "Current/latest output for this execution stream";
     else if (selection.mode === "automatic" && policy.retainResolvedExecutions) reason = "Run was admitted with history retention enabled";
     else if (rows.length > 1 || rows.some((row) => row.workflowId !== state.workflowId || row.phase !== state.phase || row.revision !== state.revision || row.uncertain)) reason = "Page history identity, revision or state needs inspection";
@@ -9692,7 +12799,7 @@ async function inventory(selection, writer) {
       var _a;
       return page.id === row.pageId && ((_a = page.worktreeRemoval) == null ? void 0 : _a.status) === "pending";
     }))) reason = "Page removal/recovery review still depends on this history";
-    const files2 = [runId + ".json", ...timingFiles.get(runId) || []], definition = path11.join("page-definitions", runId + ".json");
+    const files2 = [runId2 + ".json", ...timingFiles.get(runId2) || []], definition = path23.join("page-definitions", runId2 + ".json");
     if (!reason && state.workflowId.startsWith("@page:")) {
       try {
         const snapshot2 = JSON.parse(entries2.files.get(definition).bytes.toString("utf8")), row = rows[0];
@@ -9702,8 +12809,8 @@ async function inventory(selection, writer) {
         reason = "Page definition or historical row cannot be verified";
       }
     } else if (!reason && entries2.files.has(definition)) reason = "Unexpected Page definition; evidence preserved";
-    if (reason) skipped.push({ runId, reason });
-    else eligible.push({ runId, files: files2 });
+    if (reason) skipped.push({ runId: runId2, reason });
+    else eligible.push({ runId: runId2, files: files2 });
   }
   await writer.assertUnchanged(location.configurationFile);
   return { location, catalog, entries: entries2, eligible, skipped };
@@ -9713,7 +12820,7 @@ async function inspectExecutionHistory(selection) {
   return { eligible: value2.eligible, skipped: value2.skipped, reviewHash: reviewHash(value2) };
 }
 function reviewHash(value2) {
-  return digest(Buffer.from(JSON.stringify([
+  return digest2(Buffer.from(JSON.stringify([
     value2.location,
     value2.catalog,
     [...value2.entries.directories],
@@ -9727,8 +12834,8 @@ async function deleteExecutionHistory(options) {
     const current = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
     if (physicalPath(options.lease.directory) !== current.runtimeDirectory || JSON.stringify(current) !== JSON.stringify(location)) throw new Error("History cleanup owner or installation changed");
     assertNoSettingsRecovery(location.installationDirectory);
-    if (fs9.readdirSync(location.runtimeDirectory).some((name) => name === "update-pending.json" || name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished runtime write or update requires inspection before history cleanup");
-    if (!saving && fs9.readdirSync(location.installationDirectory).some((name) => name.startsWith("data.json."))) throw new Error("Settings write evidence requires inspection before history cleanup");
+    if (fs20.readdirSync(location.runtimeDirectory).some((name) => name === "update-pending.json" || name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished runtime write or update requires inspection before history cleanup");
+    if (!saving && fs20.readdirSync(location.installationDirectory).some((name) => name.startsWith("data.json."))) throw new Error("Settings write evidence requires inspection before history cleanup");
   };
   assertOwner();
   const writer = options.writer || new SettingsWriter();
@@ -9756,14 +12863,14 @@ async function deleteExecutionHistory(options) {
         await checkpoint.assertUnchanged();
         await writer.assertUnchanged(location.configurationFile);
         assertOwner();
-        if (!sameTree(observed.entries, tree(location.runtimeDirectory))) throw new Error("History evidence or references changed; inspect again");
+        if (!sameTree(observed.entries, tree2(location.runtimeDirectory))) throw new Error("History evidence or references changed; inspect again");
         const rows = observed.catalog.pageRuns || [];
         if (rows.some((row) => row.runId === candidate.runId)) {
           const next = { ...observed.catalog, pageRuns: rows.filter((row) => row.runId !== candidate.runId) };
           await writer.save(location.configurationFile, () => next, () => {
             assertOwner(true);
             checkpoint.assertCurrent();
-            if (!sameTree(observed.entries, tree(location.runtimeDirectory))) throw new Error("History evidence changed before catalog save");
+            if (!sameTree(observed.entries, tree2(location.runtimeDirectory))) throw new Error("History evidence changed before catalog save");
           });
           observed.catalog = next;
           await ((_a = options.onCommitted) == null ? void 0 : _a.call(options, next, writer.confirmedVersion(location.configurationFile), transaction));
@@ -9771,18 +12878,18 @@ async function deleteExecutionHistory(options) {
         await writer.assertUnchanged(location.configurationFile);
         assertOwner();
         checkpoint.assertCurrent();
-        if (!sameTree(observed.entries, tree(location.runtimeDirectory))) throw new Error("History evidence changed before deletion");
+        if (!sameTree(observed.entries, tree2(location.runtimeDirectory))) throw new Error("History evidence changed before deletion");
         const expected = { files: new Map(observed.entries.files), directories: new Map(observed.entries.directories) };
         for (const name of [...candidate.files].reverse()) {
           assertOwner();
-          const catalogStat = fs9.lstatSync(location.configurationFile);
-          if (!catalogStat.isFile() || catalogStat.isSymbolicLink() || catalogStat.nlink !== 1 || digest(fs9.readFileSync(location.configurationFile)) !== writer.confirmedVersion(location.configurationFile).textHash) throw new Error("History catalog changed immediately before deletion");
-          if (!sameTree(expected, tree(location.runtimeDirectory))) throw new Error("History references changed immediately before deletion");
-          fs9.unlinkSync(path11.join(location.runtimeDirectory, name));
+          const catalogStat = fs20.lstatSync(location.configurationFile);
+          if (!catalogStat.isFile() || catalogStat.isSymbolicLink() || catalogStat.nlink !== 1 || digest2(fs20.readFileSync(location.configurationFile)) !== writer.confirmedVersion(location.configurationFile).textHash) throw new Error("History catalog changed immediately before deletion");
+          if (!sameTree(expected, tree2(location.runtimeDirectory))) throw new Error("History references changed immediately before deletion");
+          fs20.unlinkSync(path23.join(location.runtimeDirectory, name));
           expected.files.delete(name);
-          const parent = path11.dirname(name) === "." ? "" : path11.dirname(name), identity2 = JSON.parse(expected.directories.get(parent));
-          identity2[2] = identity2[2].filter((entry) => entry !== path11.basename(name));
-          expected.directories.set(parent, JSON.stringify(identity2));
+          const parent = path23.dirname(name) === "." ? "" : path23.dirname(name), identity3 = JSON.parse(expected.directories.get(parent));
+          identity3[2] = identity3[2].filter((entry) => entry !== path23.basename(name));
+          expected.directories.set(parent, JSON.stringify(identity3));
         }
         result.deleted.push(candidate.runId);
         observed = await inventory(options, writer);
@@ -9834,6 +12941,7 @@ function refreshWorkflowLabels(root, change) {
 }
 
 // catalog-availability.ts
+init_workflow_nesting();
 function taskDisabledReason(task) {
   return (task == null ? void 0 : task.disabled) === true ? `Task "${task.name || task.id}" is disabled. Enable it before running.` : void 0;
 }
@@ -9865,99 +12973,9 @@ function validateDisabled(item) {
   if (item.disabled !== void 0 && typeof item.disabled !== "boolean") throw new Error("Disabled must be a boolean.");
 }
 
-// workflow-progress.ts
-function validateProgressBinding(workflow, checkpoint, expectedRunId) {
-  validateExecutionCheckpoint(checkpoint);
-  if (checkpoint.runId !== expectedRunId || checkpoint.workflowId !== workflow.id) throw new Error("Progress identity or definition mismatch");
-  const previous = workflow.runtimeExecution;
-  if (previous && (previous.runId !== checkpoint.runId || !Number.isSafeInteger(previous.revision) || previous.revision < 0 || previous.revision > checkpoint.revision)) throw new Error("Stale progress cannot replace current execution");
-  if (previous && (previous.workflowId !== void 0 && previous.workflowId !== checkpoint.workflowId || previous.definitionHash !== void 0 && previous.definitionHash !== checkpoint.definitionHash)) throw new Error("Progress binding identity mismatch");
-}
-function recoverWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
-  validateProgressBinding(workflow, checkpoint, expectedRunId);
-  const terminal = ["completed", "failed", "abandoned"].includes(checkpoint.phase);
-  if (activelyExecuting) return projectWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, true);
-  let currentHash;
-  try {
-    currentHash = prepareWorkflowDefinition(workflow, tasks, settings).hash;
-  } catch (e) {
-  }
-  return recoverPreparedProgress(workflow, checkpoint, currentHash, false, settings.workflows);
-}
-async function recoverWorkflowProgressAsync(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
-  workflow = cloneJsonStructure(workflow);
-  checkpoint = cloneJsonStructure(checkpoint);
-  validateProgressBinding(workflow, checkpoint, expectedRunId);
-  let currentHash;
-  try {
-    currentHash = (await prepareWorkflowDefinitionAsync(workflow, tasks, settings)).hash;
-  } catch (error) {
-    if (activelyExecuting) throw error;
-  }
-  if (activelyExecuting && currentHash !== checkpoint.definitionHash) throw new Error("Progress identity or definition mismatch");
-  return recoverPreparedProgress(workflow, checkpoint, currentHash, activelyExecuting, settings.workflows);
-}
-function recoverPreparedProgress(workflow, checkpoint, currentHash, activelyExecuting = false, workflows = []) {
-  const terminal = ["completed", "failed", "abandoned"].includes(checkpoint.phase);
-  if (currentHash === checkpoint.definitionHash) return projectPreparedProgress(workflow, checkpoint, activelyExecuting, workflows);
-  return {
-    ...workflow,
-    ...checkpoint.createdAt ? { lastRun: checkpoint.createdAt } : {},
-    status: terminal ? checkpoint.phase : "pending",
-    currentStep: 0,
-    runtimeExecution: {
-      runId: checkpoint.runId,
-      workflowId: checkpoint.workflowId,
-      definitionHash: checkpoint.definitionHash,
-      revision: checkpoint.revision,
-      phase: checkpoint.phase,
-      abandonment: checkpoint.abandonment,
-      disposition: checkpoint.disposition,
-      terminalUncertainty: checkpointUncertainties(checkpoint).length > 0,
-      requiresReconciliation: !terminal,
-      definitionChanged: true,
-      historicalSteps: cloneJsonStructure(checkpoint.steps)
-    },
-    // A hash alone cannot prove that a reused step ID still means the same task.
-    steps: workflow.steps.map((step) => {
-      const { lastRun, output, status: status2, ...definition } = step;
-      return { ...definition, status: "pending", output: "" };
-    })
-  };
-}
-function projectWorkflowProgress(workflow, tasks, settings, checkpoint, expectedRunId, activelyExecuting = false) {
-  validateProgressBinding(workflow, checkpoint, expectedRunId);
-  const definition = prepareWorkflowDefinition(workflow, tasks, settings);
-  if (checkpoint.definitionHash !== definition.hash) throw new Error("Progress identity or definition mismatch");
-  return projectPreparedProgress(workflow, checkpoint, activelyExecuting, definition.workflows);
-}
-function projectPreparedProgress(workflow, checkpoint, activelyExecuting = false, workflows = []) {
-  var _a, _b;
-  const plan = workflowExecutionPlan({ workflow, workflows: workflowClosure(workflow, workflows) });
-  const last = /* @__PURE__ */ new Map();
-  for (const step of checkpoint.steps) {
-    const scope = plan.scopes.get(step.stepId);
-    if (!scope) throw new Error("Progress contains an unknown step");
-    const internal = scope.path.length > 0 || scope.boundary === "enter";
-    last.set(scope.rootStepId, internal ? { ...step, status: checkpoint.phase === "failed" ? "failed" : "in_flight", output: checkpoint.phase === "failed" ? step.output : "" } : step);
-  }
-  if (checkpoint.nextStepId && !plan.scopes.has(checkpoint.nextStepId)) throw new Error("Progress next step is absent");
-  const targetId = checkpoint.nextStepId || ((_a = checkpoint.steps[checkpoint.steps.length - 1]) == null ? void 0 : _a.stepId);
-  const target = (_b = plan.scopes.get(targetId)) == null ? void 0 : _b.rootStepId;
-  return {
-    ...workflow,
-    ...checkpoint.createdAt ? { lastRun: checkpoint.createdAt } : {},
-    status: checkpoint.phase === "abandoned" ? "abandoned" : checkpoint.phase === "completed" ? "completed" : checkpoint.phase === "failed" ? "failed" : activelyExecuting ? "running" : "pending",
-    currentStep: Math.max(0, workflow.steps.findIndex((step) => step.id === target)),
-    runtimeExecution: { runId: checkpoint.runId, definitionHash: checkpoint.definitionHash, revision: checkpoint.revision, phase: checkpoint.phase, abandonment: checkpoint.abandonment, disposition: checkpoint.disposition, terminalUncertainty: checkpointUncertainties(checkpoint).length > 0, requiresReconciliation: checkpoint.phase === "in_flight" && !activelyExecuting },
-    steps: workflow.steps.map((step) => {
-      const observed = last.get(step.id);
-      return { ...step, ...(observed == null ? void 0 : observed.startedAt) ? { lastRun: observed.startedAt } : {}, status: (observed == null ? void 0 : observed.status) === "in_flight" ? checkpoint.phase === "abandoned" ? "abandoned" : activelyExecuting ? "running" : "pending" : (observed == null ? void 0 : observed.status) || "pending", output: (observed == null ? void 0 : observed.output) || "" };
-    })
-  };
-}
-
 // workflow-code-step.ts
+init_execution_journal();
+init_workflow_progress();
 function selectCodeStep(workflow, stepId, historical = false) {
   var _a;
   const matches = workflow.steps.filter((step2) => step2.id === stepId);
@@ -10090,9 +13108,9 @@ var ExecutionStatusHelpModal = class extends import_obsidian.Modal {
     root.createEl("h4", { text: "What you can do" });
     root.createEl("p", { text: help.next });
     root.createEl("p", { text: this.historical ? "Opening this review changes nothing. Closing the old attempt requires a separate confirmation and records its outcome as unknown." : "This help reads the information available in the panel. It does not run tasks or change their state.", cls: "setting-item-description" });
-    const actions = root.createDiv("auto-oc-card-actions");
+    const actions2 = root.createDiv("auto-oc-card-actions");
     if (this.historical) {
-      const close = actions.createEl("button", { text: "Close this old attempt\u2026" });
+      const close = actions2.createEl("button", { text: "Close this old attempt\u2026" });
       close.onclick = async () => {
         close.disabled = true;
         try {
@@ -10106,11 +13124,11 @@ var ExecutionStatusHelpModal = class extends import_obsidian.Modal {
           close.disabled = false;
         }
       };
-    } else actions.createEl("button", { text: this.startBlocked ? "Open recovery controls" : current.workflowName ? "View workflow and options" : "View details and options" }).onclick = () => {
+    } else actions2.createEl("button", { text: this.startBlocked ? "Open recovery controls" : current.workflowName ? "View workflow and options" : "View details and options" }).onclick = () => {
       this.close();
       this.showDetails();
     };
-    actions.createEl("button", { text: "Refresh information" }).onclick = () => this.onOpen();
+    actions2.createEl("button", { text: "Refresh information" }).onclick = () => this.onOpen();
     const technical = root.createEl("details");
     technical.createEl("summary", { text: "Support details" });
     const diagnostic = JSON.stringify({
@@ -10371,8 +13389,8 @@ var AreaDashboard = class {
     this.update();
   }
   update() {
-    const items = this.host.items(), signature = JSON.stringify(items);
-    if (signature === this.signature) {
+    const items = this.host.items(), signature2 = JSON.stringify(items);
+    if (signature2 === this.signature) {
       this.refreshPlay();
       return;
     }
@@ -10383,7 +13401,7 @@ var AreaDashboard = class {
       if (this.previous.has(item.key) && this.previous.get(item.key) !== label) message = `${item.name} \xB7 ${stateLabel(item)}`;
     }
     this.items = items;
-    this.signature = signature;
+    this.signature = signature2;
     this.draw();
     this.previous = new Map(flat.map((item) => [item.key, `${item.status}:${item.disabled}:${item.attention}`]));
     this.event.setText(message);
@@ -10553,9 +13571,9 @@ var AreaDashboard = class {
     this.inspector.createEl("p", { text: item.detail });
     if (item.disabled) this.inspector.createEl("p", { text: "Execution is disabled. Configuration, output and history are kept." });
     else if (item.attention) this.inspector.createEl("p", { cls: "mod-warning", text: "Review the recorded result and execution controls before continuing." });
-    const actions = this.inspector.createDiv("auto-oc-area-actions");
+    const actions2 = this.inspector.createDiv("auto-oc-area-actions");
     const action2 = (text3, callback) => {
-      const button = actions.createEl("button", { text: text3 });
+      const button = actions2.createEl("button", { text: text3 });
       button.onclick = callback;
       return button;
     };
@@ -10738,14 +13756,14 @@ function setupCodeTextarea(textarea, app) {
 var import_obsidian3 = require("obsidian");
 
 // interactive-cli.ts
-var fs14 = __toESM(require("fs"));
-var path17 = __toESM(require("path"));
+var fs25 = __toESM(require("fs"));
+var path29 = __toESM(require("path"));
 var os4 = __toESM(require("os"));
 var import_child_process7 = require("child_process");
 
 // cli-launchers.ts
-var fs12 = __toESM(require("fs"));
-var path14 = __toESM(require("path"));
+var fs23 = __toESM(require("fs"));
+var path26 = __toESM(require("path"));
 var os = __toESM(require("os"));
 
 // interactive-task-terminal.ts
@@ -10761,24 +13779,24 @@ var crypto = __toESM(require("crypto"));
 var import_child_process4 = require("child_process");
 
 // shared-windows-terminal.ts
-var fs10 = __toESM(require("fs"));
-var path12 = __toESM(require("path"));
-var import_crypto10 = require("crypto");
+var fs21 = __toESM(require("fs"));
+var path24 = __toESM(require("path"));
+var import_crypto21 = require("crypto");
 var quote = (value2) => `'${value2.replace(/'/g, "''")}'`;
 function resolveSharedWindowsTerminal() {
   if (process.platform !== "win32") throw new Error("Shared external terminal requires Windows and Windows Terminal (wt.exe).");
-  const directories = (process.env.PATH || process.env.Path || "").split(path12.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((value2) => path12.isAbsolute(value2));
+  const directories = (process.env.PATH || process.env.Path || "").split(path24.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((value2) => path24.isAbsolute(value2));
   const local = process.env.LOCALAPPDATA;
-  const aliases = local && path12.isAbsolute(local) ? path12.join(local, "Microsoft", "WindowsApps") : void 0;
+  const aliases = local && path24.isAbsolute(local) ? path24.join(local, "Microsoft", "WindowsApps") : void 0;
   if (aliases) directories.push(aliases);
   for (const directory3 of directories) {
-    const candidate = path12.join(directory3, "wt.exe");
+    const candidate = path24.join(directory3, "wt.exe");
     try {
-      if (fs10.statSync(candidate).isFile()) return candidate;
+      if (fs21.statSync(candidate).isFile()) return candidate;
     } catch (error) {
-      if (aliases && path12.resolve(directory3).toLowerCase() === path12.resolve(aliases).toLowerCase() && ["EACCES", "EPERM"].includes(error.code || "")) {
+      if (aliases && path24.resolve(directory3).toLowerCase() === path24.resolve(aliases).toLowerCase() && ["EACCES", "EPERM"].includes(error.code || "")) {
         try {
-          if (fs10.lstatSync(candidate).isSymbolicLink() && fs10.readdirSync(directory3).some((name) => name.toLowerCase() === "wt.exe")) return candidate;
+          if (fs21.lstatSync(candidate).isSymbolicLink() && fs21.readdirSync(directory3).some((name) => name.toLowerCase() === "wt.exe")) return candidate;
         } catch (e) {
         }
       }
@@ -10787,10 +13805,10 @@ function resolveSharedWindowsTerminal() {
   throw new Error("Windows Terminal (wt.exe) was not found. Install/enable its app execution alias and add it to PATH, or choose another terminal destination. Nothing was launched.");
 }
 function sharedWindowsTerminalScripts(input) {
-  const canonical3 = fs10.realpathSync(input.cwd).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  const color = "#" + (0, import_crypto10.createHash)("sha256").update(canonical3).digest("hex").slice(0, 6);
+  const canonical3 = fs21.realpathSync(input.cwd).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const color = "#" + (0, import_crypto21.createHash)("sha256").update(canonical3).digest("hex").slice(0, 6);
   const display = (value2) => value2.replace(/[^\p{L}\p{N} ._()-]/gu, "_").slice(0, 70);
-  const title = [input.project || path12.basename(input.cwd), input.provider, input.task].filter(Boolean).map((value2) => display(value2)).join(" - ");
+  const title = [input.project || path24.basename(input.cwd), input.provider, input.task].filter(Boolean).map((value2) => display(value2)).join(" - ");
   const pipeName = `autooc-terminal-${input.attempt}`;
   const boundedHandshake = [
     "function Wait-AutoOCHandshake($task) {",
@@ -10854,49 +13872,49 @@ ${input.runner}`;
 }
 
 // execution-files.ts
-var fs11 = __toESM(require("fs"));
-var path13 = __toESM(require("path"));
+var fs22 = __toESM(require("fs"));
+var path25 = __toESM(require("path"));
 var AUXILIARY_COMPLETION = "autooc-cleanup.json";
 var files = {
   interactive: ["prompt.txt", "state.json", ".gitignore", "runner.ps1"],
   runtime: ["stdout.txt", "stderr.txt", "done.txt", "process.pid", "instruction.txt", "input.txt", "launch.ps1", "launch.sh", "launch.vbs"]
 };
 function directoryOnly(directory3) {
-  const stat = fs11.lstatSync(directory3);
+  const stat = fs22.lstatSync(directory3);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("AutoOC auxiliary directory is redirected or invalid");
 }
 function validateDirectory(directory3, kind) {
-  const root = path13.dirname(directory3);
-  if (path13.basename(root) !== "auxiliary" || path13.basename(path13.dirname(root)) !== ".autooc" || !new RegExp(`^${kind}-[A-Za-z0-9]{6}$`).test(path13.basename(directory3))) {
+  const root = path25.dirname(directory3);
+  if (path25.basename(root) !== "auxiliary" || path25.basename(path25.dirname(root)) !== ".autooc" || !new RegExp(`^${kind}-[A-Za-z0-9]{6}$`).test(path25.basename(directory3))) {
     throw new Error("Invalid AutoOC auxiliary directory");
   }
-  for (const location of [path13.dirname(root), root, directory3]) directoryOnly(location);
+  for (const location of [path25.dirname(root), root, directory3]) directoryOnly(location);
 }
 function auxiliaryCompletionRecord(directory3, kind) {
-  return JSON.stringify({ schemaVersion: 1, kind, directory: path13.basename(directory3), completed: true });
+  return JSON.stringify({ schemaVersion: 1, kind, directory: path25.basename(directory3), completed: true });
 }
 function cleanCompleted(directory3, kind) {
   validateDirectory(directory3, kind);
-  const marker = path13.join(directory3, AUXILIARY_COMPLETION);
-  const stat = fs11.lstatSync(marker);
+  const marker = path25.join(directory3, AUXILIARY_COMPLETION);
+  const stat = fs22.lstatSync(marker);
   if (!stat.isFile() || stat.isSymbolicLink()) return;
-  const receipt = JSON.parse(fs11.readFileSync(marker, "utf8").replace(/^\uFEFF/, ""));
-  if (receipt.schemaVersion !== 1 || receipt.kind !== kind || receipt.directory !== path13.basename(directory3) || receipt.completed !== true) return;
+  const receipt = JSON.parse(fs22.readFileSync(marker, "utf8").replace(/^\uFEFF/, ""));
+  if (receipt.schemaVersion !== 1 || receipt.kind !== kind || receipt.directory !== path25.basename(directory3) || receipt.completed !== true) return;
   for (const name of files[kind]) {
     try {
-      fs11.unlinkSync(path13.join(directory3, name));
+      fs22.unlinkSync(path25.join(directory3, name));
     } catch (error) {
       if (error.code !== "ENOENT") return;
     }
   }
-  if (fs11.readdirSync(directory3).some((name) => name !== AUXILIARY_COMPLETION)) return;
-  fs11.unlinkSync(marker);
-  fs11.rmdirSync(directory3);
+  if (fs22.readdirSync(directory3).some((name) => name !== AUXILIARY_COMPLETION)) return;
+  fs22.unlinkSync(marker);
+  fs22.rmdirSync(directory3);
 }
 function completeAuxiliaryDirectory(directory3, kind) {
   try {
     validateDirectory(directory3, kind);
-    fs11.writeFileSync(path13.join(directory3, AUXILIARY_COMPLETION), auxiliaryCompletionRecord(directory3, kind), { encoding: "utf8", flag: "wx", mode: 384 });
+    fs22.writeFileSync(path25.join(directory3, AUXILIARY_COMPLETION), auxiliaryCompletionRecord(directory3, kind), { encoding: "utf8", flag: "wx", mode: 384 });
   } catch (error) {
     if (error.code !== "EEXIST") {
       console.warn("AutoOC: auxiliary cleanup pending");
@@ -10910,34 +13928,34 @@ function completeAuxiliaryDirectory(directory3, kind) {
 }
 function createAuxiliaryDirectory(cwd, kind) {
   var _a;
-  const container = path13.join(path13.resolve(cwd), ".autooc");
-  const root = path13.join(container, "auxiliary");
+  const container = path25.join(path25.resolve(cwd), ".autooc");
+  const root = path25.join(container, "auxiliary");
   for (const directory3 of [container, root]) {
     try {
-      fs11.mkdirSync(directory3, { mode: 448 });
+      fs22.mkdirSync(directory3, { mode: 448 });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
     }
     directoryOnly(directory3);
   }
-  const ignore = path13.join(root, ".gitignore");
+  const ignore = path25.join(root, ".gitignore");
   try {
-    fs11.writeFileSync(ignore, "*\n", { encoding: "utf8", flag: "wx", mode: 384 });
+    fs22.writeFileSync(ignore, "*\n", { encoding: "utf8", flag: "wx", mode: 384 });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    const stat = fs11.lstatSync(ignore);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs11.readFileSync(ignore, "utf8") !== "*\n") throw new Error("AutoOC auxiliary ignore rules conflict");
+    const stat = fs22.lstatSync(ignore);
+    if (!stat.isFile() || stat.isSymbolicLink() || fs22.readFileSync(ignore, "utf8") !== "*\n") throw new Error("AutoOC auxiliary ignore rules conflict");
   }
-  for (const name of fs11.readdirSync(root)) {
+  for (const name of fs22.readdirSync(root)) {
     const previousKind = (_a = /^(interactive|runtime)-[A-Za-z0-9]{6}$/.exec(name)) == null ? void 0 : _a[1];
     if (previousKind) {
       try {
-        cleanCompleted(path13.join(root, name), previousKind);
+        cleanCompleted(path25.join(root, name), previousKind);
       } catch (e) {
       }
     }
   }
-  return fs11.mkdtempSync(path13.join(root, `${kind}-`));
+  return fs22.mkdtempSync(path25.join(root, `${kind}-`));
 }
 
 // cli-launchers.ts
@@ -10946,10 +13964,10 @@ function resolveOpencodeBin(configured) {
   if (requested && requested !== "opencode") return requested;
   const candidates = [];
   const extensions = os.platform() === "win32" ? [".exe", ".cmd", ".bat"] : [""];
-  for (const entry of (process.env.PATH || process.env.Path || "").split(path14.delimiter)) {
+  for (const entry of (process.env.PATH || process.env.Path || "").split(path26.delimiter)) {
     const directory3 = entry.trim().replace(/^"|"$/g, "");
-    if (!path14.isAbsolute(directory3)) continue;
-    for (const extension of extensions) candidates.push(path14.join(directory3, `opencode${extension}`));
+    if (!path26.isAbsolute(directory3)) continue;
+    for (const extension of extensions) candidates.push(path26.join(directory3, `opencode${extension}`));
   }
   if (os.platform() === "win32") {
     candidates.push(`${process.env.APPDATA}\\npm\\opencode.cmd`);
@@ -10964,11 +13982,11 @@ function resolveOpencodeBin(configured) {
       "/usr/local/bin/opencode"
     );
   }
-  const { accessSync: accessSync3, statSync: statSync11, constants: constants4 } = require("fs");
+  const { accessSync: accessSync3, statSync: statSync14, constants: constants10 } = require("fs");
   for (const candidate of candidates) {
     try {
-      accessSync3(candidate, constants4.X_OK);
-      if (!statSync11(candidate).isFile()) continue;
+      accessSync3(candidate, constants10.X_OK);
+      if (!statSync14(candidate).isFile()) continue;
       return candidate;
     } catch (e) {
     }
@@ -11109,9 +14127,9 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
     (_c = options.onError) == null ? void 0 : _c.call(options, error instanceof Error ? error : new Error(String(error)));
     return;
   }
-  const promptFile = path14.join(directory3, "prompt.txt");
-  const stateFile = path14.join(directory3, "state.json");
-  const ignoreFile = path14.join(directory3, ".gitignore");
+  const promptFile = path26.join(directory3, "prompt.txt");
+  const stateFile = path26.join(directory3, "state.json");
+  const ignoreFile = path26.join(directory3, ".gitignore");
   const cleanup = () => completeAuxiliaryDirectory(directory3, "interactive");
   let settled = false;
   let poll;
@@ -11129,16 +14147,16 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
     if (poll) clearInterval(poll);
   };
   try {
-    fs12.writeFileSync(ignoreFile, "*\n", { encoding: "utf8", flag: "wx" });
-    fs12.writeFileSync(promptFile, prompt, { encoding: "utf8", flag: "wx" });
-    const instruction = `Read the full task prompt from ${path14.relative(path14.resolve(cwd), promptFile).split(path14.sep).join("/")} and follow it exactly.`;
-    const completionFile = path14.join(directory3, AUXILIARY_COMPLETION);
+    fs23.writeFileSync(ignoreFile, "*\n", { encoding: "utf8", flag: "wx" });
+    fs23.writeFileSync(promptFile, prompt, { encoding: "utf8", flag: "wx" });
+    const instruction = `Read the full task prompt from ${path26.relative(path26.resolve(cwd), promptFile).split(path26.sep).join("/")} and follow it exactly.`;
+    const completionFile = path26.join(directory3, AUXILIARY_COMPLETION);
     const completion = `  ${psSingleQuoted(auxiliaryCompletionRecord(directory3, "interactive"))} | Set-Content -LiteralPath ${psSingleQuoted(completionFile)} -Encoding UTF8`;
     const checkDirectory = `function Test-AutoOCAuxiliary { $item = Get-Item -LiteralPath ${psSingleQuoted(directory3)} -Force -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 3; $i++) { if ($null -eq $item -or -not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }; $item = Get-Item -LiteralPath $item.Parent.FullName -Force -ErrorAction SilentlyContinue }; return $true }`;
     const runner = [
       "$ErrorActionPreference = 'Stop'",
       checkDirectory,
-      `Set-Location -LiteralPath ${psSingleQuoted(path14.resolve(cwd))}`,
+      `Set-Location -LiteralPath ${psSingleQuoted(path26.resolve(cwd))}`,
       "try {",
       `  $target = Get-Command -Name ${psSingleQuoted(bin)} -CommandType Application,ExternalScript -ErrorAction Stop | Select-Object -First 1`,
       `  $cliArgs = @(${options.manual ? "" : options.promptArgs ? options.promptArgs(instruction).map(psSingleQuoted).join(", ") : `${options.opencodeMajor === 2 ? "'mini', '--standalone', " : ""}'-m', ${psSingleQuoted(model)}${agent ? `, '--agent', ${psSingleQuoted(agent)}` : ""}, '--prompt', ${psSingleQuoted(instruction)}`})`,
@@ -11156,16 +14174,16 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
       "}"
     ].join("\n");
     const encodedRunner = Buffer.from(runner, "utf16le").toString("base64");
-    const sharedRunnerFile = path14.join(directory3, "runner.ps1");
+    const sharedRunnerFile = path26.join(directory3, "runner.ps1");
     const shared = sharedTerminal && options.sharedExternal ? sharedWindowsTerminalScripts({ ...options.sharedExternal, terminal: sharedTerminal, cwd, attempt, runner, runnerFile: sharedRunnerFile }) : void 0;
-    if (shared) fs12.writeFileSync(sharedRunnerFile, "\uFEFF" + shared.runnerScript, { encoding: "utf8", flag: "wx" });
+    if (shared) fs23.writeFileSync(sharedRunnerFile, "\uFEFF" + shared.runnerScript, { encoding: "utf8", flag: "wx" });
     const observer = [
       "$ErrorActionPreference = 'Stop'",
       checkDirectory,
       "$session = $null; $confirmed = $false; $dispatched = $false; $stage = 'dispatch'; $autoocErrorCode = 'stage-failed'",
       `function Report($status, $ended) { if (-not (Test-AutoOCAuxiliary)) { throw 'AutoOC auxiliary directory changed' }; @{ attempt = ${psSingleQuoted(attempt)}; status = $status; ended = $ended; confirmed = $confirmed; stage = $stage; errorCode = $autoocErrorCode } | ConvertTo-Json -Compress | Set-Content -LiteralPath ${psSingleQuoted(stateFile)} -Encoding UTF8 }`,
       "try {",
-      shared ? shared.observerLaunch : `  $session = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-EncodedCommand', '${encodedRunner}') -WorkingDirectory ${psSingleQuoted(path14.resolve(cwd))} -PassThru`,
+      shared ? shared.observerLaunch : `  $session = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-EncodedCommand', '${encodedRunner}') -WorkingDirectory ${psSingleQuoted(path26.resolve(cwd))} -PassThru`,
       "  $stage = 'process-inspection'; Report 'pending' $false",
       "  while (-not $session.HasExited) {",
       "    if (-not $confirmed) {",
@@ -11200,7 +14218,7 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
     const readState = () => {
       let state;
       try {
-        state = JSON.parse(fs12.readFileSync(stateFile, "utf8").replace(/^\uFEFF/, ""));
+        state = JSON.parse(fs23.readFileSync(stateFile, "utf8").replace(/^\uFEFF/, ""));
       } catch (e) {
         return;
       }
@@ -11246,26 +14264,26 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
 }
 function launchHiddenPS(psScriptFile, pidFile) {
   var _a;
-  const fs51 = require("fs");
+  const fs60 = require("fs");
   const launcherFile = psScriptFile.replace(/\.ps1$/, ".vbs");
   const effectivePidFile = pidFile || psScriptFile.replace(/\.ps1$/, ".pid");
   const quotedPsScriptFile = psScriptFile.replace(/"/g, '""');
   const launcherScript = `Set sh = CreateObject("WScript.Shell")\r
 sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${quotedPsScriptFile}""", 0, False\r
 `;
-  fs51.writeFileSync(launcherFile, launcherScript, "utf8");
+  fs60.writeFileSync(launcherFile, launcherScript, "utf8");
   const { spawn: spawn8 } = require("child_process");
   const child = spawn8("wscript.exe", [launcherFile], { detached: true, stdio: "ignore", windowsHide: true });
   child.unref();
   const launcherTimer = setTimeout(() => {
     try {
-      fs51.unlinkSync(launcherFile);
+      fs60.unlinkSync(launcherFile);
     } catch (e) {
     }
   }, 1e4);
   const scriptTimer = setTimeout(() => {
     try {
-      fs51.unlinkSync(psScriptFile);
+      fs60.unlinkSync(psScriptFile);
     } catch (e) {
     }
   }, 6e5);
@@ -11273,12 +14291,12 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
     clearTimeout(launcherTimer);
     clearTimeout(scriptTimer);
     try {
-      fs51.unlinkSync(launcherFile);
+      fs60.unlinkSync(launcherFile);
     } catch (e) {
     }
     if (removeScript) {
       try {
-        fs51.unlinkSync(psScriptFile);
+        fs60.unlinkSync(psScriptFile);
       } catch (e) {
       }
     }
@@ -11300,7 +14318,7 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
       }
     }
     try {
-      const pid = fs51.existsSync(effectivePidFile) ? String(fs51.readFileSync(effectivePidFile, "utf8")).trim() : "";
+      const pid = fs60.existsSync(effectivePidFile) ? String(fs60.readFileSync(effectivePidFile, "utf8")).trim() : "";
       if (/^\d+$/.test(pid) && pid !== String(child.pid || "")) {
         const killer = spawn8("taskkill.exe", ["/PID", pid, "/T", "/F"], { detached: true, stdio: "ignore", windowsHide: true });
         killer.unref();
@@ -11309,7 +14327,7 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
     }
     cleanup(true);
     try {
-      fs51.unlinkSync(effectivePidFile);
+      fs60.unlinkSync(effectivePidFile);
     } catch (e) {
     }
   };
@@ -11331,18 +14349,18 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
 }
 function launchHiddenSh(shScriptFile, pidFile) {
   var _a;
-  const fs51 = require("fs");
+  const fs60 = require("fs");
   const { spawn: spawn8 } = require("child_process");
   const effectivePidFile = pidFile || shScriptFile.replace(/\.sh$/, ".pid");
   try {
-    fs51.chmodSync(shScriptFile, 448);
+    fs60.chmodSync(shScriptFile, 448);
   } catch (e) {
   }
   const child = spawn8("/bin/sh", [shScriptFile], { detached: true, stdio: "ignore" });
   child.unref();
   const scriptTimer = setTimeout(() => {
     try {
-      fs51.unlinkSync(shScriptFile);
+      fs60.unlinkSync(shScriptFile);
     } catch (e) {
     }
   }, 6e5);
@@ -11350,7 +14368,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
     clearTimeout(scriptTimer);
     if (removeScript) {
       try {
-        fs51.unlinkSync(shScriptFile);
+        fs60.unlinkSync(shScriptFile);
       } catch (e) {
       }
     }
@@ -11371,7 +14389,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
       }
     }
     try {
-      const pid = fs51.existsSync(effectivePidFile) ? String(fs51.readFileSync(effectivePidFile, "utf8")).trim() : "";
+      const pid = fs60.existsSync(effectivePidFile) ? String(fs60.readFileSync(effectivePidFile, "utf8")).trim() : "";
       if (/^\d+$/.test(pid) && pid !== String(child.pid || "")) {
         try {
           process.kill(-Number(pid), "SIGKILL");
@@ -11386,7 +14404,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
     }
     cleanup(true);
     try {
-      fs51.unlinkSync(effectivePidFile);
+      fs60.unlinkSync(effectivePidFile);
     } catch (e) {
     }
   };
@@ -11410,7 +14428,7 @@ function launchHidden(scriptFile, pidFile) {
   return isWindows() ? launchHiddenPS(scriptFile, pidFile) : launchHiddenSh(scriptFile, pidFile);
 }
 function writeUtf8BomFile(filePath, content) {
-  fs12.writeFileSync(filePath, Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(content, "utf8")]));
+  fs23.writeFileSync(filePath, Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(content, "utf8")]));
 }
 function psUtf8Prelude() {
   return [
@@ -11423,9 +14441,9 @@ function psUtf8Prelude() {
 // codex-client.ts
 var import_child_process5 = require("child_process");
 var import_string_decoder2 = require("string_decoder");
-var fs13 = __toESM(require("fs"));
+var fs24 = __toESM(require("fs"));
 var os2 = __toESM(require("os"));
-var path15 = __toESM(require("path"));
+var path27 = __toESM(require("path"));
 function codexResultOutput(messages, status2) {
   const transcript = messages.map((item) => item.text).filter(Boolean).join("\n\n").trim();
   const finals = messages.filter((item) => item.completed && item.phase === "final_answer");
@@ -11473,21 +14491,21 @@ var JsonLineRpcPeer = class {
     }
   }
   request(method, params = {}, timeoutMs = 3e4) {
-    const id2 = this.nextId++;
-    return new Promise((resolve19, reject) => {
+    const id3 = this.nextId++;
+    return new Promise((resolve23, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id2);
+        this.pending.delete(id3);
         reject(new Error(`Codex RPC request timed out: ${method}`));
       }, timeoutMs);
-      this.pending.set(id2, { resolve: resolve19, reject, timer });
-      this.writeLine(JSON.stringify({ id: id2, method, params }) + "\n");
+      this.pending.set(id3, { resolve: resolve23, reject, timer });
+      this.writeLine(JSON.stringify({ id: id3, method, params }) + "\n");
     });
   }
   notify(method, params = {}) {
     this.writeLine(JSON.stringify({ method, params }) + "\n");
   }
-  respond(id2, result) {
-    this.writeLine(JSON.stringify({ id: id2, result }) + "\n");
+  respond(id3, result) {
+    this.writeLine(JSON.stringify({ id: id3, result }) + "\n");
   }
   rejectAll(error) {
     for (const pending of this.pending.values()) {
@@ -11498,25 +14516,25 @@ var JsonLineRpcPeer = class {
   }
 };
 function resolveCodexNativeBin(bin) {
-  if (os2.platform() !== "win32" || !path15.isAbsolute(bin) || !/^codex\.(cmd|bat|ps1)$/i.test(path15.basename(bin))) return bin;
+  if (os2.platform() !== "win32" || !path27.isAbsolute(bin) || !/^codex\.(cmd|bat|ps1)$/i.test(path27.basename(bin))) return bin;
   try {
-    if (!fs13.statSync(bin).isFile()) return bin;
+    if (!fs24.statSync(bin).isFile()) return bin;
   } catch (e) {
     return bin;
   }
   const target = process.arch === "x64" ? "x86_64-pc-windows-msvc" : process.arch === "arm64" ? "aarch64-pc-windows-msvc" : void 0;
   if (!target) return bin;
-  const scope = path15.join(path15.dirname(bin), "node_modules", "@openai");
+  const scope = path27.join(path27.dirname(bin), "node_modules", "@openai");
   const platformPackage = `codex-win32-${process.arch}`;
   const vendors = [
-    path15.join(scope, "codex", "node_modules", "@openai", platformPackage, "vendor"),
-    path15.join(scope, platformPackage, "vendor"),
-    path15.join(scope, "codex", "vendor")
+    path27.join(scope, "codex", "node_modules", "@openai", platformPackage, "vendor"),
+    path27.join(scope, platformPackage, "vendor"),
+    path27.join(scope, "codex", "vendor")
   ];
   for (const vendor of vendors) for (const directory3 of ["bin", "codex"]) {
-    const candidate = path15.join(vendor, target, directory3, "codex.exe");
+    const candidate = path27.join(vendor, target, directory3, "codex.exe");
     try {
-      if (fs13.statSync(candidate).isFile()) return candidate;
+      if (fs24.statSync(candidate).isFile()) return candidate;
     } catch (e) {
     }
   }
@@ -11524,41 +14542,41 @@ function resolveCodexNativeBin(bin) {
 }
 function resolveCodexBin(configured = "codex") {
   const requested = (configured.trim() || "codex").replace(/^~(?=[/\\])/, os2.homedir());
-  if (path15.isAbsolute(requested)) return resolveCodexNativeBin(requested);
+  if (path27.isAbsolute(requested)) return resolveCodexNativeBin(requested);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(requested)) return "";
   const windows = os2.platform() === "win32";
-  const extensions = windows && !path15.extname(requested) ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
-  const directories = (process.env.PATH || process.env.Path || "").split(path15.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((directory3) => path15.isAbsolute(directory3));
+  const extensions = windows && !path27.extname(requested) ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
+  const directories = (process.env.PATH || process.env.Path || "").split(path27.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((directory3) => path27.isAbsolute(directory3));
   const candidates = [];
   const addDirectory = (directory3) => {
-    if (path15.isAbsolute(directory3)) for (const extension of extensions) candidates.push(path15.join(directory3, requested + extension));
+    if (path27.isAbsolute(directory3)) for (const extension of extensions) candidates.push(path27.join(directory3, requested + extension));
   };
   directories.forEach(addDirectory);
   if (requested === "codex") {
     const home = os2.homedir();
     [
-      path15.join(home, ".local", "bin"),
-      path15.join(home, ".npm-global", "bin"),
-      path15.join(home, ".bun", "bin"),
-      path15.join(home, "bin")
+      path27.join(home, ".local", "bin"),
+      path27.join(home, ".npm-global", "bin"),
+      path27.join(home, ".bun", "bin"),
+      path27.join(home, "bin")
     ].forEach(addDirectory);
-    if (windows && process.env.APPDATA) addDirectory(path15.join(process.env.APPDATA, "npm"));
+    if (windows && process.env.APPDATA) addDirectory(path27.join(process.env.APPDATA, "npm"));
     if (!windows) ["/opt/homebrew/bin", "/usr/local/bin"].forEach(addDirectory);
   }
   if (windows && requested === "codex") {
     const localAppData = process.env.LOCALAPPDATA || "";
-    const desktopBinRoot = path15.join(localAppData, "OpenAI", "Codex", "bin");
+    const desktopBinRoot = path27.join(localAppData, "OpenAI", "Codex", "bin");
     try {
-      const versionDirs = (path15.isAbsolute(desktopBinRoot) ? fs13.readdirSync(desktopBinRoot, { withFileTypes: true }) : []).filter((entry) => entry.isDirectory()).map((entry) => path15.join(desktopBinRoot, entry.name, "codex.exe")).filter((candidate) => fs13.existsSync(candidate)).sort((a, b) => fs13.statSync(b).mtimeMs - fs13.statSync(a).mtimeMs);
+      const versionDirs = (path27.isAbsolute(desktopBinRoot) ? fs24.readdirSync(desktopBinRoot, { withFileTypes: true }) : []).filter((entry) => entry.isDirectory()).map((entry) => path27.join(desktopBinRoot, entry.name, "codex.exe")).filter((candidate) => fs24.existsSync(candidate)).sort((a, b) => fs24.statSync(b).mtimeMs - fs24.statSync(a).mtimeMs);
       candidates.push(...versionDirs);
     } catch (e) {
     }
-    if (path15.isAbsolute(localAppData)) candidates.push(path15.join(localAppData, "OpenAI", "Codex", "codex.exe"));
+    if (path27.isAbsolute(localAppData)) candidates.push(path27.join(localAppData, "OpenAI", "Codex", "codex.exe"));
   }
   const selected = candidates.find((candidate) => {
     try {
-      if (!fs13.statSync(candidate).isFile()) return false;
-      fs13.accessSync(candidate, fs13.constants.X_OK);
+      if (!fs24.statSync(candidate).isFile()) return false;
+      fs24.accessSync(candidate, fs24.constants.X_OK);
       return true;
     } catch (e) {
       return false;
@@ -11595,7 +14613,7 @@ function openCodexUrl(url) {
     ],
     env: { ...process.env, AUTOOC_CODEX_URL: url }
   } : process.platform === "darwin" ? { bin: "open", args: [url], env: process.env } : { bin: "xdg-open", args: [url], env: process.env };
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve23, reject) => {
     const child = (0, import_child_process5.spawn)(launcher.bin, launcher.args, {
       detached: false,
       stdio: "ignore",
@@ -11609,7 +14627,7 @@ function openCodexUrl(url) {
     });
     child.once("close", (code) => {
       if (settled) return;
-      if (code === 0) resolve19();
+      if (code === 0) resolve23();
       else reject(new Error(`ChatGPT/Codex URL launcher exited with code ${code != null ? code : "unknown"}`));
     });
   });
@@ -11741,8 +14759,8 @@ var CodexAppServerClient = class {
     this.threadId = ((_a = threadResponse == null ? void 0 : threadResponse.thread) == null ? void 0 : _a.id) || "";
     if (!this.threadId) throw new Error("Codex did not return a thread id");
     await ((_c = (_b = this.callbacks).onThreadCreated) == null ? void 0 : _c.call(_b, { threadId: this.threadId }));
-    const completion = new Promise((resolve19, reject) => {
-      this.completionResolve = resolve19;
+    const completion = new Promise((resolve23, reject) => {
+      this.completionResolve = resolve23;
       this.completionReject = reject;
     });
     void completion.catch(() => {
@@ -11877,11 +14895,11 @@ var CodexAppServerClient = class {
     if (message.method === "item/agentMessage/delta") {
       const delta = String(((_d = message.params) == null ? void 0 : _d.delta) || "");
       if (delta) {
-        const id2 = String(((_e = message.params) == null ? void 0 : _e.itemId) || "legacy");
-        const item = this.agentMessages.get(id2) || { text: "", completed: false };
+        const id3 = String(((_e = message.params) == null ? void 0 : _e.itemId) || "legacy");
+        const item = this.agentMessages.get(id3) || { text: "", completed: false };
         if (!item.completed) {
           item.text += delta;
-          this.agentMessages.set(id2, item);
+          this.agentMessages.set(id3, item);
           this.publishAgentMessages();
         }
       }
@@ -11890,10 +14908,10 @@ var CodexAppServerClient = class {
     if (message.method === "item/started" || message.method === "item/completed") {
       const item = (_f = message.params) == null ? void 0 : _f.item;
       if ((item == null ? void 0 : item.type) === "agentMessage" && typeof item.text === "string") {
-        const id2 = String(item.id || "legacy");
-        const previous = this.agentMessages.get(id2);
+        const id3 = String(item.id || "legacy");
+        const previous = this.agentMessages.get(id3);
         const completed = message.method === "item/completed";
-        this.agentMessages.set(id2, {
+        this.agentMessages.set(id3, {
           text: completed ? item.text : (_g = previous == null ? void 0 : previous.text) != null ? _g : item.text,
           phase: (_h = item.phase) != null ? _h : previous == null ? void 0 : previous.phase,
           completed: completed || !!(previous == null ? void 0 : previous.completed)
@@ -11948,26 +14966,26 @@ var CodexAppServerClient = class {
 
 // opencode-version.ts
 var import_child_process6 = require("child_process");
-var path16 = __toESM(require("path"));
+var path28 = __toESM(require("path"));
 var os3 = __toESM(require("os"));
 function parseOpenCodeVersion(text3) {
   const match = text3.trim().match(/^(?:opencode\s+)?v?(\d+)\.(\d+)\.(\d+)(?:[-+][\w.-]+)?$/i);
   return match ? { version: match[0], major: Number(match[1]) } : void 0;
 }
 function readOpenCodeOutput(bin, args, cwd, timeout, maxBuffer) {
-  if (!bin || !path16.isAbsolute(bin) && !/^[\w.-]+$/.test(bin)) throw new Error("Choose an absolute OpenCode executable path or a command name without arguments.");
+  if (!bin || !path28.isAbsolute(bin) && !/^[\w.-]+$/.test(bin)) throw new Error("Choose an absolute OpenCode executable path or a command name without arguments.");
   let command = bin;
   if (process.platform === "win32" && !/\.exe$/i.test(bin)) {
-    command = path16.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    command = path28.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const invocation = [bin, ...args].map((value2) => `'${value2.replace(/'/g, "''")}'`).join(" ");
     const script = `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & ${invocation}; exit $LASTEXITCODE`;
     args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
   }
-  return new Promise((resolve19, reject) => (0, import_child_process6.execFile)(
+  return new Promise((resolve23, reject) => (0, import_child_process6.execFile)(
     command,
     args,
     { cwd, windowsHide: true, timeout, maxBuffer, encoding: "utf8" },
-    (error, stdout) => error ? reject(error) : resolve19(stdout)
+    (error, stdout) => error ? reject(error) : resolve23(stdout)
   ));
 }
 async function detectOpenCodeVersion(bin) {
@@ -12001,9 +15019,9 @@ var INTERACTIVE_CLIS = [
 ];
 function executable(file) {
   try {
-    if (!path17.isAbsolute(file) || !fs14.statSync(file).isFile()) return false;
+    if (!path29.isAbsolute(file) || !fs25.statSync(file).isFile()) return false;
     if (process.platform === "win32" && !/\.(exe|cmd|bat|ps1)$/i.test(file)) return false;
-    fs14.accessSync(file, fs14.constants.X_OK);
+    fs25.accessSync(file, fs25.constants.X_OK);
     return true;
   } catch (e) {
     return false;
@@ -12016,20 +15034,20 @@ function resolveInteractiveCli(provider, configured) {
   }
   const defaultCommand = provider === "opencode2" ? "opencode" : provider;
   const requested = ((configured == null ? void 0 : configured.trim()) || defaultCommand).replace(/^~(?=[/\\])/, os4.homedir());
-  if (path17.isAbsolute(requested)) return executable(requested) ? requested : void 0;
+  if (path29.isAbsolute(requested)) return executable(requested) ? requested : void 0;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(requested)) return void 0;
-  const directories = (process.env.PATH || process.env.Path || "").split(path17.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((value2) => path17.isAbsolute(value2));
+  const directories = (process.env.PATH || process.env.Path || "").split(path29.delimiter).map((value2) => value2.trim().replace(/^"|"$/g, "")).filter((value2) => path29.isAbsolute(value2));
   if (requested === defaultCommand) {
     const home = os4.homedir();
-    directories.push(path17.join(home, ".local", "bin"), path17.join(home, ".npm-global", "bin"), path17.join(home, ".bun", "bin"), path17.join(home, "bin"));
+    directories.push(path29.join(home, ".local", "bin"), path29.join(home, ".npm-global", "bin"), path29.join(home, ".bun", "bin"), path29.join(home, "bin"));
     if (process.platform === "win32") {
-      if (process.env.APPDATA) directories.push(path17.join(process.env.APPDATA, "npm"));
+      if (process.env.APPDATA) directories.push(path29.join(process.env.APPDATA, "npm"));
     } else directories.push("/opt/homebrew/bin", "/usr/local/bin");
-    if (provider === "claude") directories.push(path17.join(home, ".claude", "local"));
+    if (provider === "claude") directories.push(path29.join(home, ".claude", "local"));
   }
-  const extensions = process.platform === "win32" && !path17.extname(requested) ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
+  const extensions = process.platform === "win32" && !path29.extname(requested) ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
   for (const directory3 of directories) for (const extension of extensions) {
-    const file = path17.join(directory3, requested + extension);
+    const file = path29.join(directory3, requested + extension);
     if (executable(file)) return file;
   }
   return void 0;
@@ -12067,9 +15085,9 @@ function prepareInteractiveCli(provider, cwd, settings) {
   if (!cli || ((_a = settings.cliLauncherEnabled) == null ? void 0 : _a[provider]) === false) throw new Error("This CLI is disabled. Enable it in AutoOC Settings.");
   const bin = resolveInteractiveCli(provider, settings[cli.pathKey]);
   if (!bin) throw new Error(`${cli.label} was not found. Check its executable path in AutoOC Settings.`);
-  if (!path17.isAbsolute(cwd)) throw new Error("Choose an absolute project folder.");
+  if (!path29.isAbsolute(cwd)) throw new Error("Choose an absolute project folder.");
   try {
-    if (!fs14.statSync(cwd).isDirectory()) throw new Error();
+    if (!fs25.statSync(cwd).isDirectory()) throw new Error();
   } catch (e) {
     throw new Error(`Folder does not exist: ${cwd}`);
   }
@@ -12082,26 +15100,26 @@ async function launchInteractiveCli(provider, cwd, settings, options = {}) {
   if (destination === "shared-external" && process.platform !== "win32") throw new Error("Shared external terminal requires Windows and Windows Terminal (wt.exe).");
   const { cli, bin } = prepareInteractiveCli(provider, cwd, settings);
   if (provider === "opencode2") await assertOpenCode2(bin);
-  if (destination === "shared-external") return new Promise((resolve19, reject) => {
+  if (destination === "shared-external") return new Promise((resolve23, reject) => {
     openOpencodeCliLongPromptWindows(bin, cwd, {}, "", "", "", {
       manual: true,
       sharedExternal: { provider: cli.label, project: options.project },
-      onLaunched: resolve19,
+      onLaunched: resolve23,
       onError: reject
     });
   });
-  if (process.platform !== "win32") return new Promise((resolve19, reject) => {
+  if (process.platform !== "win32") return new Promise((resolve23, reject) => {
     try {
-      openOpencodeCli(bin, cwd, {}, [], { linuxTerminal: settings.linuxTerminal, onLaunched: resolve19, onError: reject });
+      openOpencodeCli(bin, cwd, {}, [], { linuxTerminal: settings.linuxTerminal, onLaunched: resolve23, onError: reject });
     } catch (error) {
       reject(error);
     }
   });
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve23, reject) => {
     var _a2, _b, _c;
     const { helper } = windowsInteractiveCliScripts(bin, cwd, cli.label);
     const windowsRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
-    const powershell = path17.join(path17.isAbsolute(windowsRoot) ? windowsRoot : "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const powershell = path29.join(path29.isAbsolute(windowsRoot) ? windowsRoot : "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const child = (0, import_child_process7.spawn)(
       powershell,
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(helper, "utf16le").toString("base64")],
@@ -12120,7 +15138,7 @@ async function launchInteractiveCli(provider, cwd, settings, options = {}) {
       settled = true;
       clearTimeout(timer);
       if (error) reject(error);
-      else resolve19();
+      else resolve23();
     };
     const timer = setTimeout(() => {
       try {
@@ -12490,424 +15508,26 @@ var CliLauncherModal = class extends import_obsidian3.Modal {
 
 // work-pages-ui.ts
 var import_obsidian4 = require("obsidian");
-var import_crypto14 = require("crypto");
-var path22 = __toESM(require("path"));
-
-// page-creation.ts
-var fs15 = __toESM(require("fs"));
-var path18 = __toESM(require("path"));
-var import_crypto11 = require("crypto");
-var PageHistoryError = class extends Error {
-  constructor(code) {
-    super({
-      PAGE_HISTORY_IDENTITY_UNPROVEN: "Historical Page independence could not be verified. Inspect the retained Page/run mapping and local resource identity; do not delete or rewrite history.",
-      PAGE_HISTORY_DEPENDENCY: "Historical work has a referenced binding or unresolved dependency. Reconcile that work in its owning installation; a new request does not release it.",
-      PAGE_HISTORY_RESOURCE_CONFLICT: "Historical work reserves a related folder or branch. Choose independent resources; do not reuse or release the historical reservation.",
-      PAGE_HISTORY_EVIDENCE_INVALID: "Historical execution evidence is missing, unsafe or inconsistent. Preserve the journals and snapshots and inspect their integrity before retrying."
-    }[code]);
-    this.code = code;
-  }
-};
-var requestId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
-var hash = (text3) => (0, import_crypto11.createHash)("sha256").update(text3).digest("hex");
-var ownKeys = (value2, keys) => value2 && typeof value2 === "object" && !Array.isArray(value2) && Object.keys(value2).every((key) => keys.includes(key));
-var text = (value2, max, empty = false) => typeof value2 === "string" && value2.length <= max && !value2.includes("\0") && (empty || !!value2.trim());
-function validPageCreationRequest(value2) {
-  if (!ownKeys(value2, ["requestId", "name", "objective", "requirementId", "requirementText", "mode", "repository", "branch", "base", "directory", "allowGitignoreUpdate", "launch"]) || typeof value2.requestId !== "string" || !requestId.test(value2.requestId) || !text(value2.name, 200) || !["create", "link", "folder"].includes(value2.mode) || value2.objective !== void 0 && !text(value2.objective, 16e3, true) || value2.requirementId !== void 0 && !text(value2.requirementId, 200) || value2.requirementText !== void 0 && (!text(value2.requirementText, 4e4) || !value2.requirementId) || value2.allowGitignoreUpdate !== void 0 && typeof value2.allowGitignoreUpdate !== "boolean") return false;
-  const absolute = (v) => text(v, 4096) && path18.isAbsolute(v) && !/[\r\n]/.test(v);
-  if (value2.mode === "create") {
-    if (!absolute(value2.repository) || !text(value2.branch, 240) || !text(value2.base, 240) || value2.directory !== void 0 || /[\r\n]/.test(value2.branch + value2.base) || value2.branch.startsWith("-") || value2.base.startsWith("-")) return false;
-  } else if (!absolute(value2.directory) || value2.repository !== void 0 || value2.branch !== void 0 || value2.base !== void 0 || value2.allowGitignoreUpdate === true) return false;
-  if (value2.launch !== void 0 && (!ownKeys(value2.launch, ["workflowId", "taskId"]) || !(text(value2.launch.workflowId, 256) && value2.launch.taskId === void 0 || text(value2.launch.taskId, 256) && value2.launch.workflowId === void 0))) return false;
-  if (value2.launch && /[\r\n]/.test(value2.launch.workflowId || value2.launch.taskId)) return false;
-  return Buffer.byteLength(JSON.stringify(value2), "utf8") <= 6e4;
-}
-function readJSON(file, max = 2e5) {
-  const stat = fs15.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > max) throw new Error("Unsafe page request file");
-  try {
-    return JSON.parse(fs15.readFileSync(file, "utf8"));
-  } catch (e) {
-    throw new Error("Invalid page request JSON");
-  }
-}
-function directory(runtime, create = false) {
-  const target = path18.join(runtime, "page-requests");
-  if (create && !fs15.existsSync(target)) fs15.mkdirSync(target, { mode: 448 });
-  if (fs15.existsSync(target)) {
-    const stat = fs15.lstatSync(target);
-    if (stat.isSymbolicLink() || !stat.isDirectory() || physicalPath(target) !== target) throw new Error("Unsafe page request directory");
-  }
-  return target;
-}
-function fileFor(runtime, id2, create = false) {
-  if (!requestId.test(id2)) throw new Error("Invalid page request ID");
-  return path18.join(directory(runtime, create), hash(id2) + ".json");
-}
-function readRecord(file) {
-  const value2 = readJSON(file);
-  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !validPageCreationRequest(value2.request) || value2.requestId !== value2.request.requestId || value2.requestHash !== hash(JSON.stringify(normalize(value2.request))) || !/^[a-f0-9-]{36}$/.test(value2.pageId) || !/^[a-f0-9-]{36}$/.test(value2.owner) || !Array.isArray(value2.waitForRuns) || value2.waitForRuns.some((id2) => !text(id2, 256) || !/^[a-f0-9-]+$/.test(id2)) || !["queued", "preparing", "environment", "created", "launching", "completed", "blocked", "needs-review"].includes(value2.stage)) throw new Error("Invalid durable page request; evidence preserved");
-  if (value2.page) {
-    validateWorkPages({ workPages: [value2.page] });
-    if (value2.page.id !== value2.pageId) throw new Error("Page request identity changed");
-  }
-  if (value2.registrationOnly !== void 0 && typeof value2.registrationOnly !== "boolean" || value2.recoveryHistory !== void 0 && (!Array.isArray(value2.recoveryHistory) || value2.recoveryHistory.some((item) => !item || !Number.isFinite(Date.parse(item.at)) || !["preparing", "needs-review", "environment"].includes(item.stage)))) throw new Error("Invalid page recovery evidence");
-  if (value2.preparedEnvironment) {
-    const intent = value2.preparedEnvironment;
-    if (value2.request.mode !== "create" || intent.kind !== "worktree" || typeof intent.directory !== "string" || !path18.isAbsolute(intent.directory) || typeof intent.repository !== "string" || !path18.isAbsolute(intent.repository) || intent.branch !== value2.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit)) throw new Error("Invalid page environment intent");
-  }
-  return value2;
-}
-function readPageCreationRecords(runtime) {
-  const folder = directory(runtime);
-  if (!fs15.existsSync(folder)) return [];
-  return fs15.readdirSync(folder).map((name) => {
-    if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error("Unreconciled page request evidence");
-    const record = readRecord(path18.join(folder, name));
-    if (name !== hash(record.requestId) + ".json") throw new Error("Page request identity changed");
-    return record;
-  });
-}
-function normalize(value2) {
-  return {
-    requestId: value2.requestId,
-    name: value2.name.trim(),
-    objective: value2.objective || "",
-    requirementId: value2.requirementId,
-    requirementText: value2.requirementText,
-    mode: value2.mode,
-    repository: value2.repository,
-    branch: value2.branch,
-    base: value2.base,
-    directory: value2.directory,
-    allowGitignoreUpdate: value2.allowGitignoreUpdate === true,
-    launch: value2.launch ? { workflowId: value2.launch.workflowId, taskId: value2.launch.taskId } : void 0
-  };
-}
-function summary(record) {
-  var _a, _b, _c, _d, _e;
-  return {
-    requestId: record.requestId,
-    pageId: record.pageId,
-    status: record.stage,
-    created: record.registered === true,
-    requirementId: record.request.requirementId,
-    directory: (_a = record.page) == null ? void 0 : _a.directory,
-    branch: (_b = record.page) == null ? void 0 : _b.branch,
-    baseCommit: (_c = record.page) == null ? void 0 : _c.baseCommit,
-    requirementFile: (_e = (_d = record.page) == null ? void 0 : _d.requirementFile) == null ? void 0 : _e.path,
-    errorCode: record.errorCode,
-    diagnostic: record.diagnostic,
-    errorMessage: record.errorMessage,
-    launchRunId: record.launchRunId,
-    launchPhase: record.launchPhase,
-    waitForRuns: record.waitForRuns
-  };
-}
-function createPageCreationService(host) {
-  host.lease.assertOwned();
-  if (physicalPath(host.lease.directory) !== physicalPath(host.location.runtimeDirectory)) throw new Error("Page creation lease belongs to another installation");
-  const pending = /* @__PURE__ */ new Set();
-  let active, activeFile, closed = false;
-  const controller = new AbortController();
-  const assertOpen = () => {
-    if (closed) throw new Error("Page creation host is closed");
-    host.assertOpen();
-    host.lease.assertOwned();
-  };
-  const save = async (file, record) => {
-    host.lease.assertOwned();
-    directory(host.lease.directory);
-    await atomicSettingsWrite(file, record);
-  };
-  async function submit(value2, recover = false) {
-    assertOpen();
-    if (!validPageCreationRequest(value2)) throw new Error("Invalid page creation request");
-    const request2 = normalize(value2), requestHash = hash(JSON.stringify(request2));
-    const file = fileFor(host.lease.directory, request2.requestId, true);
-    if (activeFile === file) {
-      const current = readRecord(file);
-      if (current.requestHash !== requestHash) throw new Error("Page request ID already used with different parameters");
-      return summary(current);
-    }
-    return catalogTransaction(file, async () => {
-      assertOpen();
-      if (fs15.existsSync(file)) {
-        const previous = readRecord(file);
-        if (previous.requestHash !== requestHash) throw new Error("Page request ID already used with different parameters");
-        if (recover) {
-          if (previous.registered && ["created", "completed"].includes(previous.stage)) return summary(previous);
-          if (request2.mode !== "create" || previous.registered || previous.launchRunId || previous.launchPhase || !["preparing", "needs-review", "environment"].includes(previous.stage)) throw new Error("Only an unregistered worktree creation can be recovered; inspect its retained evidence");
-          previous.recoveryHistory = [...previous.recoveryHistory || [], { at: (/* @__PURE__ */ new Date()).toISOString(), stage: previous.stage, errorCode: previous.errorCode }];
-          previous.registrationOnly = true;
-          previous.owner = host.lease.token;
-          previous.stage = "needs-review";
-          await save(file, previous);
-          pending.add(file);
-          return summary(previous);
-        }
-        if (previous.owner !== host.lease.token && ["preparing", "launching"].includes(previous.stage)) {
-          previous.stage = "needs-review";
-          previous.errorCode = "OPERATION_OUTCOME_UNCERTAIN";
-          await save(file, previous);
-        }
-        if (["queued", "environment", "created"].includes(previous.stage) && !(previous.stage === "created" && !request2.launch)) {
-          previous.owner = host.lease.token;
-          await save(file, previous);
-          pending.add(file);
-        }
-        return summary(previous);
-      }
-      if (recover) throw new Error("No reserved page request exists to recover");
-      const waitForRuns = host.activeRuns();
-      for (const id2 of waitForRuns) readExecutionCheckpoint(host.lease.directory, id2);
-      const record = {
-        schemaVersion: 1,
-        requestId: request2.requestId,
-        requestHash,
-        pageId: (0, import_crypto11.randomUUID)(),
-        owner: host.lease.token,
-        request: request2,
-        stage: "queued",
-        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-        waitForRuns
-      };
-      await save(file, record);
-      pending.add(file);
-      return summary(record);
-    });
-  }
-  async function perform(file) {
-    var _a;
-    const record = readRecord(file), request2 = record.request;
-    if (record.owner !== host.lease.token) throw new Error("Page request belongs to another owner");
-    for (const id2 of record.waitForRuns) {
-      const parent = readExecutionCheckpoint(host.lease.directory, id2);
-      if (parent.phase !== "completed" || checkpointUncertainties(parent).length) {
-        record.stage = "blocked";
-        record.errorCode = "PARENT_NOT_COMPLETED";
-        await save(file, record);
-        pending.delete(file);
-        return;
-      }
-    }
-    let release2;
-    try {
-      const preparedScope = request2.mode === "create" ? await inspectWorktreePreparation(request2.repository) : void 0;
-      const scope = preparedScope ? { directory: path18.join(preparedScope.directory, record.pageId), repository: preparedScope.repository, branch: request2.branch, creating: !record.registrationOnly, pageId: record.pageId } : { directory: request2.directory, pageId: record.pageId };
-      assertOpen();
-      release2 = host.reserve(scope);
-      let config = await host.catalog();
-      validateWorkPages(config);
-      assertPagePreparationTerminals(config, scope);
-      assertPageDirectoryAvailable(config, scope.directory, record.pageId);
-      if (request2.mode !== "folder" && config.worktreesEnabled !== true) throw new PageCreationError("WORKTREES_DISABLED");
-      if (request2.launch && !record.registrationOnly) {
-        const entries2 = request2.launch.taskId ? config.tasks : config.workflows;
-        const id2 = request2.launch.taskId || request2.launch.workflowId;
-        if (!Array.isArray(entries2) || entries2.filter((item) => item.id === id2).length !== 1 || entries2.find((item) => item.id === id2).disabled) throw new PageCreationError("LAUNCH_UNAVAILABLE");
-      }
-      if (record.stage === "needs-review" && record.registrationOnly) {
-        const preparation = await inspectWorktreePreparation(request2.repository);
-        const directory3 = path18.join(preparation.directory, record.pageId);
-        const environment = await describePageFolder(directory3, true);
-        if (environment.directory !== directory3 || environment.repository !== preparation.repository || environment.branch !== request2.branch) throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
-        const entries2 = (await gitIn(preparation.repository, ["worktree", "list", "--porcelain", "-z"])).split("\0\0").map((block) => block.split("\0"));
-        const matches = entries2.filter((fields2) => fields2.includes("worktree " + directory3.replace(/\\/g, "/")) || fields2.includes("worktree " + directory3));
-        if (matches.length !== 1 || !matches[0].includes("branch refs/heads/" + request2.branch) || matches[0].some((field) => /^(locked|prunable)( |$)/.test(field))) throw new PageCreationError("RECOVERY_REGISTRATION_MISMATCH");
-        assertPageDirectoryAvailable(config, directory3, record.pageId);
-        const page = record.page || {
-          id: record.pageId,
-          name: request2.name,
-          objective: request2.objective || "",
-          ...environment,
-          workflowIds: [],
-          taskIds: [],
-          ...request2.requirementId ? { requirementId: request2.requirementId } : {}
-        };
-        if (page.directory !== directory3 || page.repository !== environment.repository || page.branch !== request2.branch) throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
-        if (record.preparedEnvironment) {
-          const intent = record.preparedEnvironment;
-          if (intent.directory !== directory3 || intent.repository !== environment.repository || intent.branch !== request2.branch || intent.kind !== "worktree") throw new PageCreationError("RECOVERY_ENVIRONMENT_MISMATCH");
-          page.baseCommit = intent.baseCommit;
-        }
-        await verifyWorkPageEnvironment(page);
-        record.page = page;
-        record.stage = "environment";
-        await save(file, record);
-      }
-      if (record.stage === "queued") {
-        let preparation;
-        let environment;
-        if (request2.mode === "create") {
-          preparation = await inspectWorktreePreparation(request2.repository);
-          await assertPageBranchAvailable(config, preparation.repository, request2.branch, record.pageId);
-          const base2 = await gitIn(preparation.repository, ["rev-parse", "--verify", "--end-of-options", request2.base + "^{commit}"]);
-          if ((await gitIn(preparation.repository, ["branch", "--list", request2.branch])).trim() || fs15.existsSync(path18.join(preparation.directory, record.pageId))) throw new PageCreationError("ENVIRONMENT_COLLISION");
-          if (!preparation.excluded && !request2.allowGitignoreUpdate && !((_a = config.worktreeNoticeDismissed) == null ? void 0 : _a.includes(preparation.preferenceKey))) throw new PageCreationError("GITIGNORE_APPROVAL_REQUIRED");
-          record.preparedEnvironment = { kind: "worktree", directory: path18.join(preparation.directory, record.pageId), repository: preparation.repository, branch: request2.branch, baseCommit: base2 };
-          record.stage = "preparing";
-          await save(file, record);
-          assertOpen();
-          if (!preparation.excluded) preparation = await prepareWorktreeIgnore(preparation);
-          assertPageDirectoryAvailable(config, path18.join(preparation.directory, record.pageId), record.pageId);
-          environment = await createPageWorktree(preparation, record.pageId, request2.branch, base2);
-        } else {
-          environment = await describePageFolder(request2.directory, request2.mode === "link");
-          record.stage = "preparing";
-          await save(file, record);
-        }
-        record.page = {
-          id: record.pageId,
-          name: request2.name,
-          objective: request2.objective || "",
-          ...environment,
-          workflowIds: [],
-          taskIds: [],
-          ...request2.requirementId ? { requirementId: request2.requirementId } : {}
-        };
-        record.stage = "environment";
-        await save(file, record);
-        assertPageDirectoryAvailable(config, environment.directory, record.pageId);
-      }
-      if (record.stage === "environment") {
-        assertPageDirectoryAvailable(config, record.page.directory, record.pageId);
-        assertOpen();
-        await verifyWorkPageEnvironment(record.page);
-        if (request2.requirementText !== void 0) {
-          const relative15 = ".autooc/requirement.md", folder = path18.join(record.page.directory, ".autooc"), target = path18.join(record.page.directory, relative15);
-          if (!fs15.existsSync(folder)) fs15.mkdirSync(folder);
-          if (fs15.lstatSync(folder).isSymbolicLink() || !fs15.statSync(folder).isDirectory()) throw new PageCreationError("UNSAFE_REQUIREMENT_PATH");
-          const digest5 = hash(request2.requirementText);
-          if (fs15.existsSync(target)) {
-            const stat = fs15.lstatSync(target);
-            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16e4 || hash(fs15.readFileSync(target, "utf8")) !== digest5) throw new PageCreationError("REQUIREMENT_FILE_CONFLICT");
-          } else {
-            const fd = fs15.openSync(target, "wx", 384);
-            try {
-              fs15.writeFileSync(fd, request2.requirementText);
-              fs15.fsyncSync(fd);
-            } finally {
-              fs15.closeSync(fd);
-            }
-          }
-          record.page.requirementFile = { path: relative15, sha256: digest5 };
-          await save(file, record);
-        }
-        await verifyWorkPageEnvironment(record.page);
-        await host.register(record.page);
-        record.registered = true;
-        record.stage = "created";
-        record.errorCode = void 0;
-        record.diagnostic = void 0;
-        record.errorMessage = void 0;
-        await save(file, record);
-      }
-      release2();
-      release2 = void 0;
-      if (request2.launch && !record.registrationOnly && record.stage === "created") {
-        assertOpen();
-        record.stage = "launching";
-        await save(file, record);
-        const workflowId = pageExecutionId(record.pageId, request2.launch.taskId || request2.launch.workflowId, !!request2.launch.taskId);
-        const state = await host.launch(request2.launch, record.pageId, controller.signal, async (state2) => {
-          if (state2.workflowId !== workflowId || record.launchRunId && record.launchRunId !== state2.runId) throw new Error("Page launch identity changed");
-          record.launchRunId = state2.runId;
-          record.launchPhase = state2.phase;
-          await save(file, record);
-        });
-        if (state.workflowId !== workflowId || record.launchRunId !== state.runId) throw new Error("Page launch was not durably observed");
-        record.launchPhase = state.phase;
-        record.stage = ["completed", "failed"].includes(state.phase) && !checkpointUncertainties(state).length ? "completed" : "needs-review";
-        if (record.stage === "needs-review") record.errorCode = "LAUNCH_NOT_TERMINAL";
-        await save(file, record);
-      }
-      pending.delete(file);
-    } catch (error) {
-      record.errorCode = error instanceof PageCreationError || error instanceof PageDirectoryError || error instanceof PageHistoryError ? error.code : "PAGE_OPERATION_FAILED";
-      record.diagnostic = error instanceof PageDirectoryError ? { pageId: error.pageId, directory: error.directory } : void 0;
-      record.errorMessage = error instanceof PageHistoryError ? new PageHistoryError(error.code).message : error instanceof PageDirectoryError ? error.message : void 0;
-      if (record.stage === "queued") record.stage = "blocked";
-      else if (record.stage !== "environment" && record.stage !== "created") record.stage = "needs-review";
-      await save(file, record);
-      pending.delete(file);
-    } finally {
-      release2 == null ? void 0 : release2();
-    }
-  }
-  async function poll() {
-    if (closed || active || !pending.size || host.busy()) return;
-    assertOpen();
-    const file = pending.values().next().value;
-    activeFile = file;
-    active = Promise.resolve().then(() => catalogTransaction(file, () => perform(file))).finally(() => {
-      active = void 0;
-      activeFile = void 0;
-    });
-    void active.catch(() => {
-    });
-  }
-  let failure;
-  async function checkedPoll() {
-    if (failure) throw failure;
-    await poll();
-    if (active) void active.catch((error) => {
-      failure = error;
-    });
-  }
-  return {
-    submit,
-    poll: checkedPoll,
-    get hasPendingWork() {
-      return !!active || !!failure;
-    },
-    close() {
-      closed = true;
-      controller.abort();
-    },
-    async drain() {
-      await active;
-      if (failure) throw failure;
-    },
-    async flush() {
-      while (!closed && pending.size && !host.busy()) {
-        await checkedPoll();
-        await active;
-        if (failure) throw failure;
-      }
-    }
-  };
-}
-var PageCreationError = class extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-  }
-};
-var pageCreationHelp = {
-  recover: "recover-page-request --vault <absolute path> --request-id <original request ID>. Explicitly verify and register an existing worktree using its reserved pageId. Preserves request/history, never creates Git resources or launches work. Requires pageCreationRecovery:1 on the loaded owner.",
-  create: "create-page --vault <absolute path> --request <absolute JSON file>",
-  inspect: "inspect-page-request --vault <absolute path> --request-id <stable ID>",
-  fields: "requestId, name, objective?, requirementId?, requirementText?, mode: create|link|folder; create requires repository/branch/base, others require directory; allowGitignoreUpdate defaults false; optional launch object selecting exactly one existing workflowId or taskId.",
-  behavior: "With an active owner returns a durable queued receipt and reserved pageId; inspect until created before using --page. Optional launch runs once after current runs complete successfully and resources are idle. Without an owner runs in the foreground. No work is replayed after restart: inspect and resubmit the identical request only for queued/environment/created states. needs-review requires inspecting retained effects, never a new request as retry.",
-  requirement: "Explicit requirementText is snapshotted at .autooc/requirement.md in the page and hash-checked before running; Code can read it with explicit vault permission. No implicit copy of uncommitted files.",
-  preparation: `Worktrees must already be enabled. New worktrees live in ${WORKTREE_FOLDER}/<pageId>; adding ${WORKTREE_IGNORE} to .gitignore requires explicit request consent or that project's saved preference. Approval errors require a reviewed new request; no branch, staging or commit is changed implicitly.`
-};
+var import_crypto24 = require("crypto");
+var path33 = __toESM(require("path"));
+init_page_creation();
 
 // merge-review.ts
-var fs17 = __toESM(require("fs"));
-var path21 = __toESM(require("path"));
+var fs27 = __toESM(require("fs"));
+var path32 = __toESM(require("path"));
 var import_child_process9 = require("child_process");
-var import_crypto13 = require("crypto");
+var import_crypto23 = require("crypto");
 
 // finish-work.ts
-var fs16 = __toESM(require("fs"));
-var path20 = __toESM(require("path"));
-var import_crypto12 = require("crypto");
+var fs26 = __toESM(require("fs"));
+var path31 = __toESM(require("path"));
+var import_crypto22 = require("crypto");
+init_work_pages();
+init_path_identity();
 
 // worktree-changes.ts
 var import_child_process8 = require("child_process");
-var path19 = __toESM(require("path"));
+var path30 = __toESM(require("path"));
 function localConfiguration(file) {
   return file.startsWith(".obsidian/") || file === ".env" || file === ".env.local" || /^\.env\.[^/]+\.local$/.test(file);
 }
@@ -12931,8 +15551,8 @@ function parseWorktreeStatus(text3) {
   return files2;
 }
 function readWorktreeStatus(cwd, ignored = false) {
-  if (!path19.isAbsolute(cwd)) return Promise.reject(new Error("Git file review requires a native absolute path"));
-  return new Promise((resolve19, reject) => (0, import_child_process8.execFile)(
+  if (!path30.isAbsolute(cwd)) return Promise.reject(new Error("Git file review requires a native absolute path"));
+  return new Promise((resolve23, reject) => (0, import_child_process8.execFile)(
     "git",
     [
       "--no-optional-locks",
@@ -12948,21 +15568,21 @@ function readWorktreeStatus(cwd, ignored = false) {
     { cwd, encoding: "utf8", windowsHide: true, timeout: 3e4, maxBuffer: 4 * 1024 * 1024 },
     (error, stdout, stderr) => {
       if (error) reject(new Error("Git file review: " + String(stderr || error.message).trim()));
-      else resolve19(stdout);
+      else resolve23(stdout);
     }
   ));
 }
 
 // finish-work.ts
-var workPageRevision = (page) => (0, import_crypto12.createHash)("sha256").update(JSON.stringify(page)).digest("hex");
+var workPageRevision = (page) => (0, import_crypto22.createHash)("sha256").update(JSON.stringify(page)).digest("hex");
 var readGit = (directory3, args) => gitIn(directory3, ["--no-optional-locks", ...args]);
 var within = (root, child) => {
-  const relative15 = path20.relative(root, child);
-  return relative15 !== ".." && !relative15.startsWith(".." + path20.sep) && !path20.isAbsolute(relative15);
+  const relative18 = path31.relative(root, child);
+  return relative18 !== ".." && !relative18.startsWith(".." + path31.sep) && !path31.isAbsolute(relative18);
 };
-var exists = (file) => {
+var exists2 = (file) => {
   try {
-    fs16.lstatSync(file);
+    fs26.lstatSync(file);
     return true;
   } catch (e) {
     if (e.code === "ENOENT") return false;
@@ -12970,21 +15590,21 @@ var exists = (file) => {
   }
 };
 function noLinks(location) {
-  if (!path20.isAbsolute(location)) throw new Error("Worktree paths must be absolute.");
-  const root = path20.parse(location).root;
+  if (!path31.isAbsolute(location)) throw new Error("Worktree paths must be absolute.");
+  const root = path31.parse(location).root;
   let current = root;
-  for (const part of path20.relative(root, location).split(path20.sep).filter(Boolean)) {
-    current = path20.join(current, part);
-    if (exists(current) && fs16.lstatSync(current).isSymbolicLink()) throw new Error("Worktree removal cannot follow symbolic links or junctions.");
+  for (const part of path31.relative(root, location).split(path31.sep).filter(Boolean)) {
+    current = path31.join(current, part);
+    if (exists2(current) && fs26.lstatSync(current).isSymbolicLink()) throw new Error("Worktree removal cannot follow symbolic links or junctions.");
   }
 }
 function directory2(location) {
   noLinks(location);
-  if (!fs16.lstatSync(location).isDirectory()) throw new Error("Worktree folder is unavailable.");
+  if (!fs26.lstatSync(location).isDirectory()) throw new Error("Worktree folder is unavailable.");
   return physicalPath(location);
 }
 var identity = (location) => {
-  const s = fs16.lstatSync(location);
+  const s = fs26.lstatSync(location);
   return `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 };
 async function registrations(repository) {
@@ -12996,16 +15616,16 @@ async function registrations(repository) {
 }
 function assertRemovalScope(page, protectedDirectories, pages) {
   var _a;
-  if (!path20.isAbsolute(page.directory)) throw new Error("Removal scope requires a native absolute path.");
+  if (!path31.isAbsolute(page.directory)) throw new Error("Removal scope requires a native absolute path.");
   for (const target of protectedDirectories) {
-    if (!path20.isAbsolute(target)) throw new Error("Protected removal scope requires a native absolute path.");
-    const resolved = exists(target) ? physicalPath(target) : path20.resolve(target);
+    if (!path31.isAbsolute(target)) throw new Error("Protected removal scope requires a native absolute path.");
+    const resolved = exists2(target) ? physicalPath(target) : path31.resolve(target);
     if (within(page.directory, resolved)) throw new Error("This folder contains Main workspace or the AutoOC installation and cannot be removed.");
   }
   for (const other of pages) {
     if (other.id === page.id || ((_a = other.worktreeRemoval) == null ? void 0 : _a.status) === "removed") continue;
-    if (!path20.isAbsolute(other.directory)) throw new Error(`Page "${other.name}" (${other.id}) has an unverifiable folder; removal scope requires a native absolute path. Keep the worktree.`);
-    const resolved = exists(other.directory) ? physicalPath(other.directory) : path20.resolve(other.directory);
+    if (!path31.isAbsolute(other.directory)) throw new Error(`Page "${other.name}" (${other.id}) has an unverifiable folder; removal scope requires a native absolute path. Keep the worktree.`);
+    const resolved = exists2(other.directory) ? physicalPath(other.directory) : path31.resolve(other.directory);
     if (within(page.directory, resolved)) throw new Error("Another page uses this folder or a folder inside it. Keep the worktree.");
   }
 }
@@ -13014,17 +15634,17 @@ async function inspectWorktreeRemoval(page, protectedDirectories, pages, allowDi
   const root = directory2(page.directory), repository = directory2(page.repository);
   if (root !== page.directory || repository !== page.repository) throw new Error("Worktree paths changed; review the page before removal.");
   assertRemovalScope(page, protectedDirectories, pages);
-  const gitFile = path20.join(root, ".git");
+  const gitFile = path31.join(root, ".git");
   noLinks(gitFile);
-  if (!fs16.lstatSync(gitFile).isFile()) throw new Error("The main Git working folder cannot be removed.");
+  if (!fs26.lstatSync(gitFile).isFile()) throw new Error("The main Git working folder cannot be removed.");
   if (physicalPath(await readGit(root, ["rev-parse", "--show-toplevel"])) !== root) throw new Error("Select the exact linked worktree root.");
-  const commonDirectory = directory2(path20.resolve(root, await readGit(root, ["rev-parse", "--git-common-dir"])));
-  const gitDirectory = directory2(path20.resolve(root, await readGit(root, ["rev-parse", "--git-dir"])));
-  if (commonDirectory !== directory2(path20.resolve(repository, await readGit(repository, ["rev-parse", "--git-common-dir"]))) || gitDirectory === commonDirectory || !within(path20.join(commonDirectory, "worktrees"), gitDirectory)) throw new Error("Worktree repository identity changed.");
+  const commonDirectory = directory2(path31.resolve(root, await readGit(root, ["rev-parse", "--git-common-dir"])));
+  const gitDirectory = directory2(path31.resolve(root, await readGit(root, ["rev-parse", "--git-dir"])));
+  if (commonDirectory !== directory2(path31.resolve(repository, await readGit(repository, ["rev-parse", "--git-common-dir"]))) || gitDirectory === commonDirectory || !within(path31.join(commonDirectory, "worktrees"), gitDirectory)) throw new Error("Worktree repository identity changed.");
   const branch = await readGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const head = await readGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   if (branch !== page.branch) throw new Error("Worktree branch changed; review the page before removal.");
-  const entries2 = await registrations(repository), matches = entries2.filter((e) => e.worktree && path20.relative(e.worktree, root) === "");
+  const entries2 = await registrations(repository), matches = entries2.filter((e) => e.worktree && path31.relative(e.worktree, root) === "");
   if (matches.length !== 1 || matches[0].HEAD !== head || matches[0].branch !== "refs/heads/" + branch) throw new Error("Worktree registration changed.");
   const blockers = [];
   if ("locked" in matches[0] || "prunable" in matches[0]) blockers.push("This worktree is locked or needs Git repair. AutoOC will not force removal.");
@@ -13064,8 +15684,8 @@ async function reviewWorkPage(page, protectedDirectories, pages, archiveBlockers
       }
     }
   }
-  const hash3 = (0, import_crypto12.createHash)("sha256").update(JSON.stringify([workPageRevision(page), proof, changes, removalBlockers])).digest("hex");
-  return { pageId: page.id, hash: hash3, changes, archiveBlockers, removalBlockers, proof, files: files2 };
+  const hash4 = (0, import_crypto22.createHash)("sha256").update(JSON.stringify([workPageRevision(page), proof, changes, removalBlockers])).digest("hex");
+  return { pageId: page.id, hash: hash4, changes, archiveBlockers, removalBlockers, proof, files: files2 };
 }
 async function removeReviewedWorktree(page, proof, protectedDirectories, pages, assertOwned) {
   const current = await inspectWorktreeRemoval(page, protectedDirectories, pages);
@@ -13080,15 +15700,15 @@ async function removeReviewedWorktree(page, proof, protectedDirectories, pages, 
 }
 async function inspectRemovalOutcome(proof) {
   const repository = directory2(proof.repository);
-  if (directory2(path20.resolve(repository, await readGit(repository, ["rev-parse", "--git-common-dir"]))) !== proof.commonDirectory) throw new Error("Repository changed during removal; manual review required.");
+  if (directory2(path31.resolve(repository, await readGit(repository, ["rev-parse", "--git-common-dir"]))) !== proof.commonDirectory) throw new Error("Repository changed during removal; manual review required.");
   const branchHead = await readGit(repository, ["rev-parse", "--verify", "--end-of-options", "refs/heads/" + proof.branch + "^{commit}"]);
   if (branchHead !== proof.head) throw new Error("The preserved branch changed; review removal manually.");
   noLinks(proof.directory);
   noLinks(proof.gitDirectory);
   const entries2 = await registrations(repository);
-  const registered = entries2.some((e) => e.worktree && path20.relative(e.worktree, proof.directory) === "");
-  if (!exists(proof.directory) && !exists(proof.gitDirectory) && !registered) return "removed";
-  if (exists(proof.directory) && exists(proof.gitDirectory) && registered && identity(proof.directory) === proof.directoryIdentity && identity(proof.gitDirectory) === proof.gitIdentity) {
+  const registered = entries2.some((e) => e.worktree && path31.relative(e.worktree, proof.directory) === "");
+  if (!exists2(proof.directory) && !exists2(proof.gitDirectory) && !registered) return "removed";
+  if (exists2(proof.directory) && exists2(proof.gitDirectory) && registered && identity(proof.directory) === proof.directoryIdentity && identity(proof.gitDirectory) === proof.gitIdentity) {
     const observed = await inspectWorktreeRemoval({ id: "inspection", name: "", objective: "", kind: "worktree", directory: proof.directory, repository, branch: proof.branch, workflowIds: [], taskIds: [] }, [], []);
     if (JSON.stringify(observed.proof) === JSON.stringify(proof)) return "retained";
   }
@@ -13096,15 +15716,16 @@ async function inspectRemovalOutcome(proof) {
 }
 
 // merge-review.ts
+init_work_pages();
 async function git(cwd, args, allowed = [0]) {
-  return new Promise((resolve19, reject) => (0, import_child_process9.execFile)(
+  return new Promise((resolve23, reject) => (0, import_child_process9.execFile)(
     "git",
     ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
     { cwd, encoding: "utf8", windowsHide: true, timeout: 3e4, maxBuffer: 4 * 1024 * 1024 },
     (error, stdout, stderr) => {
       const code = error ? error.code : 0;
       if (typeof code !== "number" || !allowed.includes(code)) reject(new Error("Git review: " + String(stderr || (error == null ? void 0 : error.message) || "command failed").trim()));
-      else resolve19({ code, text: stdout });
+      else resolve23({ code, text: stdout });
     }
   ));
 }
@@ -13114,9 +15735,9 @@ async function operations(cwd) {
   const found = [];
   const gitDirectory = await value(cwd, ["rev-parse", "--absolute-git-dir"]);
   for (const name of operationNames) {
-    const location = path21.join(gitDirectory, name);
+    const location = path32.join(gitDirectory, name);
     try {
-      fs17.lstatSync(location);
+      fs27.lstatSync(location);
       found.push(name);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -13133,23 +15754,23 @@ var status = async (cwd) => (await git(cwd, ["status", "--porcelain=v1", "-z", "
 async function mergeContentHash(cwd) {
   const index = await git(cwd, ["ls-files", "--stage", "-z"]);
   const working = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--"]);
-  return (0, import_crypto13.createHash)("sha256").update(index.text).update("\0").update(working.text).digest("hex");
+  return (0, import_crypto23.createHash)("sha256").update(index.text).update("\0").update(working.text).digest("hex");
 }
 async function gitPaths(cwd, args, visit) {
-  await new Promise((resolve19, reject) => {
+  await new Promise((resolve23, reject) => {
     const child = (0, import_child_process9.spawn)(
       "git",
       ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
       { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
     );
     let pending = "", stderr = "", failure;
-    const fail = (error) => {
+    const fail2 = (error) => {
       if (!failure) {
         failure = error;
         child.kill();
       }
     };
-    const timeout = setTimeout(() => fail(new Error("Git path scan timed out; collision checking is incomplete.")), 3e4);
+    const timeout = setTimeout(() => fail2(new Error("Git path scan timed out; collision checking is incomplete.")), 3e4);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -13167,7 +15788,7 @@ async function gitPaths(cwd, args, visit) {
         pending = pending.slice(start);
         if (Buffer.byteLength(pending, "utf8") > 1024 * 1024) throw new Error("Git path exceeds the review limit; collision checking is incomplete.");
       } catch (error) {
-        fail(error instanceof Error ? error : new Error(String(error)));
+        fail2(error instanceof Error ? error : new Error(String(error)));
       }
     });
     child.stderr.on("data", (chunk) => {
@@ -13181,7 +15802,7 @@ async function gitPaths(cwd, args, visit) {
       if (failure) reject(failure);
       else if (code !== 0) reject(new Error("Git path scan failed; collision checking is incomplete. " + stderr.trim()));
       else if (pending) reject(new Error("Git path scan ended with an incomplete path; collision checking is incomplete."));
-      else resolve19();
+      else resolve23();
     });
   });
 }
@@ -13208,13 +15829,13 @@ async function ignoredMergeCollisions(target, targetHead, mergedTree, conflicts)
   return collisions;
 }
 async function mergeHeads(cwd) {
-  const file = path21.join(await value(cwd, ["rev-parse", "--absolute-git-dir"]), "MERGE_HEAD");
-  if (fs17.statSync(file).size > 4096) throw new Error("Unexpected merge metadata. Review it in your Git tool.");
-  return fs17.readFileSync(file, "utf8").trim();
+  const file = path32.join(await value(cwd, ["rev-parse", "--absolute-git-dir"]), "MERGE_HEAD");
+  if (fs27.statSync(file).size > 4096) throw new Error("Unexpected merge metadata. Review it in your Git tool.");
+  return fs27.readFileSync(file, "utf8").trim();
 }
 function parseMergePreview(text3, code) {
-  const fields2 = text3.split("\0"), tree2 = fields2.shift();
-  if (!tree2 || !/^[a-f0-9]{40,64}$/.test(tree2)) throw new Error("Unsupported merge-tree output. Review the merge in your Git tool.");
+  const fields2 = text3.split("\0"), tree3 = fields2.shift();
+  if (!tree3 || !/^[a-f0-9]{40,64}$/.test(tree3)) throw new Error("Unsupported merge-tree output. Review the merge in your Git tool.");
   const conflicts = [];
   while (fields2.length && fields2[0]) conflicts.push(fields2.shift());
   fields2.shift();
@@ -13255,7 +15876,7 @@ async function reviewPageMerge(page, targetDirectory, activityBlockers = []) {
   const review = { source, targets, target: selected, state: "blocked", inProgress: false, conflicts: [], details: "", blockers: [...activityBlockers], completionBlockers: [], integration: "unknown", sourceFiles: [], targetFiles: [], hash: "" };
   let contentHash = "";
   const finish = () => {
-    review.hash = (0, import_crypto13.createHash)("sha256").update(JSON.stringify([review, contentHash])).digest("hex");
+    review.hash = (0, import_crypto23.createHash)("sha256").update(JSON.stringify([review, contentHash])).digest("hex");
     return review;
   };
   if (!selected) {
@@ -13265,7 +15886,7 @@ async function reviewPageMerge(page, targetDirectory, activityBlockers = []) {
   const target = await snapshot(selected.directory);
   review.target = target;
   if (target.branch !== selected.branch || target.head !== selected.head) throw new Error("The target branch changed during review. Recheck conflicts.");
-  const common = async (cwd) => directory2(path21.resolve(cwd, await value(cwd, ["rev-parse", "--git-common-dir"])));
+  const common = async (cwd) => directory2(path32.resolve(cwd, await value(cwd, ["rev-parse", "--git-common-dir"])));
   if (await common(source.directory) !== await common(target.directory)) throw new Error("Source and target no longer belong to the same repository.");
   review.integration = (await git(target.directory, ["merge-base", "--is-ancestor", source.head, target.head], [0, 1])).code === 0 ? "verified" : "not-integrated";
   const sourceStatus = await status(source.directory), targetStatus = await status(target.directory);
@@ -13339,7 +15960,7 @@ async function executePageMerge(page, targetDirectory, reviewHash2, action2, ass
     if (current.hash !== reviewHash2) throw new Error("Workspace changed after review. Recheck conflicts before continuing.");
     assertMergeAction(current, action2);
     const args = action2 === "start" ? ["merge", "--no-ff", "--no-commit", "--no-overwrite-ignore", "--no-autostash", current.source.head] : action2 === "complete" ? ["commit", "--no-edit"] : ["merge", "--abort"];
-    const result = await new Promise((resolve19, reject) => {
+    const result = await new Promise((resolve23, reject) => {
       const child = (0, import_child_process9.spawn)("git", ["-c", "core.fsmonitor=false", ...args], {
         cwd: key,
         windowsHide: true,
@@ -13360,7 +15981,7 @@ async function executePageMerge(page, targetDirectory, reviewHash2, action2, ass
       child.once("close", (code) => {
         if (shortened) output += "\nGit output shortened.";
         if (code === null) reject(new Error("Git outcome is unconfirmed. Recheck the target before another action.\n" + output));
-        else resolve19({ code, output: output.trim() });
+        else resolve23({ code, output: output.trim() });
       });
     });
     const review = await reviewPageMerge(page, key);
@@ -13378,13 +15999,14 @@ function assertMergeAction(review, action2) {
   if (action2 === "complete" && review.completionBlockers.length) throw new Error(review.completionBlockers.join("\n"));
 }
 function mergeEditorUri(root, file) {
-  const resolved = directory2(root), target = file ? path21.resolve(resolved, file) : resolved, relative15 = path21.relative(resolved, target);
-  if (relative15 === ".." || relative15.startsWith(".." + path21.sep) || path21.isAbsolute(relative15)) throw new Error("Conflict path is outside the target worktree.");
+  const resolved = directory2(root), target = file ? path32.resolve(resolved, file) : resolved, relative18 = path32.relative(resolved, target);
+  if (relative18 === ".." || relative18.startsWith(".." + path32.sep) || path32.isAbsolute(relative18)) throw new Error("Conflict path is outside the target worktree.");
   const normalized = target.replace(/\\/g, "/");
   return "vscode://file" + (normalized.startsWith("/") ? "" : "/") + normalized.split("/").map(encodeURIComponent).join("/").replace(/^([a-zA-Z])%3A\//, "$1:/") + (file ? "" : "/");
 }
 
 // work-pages-ui.ts
+init_work_pages();
 function errorText(host, error) {
   return host.redactSecrets(error instanceof Error ? error.message : String(error));
 }
@@ -13669,29 +16291,33 @@ var NewPageModal = class extends import_obsidian4.Modal {
       let createdDirectory, preparedIgnore = false;
       let release2;
       try {
-        const id2 = (0, import_crypto14.randomUUID)();
+        const id3 = (0, import_crypto24.randomUUID)();
         const scope = mode === "create" ? await inspectWorktreePreparation(directory3) : void 0;
-        const admission = scope ? { directory: path22.join(scope.directory, id2), repository: scope.repository, branch, creating: true, pageId: id2 } : { directory: directory3, pageId: id2 };
+        const admission = scope ? { directory: path33.join(scope.directory, id3), repository: scope.repository, branch, creating: true, pageId: id3 } : { directory: directory3, pageId: id3 };
         release2 = host.reservePagePreparation(admission);
-        assertPageDirectoryAvailable(host.settings, scope ? path22.join(scope.directory, id2) : directory3);
+        const assertCurrent = () => {
+          if (this.closed || host.isLifecycleStopped()) throw new Error("AutoOC closed during preparation.");
+          host.assertPagePreparationCurrent(admission);
+        };
+        assertPageDirectoryAvailable(host.settings, scope ? path33.join(scope.directory, id3) : directory3);
         if (!name.trim()) throw new Error("Enter a page name.");
         if (mode !== "folder" && host.settings.worktreesEnabled !== true) throw new Error("Enable worktrees in Settings first.");
         let environment;
         if (mode === "create") {
           let preparation = scope;
           const savedPreference = (_a = host.settings.worktreeNoticeDismissed) == null ? void 0 : _a.includes(preparation.preferenceKey);
-          const remember = savedPreference ? true : await new Promise((resolve19) => new PreparationModal(this.app, preparation, resolve19).open());
+          const remember = savedPreference ? true : await new Promise((resolve23) => new PreparationModal(this.app, preparation, resolve23).open());
           if (remember === void 0 || this.closed || host.isLifecycleStopped()) return;
           await assertPageBranchAvailable(host.settings, preparation.repository, branch);
-          preparation = await prepareWorktreeIgnore(preparation);
+          preparation = await prepareWorktreeIgnore(preparation, assertCurrent);
           preparedIgnore = true;
           if (remember && !savedPreference) await saveField(host, "worktreeNoticeDismissed", [...host.settings.worktreeNoticeDismissed || [], preparation.preferenceKey]);
-          assertPageDirectoryAvailable(host.settings, path22.join(preparation.directory, id2));
-          environment = await createPageWorktree(preparation, id2, branch, base2);
+          assertPageDirectoryAvailable(host.settings, path33.join(preparation.directory, id3));
+          environment = await createPageWorktree(preparation, id3, branch, base2, assertCurrent);
           createdDirectory = environment.directory;
         } else environment = await describePageFolder(directory3, mode === "link");
         if (host.isLifecycleStopped()) throw new Error("AutoOC closed during preparation.");
-        const page = { id: id2, name: name.trim(), objective, ...environment, workflowIds: [], taskIds: [] };
+        const page = { id: id3, name: name.trim(), objective, ...environment, workflowIds: [], taskIds: [] };
         host.assertPagePreparationCurrent(admission);
         await registerWorkPage(host.settings, page, () => host.saveSettings(), () => host.assertPagePreparationCurrent(admission));
         this.select(page.id);
@@ -13774,8 +16400,8 @@ var MergeReviewModal = class extends import_obsidian4.Modal {
       const review = observed || await host.reviewPageMerge(this.pageId, this.target);
       if (this.closed || host.isLifecycleStopped() || generation !== this.reviewGeneration) return;
       const integratedReview = review.integration === "verified" || review.integration === void 0 && review.state === "integrated";
-      const stamp = JSON.stringify([review, reviewSessions(host, integratedReview ? this.pageId : void 0), (_b = selectWorkPage(host.settings, this.pageId)) == null ? void 0 : _b.archived]);
-      if (background && stamp === this.reviewStamp) {
+      const stamp4 = JSON.stringify([review, reviewSessions(host, integratedReview ? this.pageId : void 0), (_b = selectWorkPage(host.settings, this.pageId)) == null ? void 0 : _b.archived]);
+      if (background && stamp4 === this.reviewStamp) {
         loading.setText(this.footerGuidance);
         controls.forEach(({ control, disabled }) => {
           control.disabled = disabled;
@@ -13904,7 +16530,7 @@ var MergeReviewModal = class extends import_obsidian4.Modal {
       body.scrollTop = scrollTop;
       this.reviewBody = body;
       this.reviewTarget = this.target;
-      this.reviewStamp = stamp;
+      this.reviewStamp = stamp4;
     } catch (error) {
       if (!this.closed && generation === this.reviewGeneration) {
         this.reviewStamp = void 0;
@@ -14277,12 +16903,12 @@ function refreshWorkPageContent(parent) {
   var _a;
   for (const region of Array.from(parent.querySelectorAll(".auto-oc-page-refresh-region"))) (_a = pageContentRegions.get(region)) == null ? void 0 : _a();
 }
-function pageContentRegion(region, signature, render, fallback) {
+function pageContentRegion(region, signature2, render, fallback) {
   region.addClass("auto-oc-page-refresh-region");
   let previous;
   const refresh = () => {
     var _a, _b, _c;
-    const next = JSON.stringify((_a = signature()) != null ? _a : null);
+    const next = JSON.stringify((_a = signature2()) != null ? _a : null);
     if (next === previous) return;
     const focused = (_b = region.ownerDocument) == null ? void 0 : _b.activeElement;
     const hadFocus = !!focused && region.contains(focused);
@@ -14334,7 +16960,7 @@ function renderTerminalClaims(parent, app, host, pageId, openPage) {
     if ((_b = host.hasPageTerminal) == null ? void 0 : _b.call(host, claim.pageId)) action(row, "Open terminal", host, () => host.showPageTerminal(claim.pageId));
     if (state === "tracked") continue;
     action(row, "Confirm session ended", host, async () => {
-      await new Promise((resolve19) => {
+      await new Promise((resolve23) => {
         const modal = new import_obsidian4.Modal(app);
         modal.contentEl.createEl("p", { text: "Close the CLI and any processes it started first, including external or detached windows. Confirming releases the folder for new work; it does not stop any process." });
         modal.contentEl.createEl("button", { text: "I closed the session \u2014 release folder" }).onclick = async () => {
@@ -14343,7 +16969,7 @@ function renderTerminalClaims(parent, app, host, pageId, openPage) {
             await host.confirmPageTerminal(claim.id);
             (_a2 = terminalClaimRegions.get(parent)) == null ? void 0 : _a2();
             modal.close();
-            resolve19();
+            resolve23();
           } catch (error) {
             new import_obsidian4.Notice(errorText(host, error));
           }
@@ -14351,7 +16977,7 @@ function renderTerminalClaims(parent, app, host, pageId, openPage) {
         modal.contentEl.createEl("button", { text: "Cancel" }).onclick = () => modal.close();
         modal.onClose = () => {
           modal.contentEl.empty();
-          resolve19();
+          resolve23();
         };
         modal.open();
       });
@@ -14411,10 +17037,10 @@ function openPageItemControls(app, host, pageId, item, edit) {
   if (selectedTask == null ? void 0 : selectedTask.workingDirectory) modal.contentEl.createEl("p", { text: "Fixed task folder: " + selectedTask.workingDirectory + ". If it is outside this page, execution is blocked. Leave the shared task folder empty when it should inherit the selected page." });
   const feedback = modal.contentEl.createEl("p");
   feedback.setAttr("role", "alert");
-  const run2 = async (id2, task) => {
+  const run2 = async (id3, task) => {
     feedback.setText("");
     try {
-      await host.runWorkPage(pageId, id2, task);
+      await host.runWorkPage(pageId, id3, task);
       modal.close();
     } catch (error) {
       feedback.setText(errorText(host, error));
@@ -14625,7 +17251,7 @@ function renderPageControls(parent, app, host, page, select, openCli, refresh) {
       host.assertPagesEditable();
       const current = { ...selectWorkPage(host.settings, page.id) };
       if (current.worktreeRemoval) throw new Error("This worktree is unavailable. Keep its page history and link a new environment instead.");
-      if (!path22.isAbsolute(current.directory) || current.repository !== void 0 && !path22.isAbsolute(current.repository))
+      if (!path33.isAbsolute(current.directory) || current.repository !== void 0 && !path33.isAbsolute(current.repository))
         throw new Error("Page operations require a native absolute path");
       const observed = await describePageFolder(current.directory, current.kind === "worktree");
       if (observed.directory !== current.directory || observed.kind !== current.kind || observed.repository !== current.repository || observed.branch !== current.branch)
@@ -14640,14 +17266,20 @@ function renderPageControls(parent, app, host, page, select, openCli, refresh) {
   }
 }
 
+// main.ts
+init_work_pages();
+init_workspace_conflicts();
+init_work_pages();
+
 // discard-work.ts
-var fs18 = __toESM(require("fs"));
-var path23 = __toESM(require("path"));
-var import_crypto15 = require("crypto");
+var fs28 = __toESM(require("fs"));
+var path34 = __toESM(require("path"));
+var import_crypto25 = require("crypto");
+init_work_pages();
 var readGit2 = (repo, args) => gitIn(repo, ["--no-optional-locks", ...args]);
-var exists2 = (file) => {
+var exists3 = (file) => {
   try {
-    fs18.lstatSync(file);
+    fs28.lstatSync(file);
     return true;
   } catch (e) {
     if (e.code === "ENOENT") return false;
@@ -14656,14 +17288,14 @@ var exists2 = (file) => {
 };
 var refName = (proof) => "refs/heads/" + proof.branch;
 async function folderSnapshot(root, gitDirectory) {
-  const hash3 = (0, import_crypto15.createHash)("sha256");
+  const hash4 = (0, import_crypto25.createHash)("sha256");
   let fileCount = 0, total = 0, entries2 = 0;
-  const addFile = async (file, relative15) => {
-    const before = await fs18.promises.lstat(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) throw new Error("Discard cannot inspect linked or special files: " + relative15);
+  const addFile = async (file, relative18) => {
+    const before = await fs28.promises.lstat(file);
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) throw new Error("Discard cannot inspect linked or special files: " + relative18);
     total += before.size;
     if (total > 512 * 1024 * 1024) throw new Error("Discard review exceeds 512 MB. Preserve or remove large local files explicitly, then refresh.");
-    const content = (0, import_crypto15.createHash)("sha256"), handle = await fs18.promises.open(file, fs18.constants.O_RDONLY | (fs18.constants.O_NOFOLLOW || 0));
+    const content = (0, import_crypto25.createHash)("sha256"), handle = await fs28.promises.open(file, fs28.constants.O_RDONLY | (fs28.constants.O_NOFOLLOW || 0));
     try {
       const opened = await handle.stat();
       if (opened.ino !== before.ino || opened.dev !== before.dev || !opened.isFile()) throw new Error("File identity changed during discard review.");
@@ -14671,23 +17303,23 @@ async function folderSnapshot(root, gitDirectory) {
     } finally {
       await handle.close();
     }
-    const after = await fs18.promises.lstat(file);
+    const after = await fs28.promises.lstat(file);
     if (before.ino !== after.ino || before.dev !== after.dev || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error("Files changed during discard review. Refresh the review.");
-    hash3.update(JSON.stringify([relative15, before.mode, before.size, content.digest("hex")]));
+    hash4.update(JSON.stringify([relative18, before.mode, before.size, content.digest("hex")]));
   };
-  const walk = async (folder, relative15) => {
+  const walk = async (folder, relative18) => {
     noLinks(folder);
-    for (const entry of (await fs18.promises.readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of (await fs28.promises.readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (++entries2 > 2e4) throw new Error("Discard review exceeds 20,000 entries. Review local dependencies manually before discarding.");
-      const file = path23.join(folder, entry.name), name = relative15 + entry.name;
+      const file = path34.join(folder, entry.name), name = relative18 + entry.name;
       if (entry.name.toLowerCase() === ".git") {
-        if (relative15 || entry.name !== ".git") throw new Error("A nested Git repository or unexpected metadata name blocks discard: " + name);
+        if (relative18 || entry.name !== ".git") throw new Error("A nested Git repository or unexpected metadata name blocks discard: " + name);
         continue;
       }
-      const stat = await fs18.promises.lstat(file);
+      const stat = await fs28.promises.lstat(file);
       if (stat.isSymbolicLink()) throw new Error("A symbolic link or junction blocks discard: " + name);
       if (stat.isDirectory()) {
-        hash3.update(JSON.stringify([name + "/", stat.mode]));
+        hash4.update(JSON.stringify([name + "/", stat.mode]));
         await walk(file, name + "/");
       } else {
         await addFile(file, name);
@@ -14696,16 +17328,16 @@ async function folderSnapshot(root, gitDirectory) {
     }
   };
   await walk(root, "");
-  const index = path23.join(gitDirectory, "index");
-  if (exists2(index)) await addFile(index, "<worktree-index>");
-  return { treeHash: hash3.digest("hex"), fileCount };
+  const index = path34.join(gitDirectory, "index");
+  if (exists3(index)) await addFile(index, "<worktree-index>");
+  return { treeHash: hash4.digest("hex"), fileCount };
 }
 async function inspectBranch(proof, allowMissing = false) {
   const repo = directory2(proof.repository);
-  if (directory2(path23.resolve(repo, await readGit2(repo, ["rev-parse", "--git-common-dir"]))) !== proof.commonDirectory) throw new Error("Discard repository identity changed.");
+  if (directory2(path34.resolve(repo, await readGit2(repo, ["rev-parse", "--git-common-dir"]))) !== proof.commonDirectory) throw new Error("Discard repository identity changed.");
   await readGit2(repo, ["check-ref-format", refName(proof)]);
-  noLinks(path23.join(proof.commonDirectory, refName(proof)));
-  noLinks(path23.join(proof.commonDirectory, "packed-refs"));
+  noLinks(path34.join(proof.commonDirectory, refName(proof)));
+  noLinks(path34.join(proof.commonDirectory, "packed-refs"));
   if (/^(main|master|develop|dev|trunk)$/i.test(proof.branch)) throw new Error("Protected branches cannot be discarded.");
   let mainRef = "";
   try {
@@ -14717,7 +17349,7 @@ async function inspectBranch(proof, allowMissing = false) {
   const defaults = (await readGit2(repo, ["for-each-ref", "--format=%(symref)", "refs/remotes"])).split("\n");
   if (defaults.some((ref2) => ref2.replace(/^refs\/remotes\/[^/]+\//, "") === proof.branch)) throw new Error("A remote default branch cannot be discarded.");
   const users = (await registrations(repo)).filter((entry) => entry.branch === refName(proof));
-  if (users.some((entry) => !entry.worktree || path23.relative(entry.worktree, proof.directory) !== "")) throw new Error("Another worktree uses this branch. Close and review that worktree first.");
+  if (users.some((entry) => !entry.worktree || path34.relative(entry.worktree, proof.directory) !== "")) throw new Error("Another worktree uses this branch. Close and review that worktree first.");
   const refs = await readGit2(repo, ["for-each-ref", "--format=%(refname) %(objectname) %(symref)", refName(proof)]);
   const ref = refs.split("\n").map((line) => line.trim().split(" ")).find((fields2) => fields2[0] === refName(proof));
   if (!ref) {
@@ -14733,9 +17365,9 @@ async function inspectDiscardOutcome(proof) {
   noLinks(proof.directory);
   noLinks(proof.gitDirectory);
   const branchExists = await inspectBranch(proof, true), entries2 = await registrations(proof.repository);
-  const registered = entries2.some((entry) => entry.worktree && path23.relative(entry.worktree, proof.directory) === "");
-  if (!exists2(proof.directory) && !exists2(proof.gitDirectory) && !registered) return branchExists ? "branch-only" : "discarded";
-  if (branchExists && exists2(proof.directory) && exists2(proof.gitDirectory) && registered) {
+  const registered = entries2.some((entry) => entry.worktree && path34.relative(entry.worktree, proof.directory) === "");
+  if (!exists3(proof.directory) && !exists3(proof.gitDirectory) && !registered) return branchExists ? "branch-only" : "discarded";
+  if (branchExists && exists3(proof.directory) && exists3(proof.gitDirectory) && registered) {
     const page = { id: "inspection", name: "Inspection", objective: "", kind: "worktree", directory: proof.directory, repository: proof.repository, branch: proof.branch, taskIds: [], workflowIds: [] };
     const inspected = await inspectWorktreeRemoval(page, [], [], true);
     const { discard, ...original } = proof;
@@ -14777,8 +17409,8 @@ async function reviewWorkPageDiscard(page, protectedDirectories, pages, blockers
   } catch (e) {
     blockers.push(e instanceof Error ? e.message : String(e));
   }
-  const hash3 = (0, import_crypto15.createHash)("sha256").update(JSON.stringify([workPageRevision(page), proof, changes, commits, commitCount, stage])).digest("hex");
-  return { pageId: page.id, hash: hash3, blockers, changes, commits, fileCount, commitCount, stage, proof };
+  const hash4 = (0, import_crypto25.createHash)("sha256").update(JSON.stringify([workPageRevision(page), proof, changes, commits, commitCount, stage])).digest("hex");
+  return { pageId: page.id, hash: hash4, blockers, changes, commits, fileCount, commitCount, stage, proof };
 }
 async function removeDiscardedWorktree(page, proof, protectedDirectories, pages, assertOwned) {
   if (!proof.discard) throw new Error("Discard proof is missing.");
@@ -14792,7 +17424,7 @@ async function removeDiscardedWorktree(page, proof, protectedDirectories, pages,
   noLinks(proof.directory);
   noLinks(proof.gitDirectory);
   for (const [location, expected] of [[proof.directory, proof.directoryIdentity], [proof.gitDirectory, proof.gitIdentity]]) {
-    const s = fs18.lstatSync(location);
+    const s = fs28.lstatSync(location);
     if (`${s.dev}:${s.ino}:${s.birthtimeMs}` !== expected) throw new Error("Worktree folder identity changed before discard.");
   }
   await gitIn(proof.repository, ["worktree", "remove", "--force", "--", proof.directory]);
@@ -14807,10 +17439,11 @@ async function deleteDiscardedBranch(proof, assertOwned) {
 }
 
 // interactive-cli-task.ts
-var fs19 = __toESM(require("fs"));
-var path24 = __toESM(require("path"));
+var fs29 = __toESM(require("fs"));
+var path35 = __toESM(require("path"));
 
 // interactive-cli-profile.ts
+init_opencode_profile();
 function isInteractiveCliProvider(value2) {
   return INTERACTIVE_CLIS.some((cli) => cli.id === value2);
 }
@@ -14831,6 +17464,7 @@ function interactiveCliTaskArgs(provider, model, agent, instruction, reasoningEf
 }
 
 // interactive-cli-task.ts
+init_opencode_profile();
 function getCliTaskValidationError(task) {
   if (task.taskKind !== "cli") return task.cliProvider !== void 0 ? "cliProvider is only valid for taskKind cli." : null;
   if (!isInteractiveCliProvider(task.cliProvider)) return "CLI tasks require a known cliProvider: opencode, opencode2, codex, copilot, or claude.";
@@ -14851,7 +17485,7 @@ function prepareCliTask(task, settings, cwd, prompt, signal) {
   if (error) throw new Error(error);
   if (task.taskKind !== "cli") throw new Error("Expected an interactive CLI task.");
   if (signal == null ? void 0 : signal.aborted) throw new Error("CLI task cancelled before launch.");
-  if (!path24.isAbsolute(cwd) || !fs19.statSync(cwd).isDirectory()) throw new Error("CLI task requires an existing absolute project directory.");
+  if (!path35.isAbsolute(cwd) || !fs29.statSync(cwd).isDirectory()) throw new Error("CLI task requires an existing absolute project directory.");
   if (!prompt.trim()) throw new Error("CLI task prompt must be nonempty.");
   const cli = INTERACTIVE_CLIS.find((cli2) => cli2.id === task.cliProvider);
   const bin = resolveInteractiveCli(cli.id, settings[cli.pathKey]);
@@ -14878,7 +17512,7 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
   if ((_b = request2.signal) == null ? void 0 : _b.aborted) throw new Error("CLI task cancelled before launch.");
   const argsForPrompt = (instruction) => interactiveCliTaskArgs(request2.provider, request2.model, request2.agent, instruction, request2.reasoningEffort);
   if (process.platform === "win32") {
-    await new Promise((resolve19, reject) => openOpencodeCliLongPromptWindows(
+    await new Promise((resolve23, reject) => openOpencodeCliLongPromptWindows(
       request2.bin,
       request2.cwd,
       {},
@@ -14886,7 +17520,7 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
       request2.agent,
       request2.prompt,
       {
-        onLaunched: resolve19,
+        onLaunched: resolve23,
         onError: reject,
         promptArgs: argsForPrompt,
         signal: request2.signal,
@@ -14898,35 +17532,35 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
   if (!["linux", "darwin"].includes(process.platform)) throw new Error("Interactive CLI tasks require Windows, macOS or Linux.");
   if (process.platform === "linux" && !resolveLinuxTerminal(linuxTerminal)) throw new Error("No supported Linux terminal is available. Nothing was launched.");
   const directory3 = createAuxiliaryDirectory(request2.cwd, "interactive");
-  const promptFile = path24.join(directory3, "prompt.txt"), scriptFile = path24.join(directory3, "launch.sh");
+  const promptFile = path35.join(directory3, "prompt.txt"), scriptFile = path35.join(directory3, "launch.sh");
   let scriptWritten = false;
   const cleanupBeforeLaunch = () => {
-    for (const parent of [path24.dirname(path24.dirname(directory3)), path24.dirname(directory3), directory3]) {
-      const stat = fs19.lstatSync(parent);
+    for (const parent of [path35.dirname(path35.dirname(directory3)), path35.dirname(directory3), directory3]) {
+      const stat = fs29.lstatSync(parent);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("CLI auxiliary directory changed; input preserved.");
     }
-    if (scriptWritten) fs19.unlinkSync(scriptFile);
+    if (scriptWritten) fs29.unlinkSync(scriptFile);
     completeAuxiliaryDirectory(directory3, "interactive");
   };
   try {
-    fs19.writeFileSync(promptFile, request2.prompt, { encoding: "utf8", flag: "wx", mode: 384 });
-    const instruction = `Read ${path24.relative(request2.cwd, promptFile).split(path24.sep).join("/")} as UTF-8 and follow its instructions.`;
+    fs29.writeFileSync(promptFile, request2.prompt, { encoding: "utf8", flag: "wx", mode: 384 });
+    const instruction = `Read ${path35.relative(request2.cwd, promptFile).split(path35.sep).join("/")} as UTF-8 and follow its instructions.`;
     const q = shSingleQuoted;
     const command = [request2.bin, ...argsForPrompt(instruction)].map(q).join(" ");
     const script = [
       "#!/bin/sh",
       "cleanup() {",
       "  status=$?",
-      `  if [ -d ${q(directory3)} ] && [ ! -L ${q(directory3)} ] && [ ! -L ${q(path24.dirname(directory3))} ] && [ ! -L ${q(path24.dirname(path24.dirname(directory3)))} ]; then`,
+      `  if [ -d ${q(directory3)} ] && [ ! -L ${q(directory3)} ] && [ ! -L ${q(path35.dirname(directory3))} ] && [ ! -L ${q(path35.dirname(path35.dirname(directory3)))} ]; then`,
       `    rm -f -- ${q(promptFile)} ${q(scriptFile)}`,
-      `    printf '%s' ${q(auxiliaryCompletionRecord(directory3, "interactive"))} > ${q(path24.join(directory3, AUXILIARY_COMPLETION))}`,
+      `    printf '%s' ${q(auxiliaryCompletionRecord(directory3, "interactive"))} > ${q(path35.join(directory3, AUXILIARY_COMPLETION))}`,
       "  fi",
       '  exit "$status"',
       "}",
       "trap cleanup EXIT",
       command
     ].join("\n") + "\n";
-    fs19.writeFileSync(scriptFile, script, { encoding: "utf8", flag: "wx", mode: 448 });
+    fs29.writeFileSync(scriptFile, script, { encoding: "utf8", flag: "wx", mode: 448 });
     scriptWritten = true;
     if ((_c = request2.signal) == null ? void 0 : _c.aborted) {
       throw new Error("CLI task cancelled before launch.");
@@ -14935,7 +17569,7 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
     cleanupBeforeLaunch();
     throw error;
   }
-  await new Promise((resolve19, reject) => {
+  await new Promise((resolve23, reject) => {
     let acknowledged = false;
     const failed = (error) => {
       if (acknowledged) return;
@@ -14949,7 +17583,7 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
     try {
       openOpencodeCli("/bin/sh", request2.cwd, {}, [scriptFile], { linuxTerminal, onLaunched: () => {
         acknowledged = true;
-        resolve19();
+        resolve23();
       }, onError: failed });
     } catch (error) {
       failed(error);
@@ -14959,8 +17593,8 @@ async function launchExternalCliTask(request2, linuxTerminal, destination) {
 
 // integrated-terminal.ts
 var import_obsidian5 = require("obsidian");
-var fs22 = __toESM(require("fs"));
-var path29 = __toESM(require("path"));
+var fs32 = __toESM(require("fs"));
+var path40 = __toESM(require("path"));
 
 // terminal-pty.ts
 var import_node_crypto = require("node:crypto");
@@ -14968,11 +17602,11 @@ var import_node_fs = require("node:fs");
 var import_node_https = require("node:https");
 var import_node_module = require("node:module");
 var import_node_os = require("node:os");
-var path26 = __toESM(require("node:path"));
+var path37 = __toESM(require("node:path"));
 var import_node_zlib = require("node:zlib");
 
 // terminal-pty-posix.ts
-var path25 = __toESM(require("node:path"));
+var path36 = __toESM(require("node:path"));
 
 // terminal-pty.ts
 var TERMINAL_SUPPORT = Object.freeze({
@@ -15020,10 +17654,10 @@ async function directoryWithoutLink(directory3) {
 }
 async function supportRoot(pluginDirectory, create) {
   supportedHost();
-  if (!path26.isAbsolute(pluginDirectory)) throw new Error("Terminal PTY: pluginDirectory debe ser una ruta absoluta.");
+  if (!path37.isAbsolute(pluginDirectory)) throw new Error("Terminal PTY: pluginDirectory debe ser una ruta absoluta.");
   const plugin = await import_node_fs.promises.realpath(pluginDirectory);
   await directoryWithoutLink(plugin);
-  const root = path26.join(plugin, "terminal-support");
+  const root = path37.join(plugin, "terminal-support");
   if (create) await import_node_fs.promises.mkdir(root).catch((error) => {
     if (error.code !== "EEXIST") throw error;
   });
@@ -15038,7 +17672,7 @@ async function supportRoot(pluginDirectory, create) {
   return root;
 }
 function download() {
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve23, reject) => {
     const request2 = (0, import_node_https.get)(TERMINAL_SUPPORT.url, { headers: { "User-Agent": "AutoOC-terminal-support" } }, (response) => {
       if (response.statusCode !== 200) {
         response.resume();
@@ -15054,7 +17688,7 @@ function download() {
       });
       response.on("error", reject);
       response.on("aborted", () => reject(new Error("Terminal PTY: descarga interrumpida.")));
-      response.on("end", () => resolve19(Buffer.concat(chunks)));
+      response.on("end", () => resolve23(Buffer.concat(chunks)));
     });
     const timer = setTimeout(() => request2.destroy(new Error("Terminal PTY: timeout de descarga (120 s). Comprueba acceso HTTPS a registry.npmjs.org.")), 12e4);
     request2.on("error", reject);
@@ -15065,8 +17699,8 @@ async function contents(archive) {
   if (archive.length > MAX_DOWNLOAD || `sha512-${(0, import_node_crypto.createHash)("sha512").update(archive).digest("base64")}` !== TERMINAL_SUPPORT.integrity) {
     throw new Error("Terminal PTY: integridad SHA-512 del paquete incorrecta; no se ejecutara su contenido.");
   }
-  const tar = await new Promise((resolve19, reject) => {
-    (0, import_node_zlib.gunzip)(archive, { maxOutputLength: MAX_UNPACKED }, (error, data) => error ? reject(error) : resolve19(data));
+  const tar = await new Promise((resolve23, reject) => {
+    (0, import_node_zlib.gunzip)(archive, { maxOutputLength: MAX_UNPACKED }, (error, data) => error ? reject(error) : resolve23(data));
   });
   const result = /* @__PURE__ */ new Map();
   const field = (header, start, end) => header.subarray(start, end).toString("utf8").split("\0")[0];
@@ -15082,11 +17716,11 @@ async function contents(archive) {
     if (!/^[0-7]+$/.test(sizeText) || !/^[0-7]+$/.test(checksumText) || checksum !== parseInt(checksumText, 8) || header[156] !== 48 || field(header, 345, 500) || !name.startsWith("package/") || !/^package\/[a-zA-Z0-9_./-]+$/.test(name) || name.split("/").some((part) => !part || part === "." || part === "..") || offset + 512 + size > tar.length) {
       throw new Error("Terminal PTY: formato tar no admitido; no se extraeran enlaces ni rutas arbitrarias.");
     }
-    const relative15 = name.slice("package/".length);
-    const selected = process.platform === "linux" ? LINUX_FILES.includes(relative15) : relative15 === "package.json" || relative15 === "LICENSE" || relative15.startsWith("lib/") && relative15.endsWith(".js") && !relative15.endsWith(".test.js") || (process.platform === "darwin" ? DARWIN_FILES.includes(relative15) : relative15 === "deps/winpty/LICENSE" || relative15 === "prebuilds/win32-x64/conpty.node" || relative15 === "prebuilds/win32-x64/conpty_console_list.node" || relative15.startsWith("prebuilds/win32-x64/conpty/"));
+    const relative18 = name.slice("package/".length);
+    const selected = process.platform === "linux" ? LINUX_FILES.includes(relative18) : relative18 === "package.json" || relative18 === "LICENSE" || relative18.startsWith("lib/") && relative18.endsWith(".js") && !relative18.endsWith(".test.js") || (process.platform === "darwin" ? DARWIN_FILES.includes(relative18) : relative18 === "deps/winpty/LICENSE" || relative18 === "prebuilds/win32-x64/conpty.node" || relative18 === "prebuilds/win32-x64/conpty_console_list.node" || relative18.startsWith("prebuilds/win32-x64/conpty/"));
     if (selected) {
-      if (result.has(relative15)) throw new Error("Terminal PTY: entrada duplicada en tar.");
-      result.set(relative15, tar.subarray(offset + 512, offset + 512 + size));
+      if (result.has(relative18)) throw new Error("Terminal PTY: entrada duplicada en tar.");
+      result.set(relative18, tar.subarray(offset + 512, offset + 512 + size));
     }
     offset += 512 + Math.ceil(size / 512) * 512;
   }
@@ -15113,18 +17747,18 @@ async function readRegular(file, maxSize) {
 }
 async function verify(directory3) {
   await directoryWithoutLink(directory3);
-  const files2 = await contents(await readRegular(path26.join(directory3, ARCHIVE), MAX_DOWNLOAD));
+  const files2 = await contents(await readRegular(path37.join(directory3, ARCHIVE), MAX_DOWNLOAD));
   const directories = /* @__PURE__ */ new Set();
   for (const name of files2.keys()) {
-    let parent = path26.posix.dirname(name);
+    let parent = path37.posix.dirname(name);
     while (parent !== ".") {
       directories.add(parent);
-      parent = path26.posix.dirname(parent);
+      parent = path37.posix.dirname(parent);
     }
   }
-  async function walk(relative15) {
-    for (const entry of await import_node_fs.promises.readdir(path26.join(directory3, relative15), { withFileTypes: true })) {
-      const name = relative15 ? `${relative15}/${entry.name}` : entry.name;
+  async function walk(relative18) {
+    for (const entry of await import_node_fs.promises.readdir(path37.join(directory3, relative18), { withFileTypes: true })) {
+      const name = relative18 ? `${relative18}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) throw new Error(`Terminal PTY: enlace no admitido: ${name}`);
       if (entry.isDirectory() && directories.has(name)) await walk(name);
       else if (entry.isFile() && (files2.has(name) || name === ARCHIVE)) continue;
@@ -15133,16 +17767,16 @@ async function verify(directory3) {
   }
   await walk("");
   for (const [name, expected] of files2) {
-    const actual = await readRegular(path26.join(directory3, name), expected.length);
+    const actual = await readRegular(path37.join(directory3, name), expected.length);
     if (!actual.equals(expected)) throw new Error(`Terminal PTY: fichero alterado: ${name}. Restaura el soporte original y reinicia Obsidian.`);
-    if (process.platform === "darwin" && name.endsWith("/spawn-helper") && !((await import_node_fs.promises.lstat(path26.join(directory3, name))).mode & 73)) {
+    if (process.platform === "darwin" && name.endsWith("/spawn-helper") && !((await import_node_fs.promises.lstat(path37.join(directory3, name))).mode & 73)) {
       throw new Error(`Terminal PTY: falta permiso de ejecucion en ${name}. Revisa los permisos del soporte instalado.`);
     }
   }
 }
 async function installTerminalSupport(pluginDirectory) {
   const root = await supportRoot(pluginDirectory, true);
-  const target = path26.join(root, supportDirectory());
+  const target = path37.join(root, supportDirectory());
   try {
     await import_node_fs.promises.lstat(target);
     await verify(target);
@@ -15158,15 +17792,15 @@ async function installTerminalSupport(pluginDirectory) {
   }
   const archive = await download();
   const files2 = await contents(archive);
-  const staging = await import_node_fs.promises.mkdtemp(path26.join(root, ".install-"));
+  const staging = await import_node_fs.promises.mkdtemp(path37.join(root, ".install-"));
   try {
     for (const [name, data] of files2) {
-      const destination = path26.join(staging, name);
-      await import_node_fs.promises.mkdir(path26.dirname(destination), { recursive: true });
+      const destination = path37.join(staging, name);
+      await import_node_fs.promises.mkdir(path37.dirname(destination), { recursive: true });
       await import_node_fs.promises.writeFile(destination, data, { flag: "wx" });
       if (process.platform === "darwin" && name.endsWith("/spawn-helper")) await import_node_fs.promises.chmod(destination, 493);
     }
-    await import_node_fs.promises.writeFile(path26.join(staging, ARCHIVE), archive, { flag: "wx" });
+    await import_node_fs.promises.writeFile(path37.join(staging, ARCHIVE), archive, { flag: "wx" });
     await verify(staging);
     try {
       await import_node_fs.promises.rename(staging, target);
@@ -15180,7 +17814,7 @@ async function installTerminalSupport(pluginDirectory) {
 }
 async function verifyTerminalSupport(pluginDirectory) {
   const root = await supportRoot(pluginDirectory, false);
-  const directory3 = path26.join(root, supportDirectory());
+  const directory3 = path37.join(root, supportDirectory());
   try {
     await verify(directory3);
   } catch (error) {
@@ -15192,21 +17826,21 @@ async function verifyTerminalSupport(pluginDirectory) {
 // terminal-session.ts
 var import_child_process10 = require("child_process");
 var http = __toESM(require("http"));
-var path28 = __toESM(require("path"));
-var import_crypto16 = require("crypto");
+var path39 = __toESM(require("path"));
+var import_crypto26 = require("crypto");
 
 // terminal-environment.ts
-var path27 = __toESM(require("node:path"));
+var path38 = __toESM(require("node:path"));
 var os6 = __toESM(require("node:os"));
-var fs21 = __toESM(require("node:fs"));
+var fs31 = __toESM(require("node:fs"));
 function terminalEnvironment(file, original) {
   const env = { ...original };
   if (process.platform !== "darwin") return env;
-  const directories = (env.PATH || "").split(":").filter((entry) => path27.isAbsolute(entry));
-  if (path27.isAbsolute(file)) {
-    directories.push(path27.dirname(file));
+  const directories = (env.PATH || "").split(":").filter((entry) => path38.isAbsolute(entry));
+  if (path38.isAbsolute(file)) {
+    directories.push(path38.dirname(file));
     try {
-      directories.push(path27.dirname(fs21.realpathSync(file)));
+      directories.push(path38.dirname(fs31.realpathSync(file)));
     } catch (e) {
     }
   }
@@ -15214,11 +17848,11 @@ function terminalEnvironment(file, original) {
   directories.push(
     "/opt/homebrew/bin",
     "/usr/local/bin",
-    path27.join(home, ".local", "bin"),
-    path27.join(home, ".npm-global", "bin"),
-    path27.join(home, ".volta", "bin"),
-    path27.join(home, ".bun", "bin"),
-    path27.join(home, "bin"),
+    path38.join(home, ".local", "bin"),
+    path38.join(home, ".npm-global", "bin"),
+    path38.join(home, ".volta", "bin"),
+    path38.join(home, ".bun", "bin"),
+    path38.join(home, "bin"),
     "/usr/bin",
     "/bin",
     "/usr/sbin",
@@ -15232,11 +17866,11 @@ function terminalEnvironment(file, original) {
 async function createTerminalSession(config, signal) {
   if (signal == null ? void 0 : signal.aborted) throw new Error("Terminal opening was cancelled.");
   config = { ...config, options: { ...config.options, env: terminalEnvironment(config.file, config.options.env) } };
-  const token = (0, import_crypto16.randomBytes)(32).toString("hex");
+  const token = (0, import_crypto26.randomBytes)(32).toString("hex");
   const env = { ...process.env };
   if (process.platform === "darwin") env.PATH = config.options.env.PATH;
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = (0, import_child_process10.spawn)("node", [path28.join(config.pluginDirectory, "autooc-runtime.cjs"), "--autooc-terminal-host"], {
+  const child = (0, import_child_process10.spawn)("node", [path39.join(config.pluginDirectory, "autooc-runtime.cjs"), "--autooc-terminal-host"], {
     cwd: config.options.cwd,
     env,
     detached: true,
@@ -15251,7 +17885,7 @@ async function createTerminalSession(config, signal) {
     if (child.connected) child.send({ type: "cancel" }, () => {
     });
   };
-  const { port, pid } = await new Promise((resolve19, reject) => {
+  const { port, pid } = await new Promise((resolve23, reject) => {
     let settled = false;
     const timer2 = setTimeout(() => finish(new Error("Terminal host did not confirm startup. Do not retry until its state is checked.")), 15e3);
     const finish = (error, value2) => {
@@ -15263,7 +17897,7 @@ async function createTerminalSession(config, signal) {
       if (error) {
         if (child.connected) child.disconnect();
         reject(error);
-      } else resolve19(value2);
+      } else resolve23(value2);
     };
     const onMessage = (message) => {
       if ((message == null ? void 0 : message.type) === "ready" && Number.isInteger(message.port) && message.port > 0 && message.port <= 65535 && Number.isInteger(message.pid) && message.pid > 0) finish(void 0, message);
@@ -15279,7 +17913,7 @@ async function createTerminalSession(config, signal) {
     signal == null ? void 0 : signal.addEventListener("abort", cancel, { once: true });
     if (signal == null ? void 0 : signal.aborted) cancel();
   }).finally(() => signal == null ? void 0 : signal.removeEventListener("abort", cancel));
-  const call = (action2, body = {}) => new Promise((resolve19, reject) => {
+  const call = (action2, body = {}) => new Promise((resolve23, reject) => {
     const data = JSON.stringify(body);
     const request2 = http.request({
       hostname: "127.0.0.1",
@@ -15297,7 +17931,7 @@ async function createTerminalSession(config, signal) {
       response.on("end", () => {
         try {
           if (response.statusCode !== 200) throw new Error("Terminal operation was not confirmed");
-          resolve19(JSON.parse(output));
+          resolve23(JSON.parse(output));
         } catch (error) {
           reject(error);
         }
@@ -15388,7 +18022,7 @@ async function createTerminalSession(config, signal) {
           } catch (e) {
             if (detached) return;
           }
-          await new Promise((resolve19) => setTimeout(resolve19, 250));
+          await new Promise((resolve23) => setTimeout(resolve23, 250));
         }
         throw new Error("External terminal connection is unconfirmed. Keep Obsidian open and retry; no new agent was started.");
       })().finally(() => {
@@ -15405,7 +18039,7 @@ var TERMINAL_VIEW_TYPE = "auto-oc-terminals";
 function integratedCliCommand(bin, args = []) {
   if (process.platform !== "win32") return { file: bin, args: [...args] };
   if (/\.exe$/i.test(bin)) return { file: bin, args: [...args] };
-  const file = path29.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const file = path40.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const command = `& ${[bin, ...args].map(psSingleQuoted).join(" ")}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE } elseif (!$?) { exit 1 }`;
   return { file, args: ["-NoLogo", "-NoProfile", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")] };
 }
@@ -15418,10 +18052,10 @@ var CloseTerminalModal = class extends import_obsidian5.Modal {
   onOpen() {
     this.contentEl.createEl("h3", { text: "Stop terminal session?" });
     this.contentEl.createEl("p", { text: `${this.label} is still running. Closing it stops the terminal and may interrupt work. Changes already made by the CLI are not undone.` });
-    const actions = this.contentEl.createDiv("auto-oc-cli-modal-buttons");
-    const cancel = actions.createEl("button", { text: "Keep running" });
+    const actions2 = this.contentEl.createDiv("auto-oc-cli-modal-buttons");
+    const cancel = actions2.createEl("button", { text: "Keep running" });
     cancel.onclick = () => this.close();
-    actions.createEl("button", { text: "Stop and close", cls: "mod-warning" }).onclick = async () => {
+    actions2.createEl("button", { text: "Stop and close", cls: "mod-warning" }).onclick = async () => {
       await this.confirm();
       this.close();
     };
@@ -15457,7 +18091,7 @@ var IntegratedTerminals = class {
   pluginDirectory() {
     const base2 = this.host.app.vault.adapter.basePath;
     if (!base2 || !this.host.manifest.dir) throw new Error("AutoOC terminal installation directory is unavailable.");
-    return path29.resolve(base2, this.host.manifest.dir);
+    return path40.resolve(base2, this.host.manifest.dir);
   }
   async installSupport() {
     this.assertOpen();
@@ -15575,9 +18209,9 @@ var IntegratedTerminals = class {
       let args = [];
       if (request2) {
         auxiliaryDirectory = createAuxiliaryDirectory(cwd, "interactive");
-        const promptFile = path29.join(auxiliaryDirectory, "prompt.txt");
-        fs22.writeFileSync(promptFile, request2.prompt, { encoding: "utf8", flag: "wx", mode: 384 });
-        const relativePrompt = path29.relative(cwd, promptFile).split(path29.sep).join("/");
+        const promptFile = path40.join(auxiliaryDirectory, "prompt.txt");
+        fs32.writeFileSync(promptFile, request2.prompt, { encoding: "utf8", flag: "wx", mode: 384 });
+        const relativePrompt = path40.relative(cwd, promptFile).split(path40.sep).join("/");
         const instruction = `Read ${relativePrompt} as UTF-8 and follow its instructions.`;
         args = interactiveCliTaskArgs(provider, request2.model, request2.agent, instruction, request2.reasoningEffort);
       }
@@ -15683,8 +18317,8 @@ var IntegratedTerminals = class {
   changed(focus = false) {
     for (const listener of this.listeners) listener(focus);
   }
-  select(id2) {
-    this.activeId = id2;
+  select(id3) {
+    this.activeId = id3;
     this.changed(true);
   }
   pageSession(pageId) {
@@ -15711,9 +18345,9 @@ var IntegratedTerminals = class {
       new import_obsidian5.Notice("Terminal ended, but its folder reservation could not be saved. Review the page before starting new work.", 1e4);
     }));
   }
-  async detach(id2) {
+  async detach(id3) {
     this.assertOpen();
-    const session = this.sessions.find((item) => item.id === id2);
+    const session = this.sessions.find((item) => item.id === id3);
     if (!session || session.exited || session.closing || session.detaching) return;
     session.detaching = true;
     this.changed();
@@ -15726,16 +18360,16 @@ var IntegratedTerminals = class {
       this.changed();
     }
   }
-  async requestClose(id2) {
-    const session = this.sessions.find((item) => item.id === id2);
+  async requestClose(id3) {
+    const session = this.sessions.find((item) => item.id === id3);
     if (!session) return;
-    if (session.exited) await this.close(id2);
+    if (session.exited) await this.close(id3);
     else new CloseTerminalModal(this.host.app, session.label, async () => {
-      await this.close(id2);
+      await this.close(id3);
     }).open();
   }
-  close(id2) {
-    const index = this.sessions.findIndex((session2) => session2.id === id2);
+  close(id3) {
+    const index = this.sessions.findIndex((session2) => session2.id === id3);
     if (index < 0) return Promise.resolve(true);
     const session = this.sessions[index];
     if (session.closing) return session.closing;
@@ -15758,7 +18392,7 @@ var IntegratedTerminals = class {
       const currentIndex = this.sessions.indexOf(session);
       if (currentIndex < 0) return true;
       this.sessions.splice(currentIndex, 1);
-      if (this.activeId === id2) this.activeId = (_b = this.sessions[Math.min(currentIndex, this.sessions.length - 1)]) == null ? void 0 : _b.id;
+      if (this.activeId === id3) this.activeId = (_b = this.sessions[Math.min(currentIndex, this.sessions.length - 1)]) == null ? void 0 : _b.id;
       this.changed();
       return true;
     })().finally(() => {
@@ -15977,8 +18611,8 @@ ${entry.step.code || ""}`.toLowerCase();
 }
 
 // catalog-bulk.ts
-var import_crypto17 = require("crypto");
-var fingerprint = (item) => (0, import_crypto17.createHash)("sha256").update(JSON.stringify(item)).digest("hex");
+var import_crypto27 = require("crypto");
+var fingerprint = (item) => (0, import_crypto27.createHash)("sha256").update(JSON.stringify(item)).digest("hex");
 var list = (catalog, kind) => kind === "task" ? catalog.tasks : catalog.workflows;
 function captureBulkSelection(catalog, taskIds, workflowIds) {
   return ["task", "workflow"].flatMap((kind) => list(catalog, kind).filter((item) => (kind === "task" ? taskIds : workflowIds).has(item.id)).map((item) => ({ kind, id: item.id, name: item.name, fingerprint: fingerprint(item) })));
@@ -16108,16 +18742,16 @@ var BulkCatalogModal = class extends import_obsidian6.Modal {
         });
       });
       const suggestions = root.createDiv("auto-oc-area-suggestions");
-      const names2 = new Set([...this.host.settings.tasks, ...this.host.settings.workflows].map((item) => {
+      const names4 = new Set([...this.host.settings.tasks, ...this.host.settings.workflows].map((item) => {
         var _a;
         return (_a = item.area) == null ? void 0 : _a.trim();
       }).filter(Boolean));
-      for (const name of [...names2].sort()) suggestions.createEl("button", { text: name }).onclick = () => {
+      for (const name of [...names4].sort()) suggestions.createEl("button", { text: name }).onclick = () => {
         area = name;
         input.value = area;
       };
     }
-    const issues = bulkSelectionIssues(this.host.settings, this.selectedItems, this.action, (kind, id2) => this.host.getDefinitionStartState(kind, id2));
+    const issues = bulkSelectionIssues(this.host.settings, this.selectedItems, this.action, (kind, id3) => this.host.getDefinitionStartState(kind, id3));
     const feedback = root.createDiv("auto-oc-bulk-feedback");
     feedback.setAttr("role", "alert");
     for (const issue of issues) feedback.createEl("p", { text: issue });
@@ -16156,7 +18790,7 @@ var BulkCatalogModal = class extends import_obsidian6.Modal {
 var import_obsidian7 = require("obsidian");
 
 // ai-draft.ts
-var import_crypto18 = require("crypto");
+var import_crypto28 = require("crypto");
 function buildDraftPrompt(guide, kind, goal, engine, version) {
   if (!goal.trim()) throw new Error("Describe what you want to achieve first.");
   if (goal.length > 2e4) throw new Error("Please keep the description under 20,000 characters.");
@@ -16210,7 +18844,7 @@ function codeFields(value2) {
 }
 function base(value2) {
   return {
-    id: (0, import_crypto18.randomUUID)(),
+    id: (0, import_crypto28.randomUUID)(),
     name: required(value2.name, "Name"),
     area: optional(value2.area, "Area") || "",
     scheduleType: "manual",
@@ -16271,9 +18905,9 @@ function parseGeneratedDraft(text3, kind, defaults) {
   if (!Array.isArray(w.steps) || w.steps.length < 2 || w.steps.length > 30) throw new Error("A workflow draft needs 2 to 30 steps.");
   const stepIds = /* @__PURE__ */ new Map();
   for (const raw of w.steps) {
-    const id2 = required(object2(raw, "Step").id, "Step id");
-    if (stepIds.has(id2)) throw new Error("The draft contains duplicate steps.");
-    stepIds.set(id2, (0, import_crypto18.randomUUID)());
+    const id3 = required(object2(raw, "Step").id, "Step id");
+    if (stepIds.has(id3)) throw new Error("The draft contains duplicate steps.");
+    stepIds.set(id3, (0, import_crypto28.randomUUID)());
   }
   const referenced = /* @__PURE__ */ new Set();
   const steps = w.steps.map((raw, index) => {
@@ -16281,10 +18915,10 @@ function parseGeneratedDraft(text3, kind, defaults) {
     if (!["task", "code", "delay"].includes(stepKind)) throw new Error("Unsupported workflow step type.");
     const step = { id: stepIds.get(s.id), stepKind, name: optional(s.name, "Step name"), area: optional(s.area, "Step area") || "", transitions: [] };
     if (stepKind === "task") {
-      const ref = required(s.taskExportId, "Task reference"), id2 = taskIds.get(ref);
-      if (!id2) throw new Error("A workflow step refers to a missing task.");
-      step.taskId = id2;
-      referenced.add(id2);
+      const ref = required(s.taskExportId, "Task reference"), id3 = taskIds.get(ref);
+      if (!id3) throw new Error("A workflow step refers to a missing task.");
+      step.taskId = id3;
+      referenced.add(id3);
     } else if (stepKind === "code") Object.assign(step, codeFields(s));
     else {
       if (typeof s.delayValue !== "number" || !Number.isFinite(s.delayValue) || s.delayValue < 0) throw new Error("Invalid delay duration.");
@@ -16317,7 +18951,7 @@ async function saveGeneratedDefinition(catalog, drafts, workflow, save) {
   const existing = new Set(catalog.tasks.map((t) => t.id));
   if (additions.some((t) => existing.has(t.id)) || workflow && catalog.workflows.some((w) => w.id === workflow.id)) throw new Error("The draft identity conflicts with the catalog. Generate a new draft.");
   const available = /* @__PURE__ */ new Set([...existing, ...additions.map((t) => t.id)]);
-  if ([...referenced].some((id2) => !available.has(id2))) throw new Error("A referenced task is no longer available. Review the steps before saving.");
+  if ([...referenced].some((id3) => !available.has(id3))) throw new Error("A referenced task is no longer available. Review the steps before saving.");
   catalog.tasks.push(...additions);
   if (workflow) catalog.workflows.push(workflow);
   try {
@@ -16412,8 +19046,8 @@ var AiDraftModal = class extends import_obsidian7.Modal {
     const preview = this.contentEl.createDiv("auto-oc-ai-draft-preview");
     let generateButton, cancelButton;
     let result;
-    const actions = new import_obsidian7.Setting(this.contentEl);
-    actions.addButton((button) => {
+    const actions2 = new import_obsidian7.Setting(this.contentEl);
+    actions2.addButton((button) => {
       generateButton = button.buttonEl;
       button.setButtonText("Generate draft").setCta().onClick(async () => {
         var _a, _b;
@@ -16464,7 +19098,7 @@ Check the selected engine's installation, sign-in and model, or adjust the objec
         }
       });
     });
-    actions.addButton((button) => {
+    actions2.addButton((button) => {
       cancelButton = button.buttonEl;
       button.setButtonText("Cancel").onClick(() => {
         if (!this.controller) {
@@ -16502,40 +19136,40 @@ Check the selected engine's installation, sign-in and model, or adjust the objec
 
 // ai-draft-runner.ts
 var import_child_process12 = require("child_process");
-var fs24 = __toESM(require("fs"));
+var fs34 = __toESM(require("fs"));
 var os8 = __toESM(require("os"));
-var path31 = __toESM(require("path"));
+var path42 = __toESM(require("path"));
 
 // copilot-client.ts
 var import_child_process11 = require("child_process");
-var fs23 = __toESM(require("fs"));
+var fs33 = __toESM(require("fs"));
 var os7 = __toESM(require("os"));
-var path30 = __toESM(require("path"));
+var path41 = __toESM(require("path"));
 function resolveCopilotBin(configured = "copilot") {
   const value2 = configured.trim() || "copilot";
   const nativeFromShim = (shim) => {
-    const npmRoot = path30.join(path30.dirname(shim), "node_modules", "@github");
+    const npmRoot = path41.join(path41.dirname(shim), "node_modules", "@github");
     const packageName = `copilot-${process.platform}-${process.arch}`;
     const executable2 = process.platform === "win32" ? "copilot.exe" : "copilot";
     return [
-      path30.join(npmRoot, "copilot", "node_modules", "@github", packageName, executable2),
-      path30.join(npmRoot, packageName, executable2)
-    ].find((candidate) => fs23.existsSync(candidate));
+      path41.join(npmRoot, "copilot", "node_modules", "@github", packageName, executable2),
+      path41.join(npmRoot, packageName, executable2)
+    ].find((candidate) => fs33.existsSync(candidate));
   };
   if (value2 !== "copilot") {
     return /\.(cmd|bat|ps1)$/i.test(value2) ? nativeFromShim(value2) || value2 : value2;
   }
   const home = os7.homedir();
   const dirs = [
-    ...(process.env.PATH || "").split(path30.delimiter),
-    path30.join(home, ".local", "bin"),
-    path30.join(home, ".npm-global", "bin"),
-    ...process.platform === "win32" ? [path30.join(process.env.APPDATA || path30.join(home, "AppData", "Roaming"), "npm")] : ["/opt/homebrew/bin", "/usr/local/bin"]
+    ...(process.env.PATH || "").split(path41.delimiter),
+    path41.join(home, ".local", "bin"),
+    path41.join(home, ".npm-global", "bin"),
+    ...process.platform === "win32" ? [path41.join(process.env.APPDATA || path41.join(home, "AppData", "Roaming"), "npm")] : ["/opt/homebrew/bin", "/usr/local/bin"]
   ];
-  for (const dir of dirs.filter(Boolean)) {
+  for (const dir2 of dirs.filter(Boolean)) {
     for (const extension of process.platform === "win32" ? [".exe", ".cmd", ".ps1"] : [""]) {
-      const candidate = path30.join(dir.replace(/^"|"$/g, ""), `copilot${extension}`);
-      if (fs23.existsSync(candidate)) return nativeFromShim(candidate) || candidate;
+      const candidate = path41.join(dir2.replace(/^"|"$/g, ""), `copilot${extension}`);
+      if (fs33.existsSync(candidate)) return nativeFromShim(candidate) || candidate;
     }
   }
   return value2;
@@ -16565,7 +19199,7 @@ var CopilotCliClient = class {
     if (process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(this.bin)) {
       return Promise.reject(new Error("Select the native copilot.exe executable, or reinstall @github/copilot with optional dependencies enabled."));
     }
-    return new Promise((resolve19) => {
+    return new Promise((resolve23) => {
       let output = "";
       let error = "";
       let settled = false;
@@ -16578,20 +19212,20 @@ var CopilotCliClient = class {
         if (timer) clearTimeout(timer);
         if (promptDir) {
           try {
-            fs23.unlinkSync(path30.join(promptDir, "task.txt"));
-            fs23.rmdirSync(promptDir);
+            fs33.unlinkSync(path41.join(promptDir, "task.txt"));
+            fs33.rmdirSync(promptDir);
           } catch (e) {
           }
         }
-        resolve19(result);
+        resolve23(result);
       };
       this.finish = finish;
       try {
         let args;
         if (prompt.length > 12e3) {
-          promptDir = fs23.mkdtempSync(path30.join(os7.tmpdir(), "autooc-copilot-"));
-          const promptFile = path30.join(promptDir, "task.txt");
-          fs23.writeFileSync(promptFile, prompt, { encoding: "utf8", mode: 384 });
+          promptDir = fs33.mkdtempSync(path41.join(os7.tmpdir(), "autooc-copilot-"));
+          const promptFile = path41.join(promptDir, "task.txt");
+          fs33.writeFileSync(promptFile, prompt, { encoding: "utf8", mode: 384 });
           args = buildCopilotArgs(`Read the UTF-8 file ${JSON.stringify(promptFile)} and carry out the complete task instructions it contains.`, options);
           args.push("--add-dir", promptDir);
         } else {
@@ -16662,7 +19296,7 @@ var CopilotCliClient = class {
   }
 };
 function checkCopilotInstallation(bin, cwd) {
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve23, reject) => {
     const child = (0, import_child_process11.spawn)(bin, ["--version"], { cwd, windowsHide: true, shell: false, stdio: "pipe" });
     let output = "";
     const timer = setTimeout(() => {
@@ -16683,7 +19317,7 @@ function checkCopilotInstallation(bin, cwd) {
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      if (code === 0) resolve19(output.trim());
+      if (code === 0) resolve23(output.trim());
       else reject(new Error(output.trim() || `Copilot exited with code ${code}.`));
     });
     child.stdin.end();
@@ -16714,7 +19348,7 @@ function kill(child) {
 }
 async function generateDraftText(request2, signal, timeoutMs = 18e4) {
   if (signal.aborted) throw new Error("Generation cancelled.");
-  const folder = fs24.mkdtempSync(path31.join(os8.tmpdir(), "autooc-draft-"));
+  const folder = fs34.mkdtempSync(path42.join(os8.tmpdir(), "autooc-draft-"));
   let dispose = () => {
   };
   let rejectStopped = () => {
@@ -16757,16 +19391,16 @@ async function generateDraftText(request2, signal, timeoutMs = 18e4) {
     const v2 = request2.engine === "opencode2";
     let bin = resolveOpencodeBin((v2 ? request2.opencode2Path : request2.opencodePath) || "opencode");
     if (process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(bin)) {
-      const npmRoot = path31.join(path31.dirname(bin), "node_modules");
+      const npmRoot = path42.join(path42.dirname(bin), "node_modules");
       const candidates = v2 ? [
-        path31.join(npmRoot, "@opencode", "cli", "bin", "opencode.exe"),
-        path31.join(npmRoot, "@opencode", "cli", "node_modules", "@opencode", `cli-windows-${process.arch}`, "bin", "opencode.exe"),
-        path31.join(npmRoot, "@opencode", `cli-windows-${process.arch}`, "bin", "opencode.exe")
+        path42.join(npmRoot, "@opencode", "cli", "bin", "opencode.exe"),
+        path42.join(npmRoot, "@opencode", "cli", "node_modules", "@opencode", `cli-windows-${process.arch}`, "bin", "opencode.exe"),
+        path42.join(npmRoot, "@opencode", `cli-windows-${process.arch}`, "bin", "opencode.exe")
       ] : ["-baseline", ""].flatMap((suffix) => [
-        path31.join(npmRoot, "opencode-ai", "node_modules", `opencode-windows-${process.arch}${suffix}`, "bin", "opencode.exe"),
-        path31.join(npmRoot, `opencode-windows-${process.arch}${suffix}`, "bin", "opencode.exe")
+        path42.join(npmRoot, "opencode-ai", "node_modules", `opencode-windows-${process.arch}${suffix}`, "bin", "opencode.exe"),
+        path42.join(npmRoot, `opencode-windows-${process.arch}${suffix}`, "bin", "opencode.exe")
       ]);
-      const native = candidates.find((candidate) => fs24.existsSync(candidate));
+      const native = candidates.find((candidate) => fs34.existsSync(candidate));
       if (!native) throw new Error("Select the native OpenCode .exe in AutoOC settings, or reinstall its CLI.");
       bin = native;
     }
@@ -16822,7 +19456,7 @@ async function generateDraftText(request2, signal, timeoutMs = 18e4) {
         stop(`${failure}. ${hint}`);
       }
     });
-    return new Promise((resolve19, reject) => {
+    return new Promise((resolve23, reject) => {
       child.on("error", reject);
       child.stdin.on("error", reject);
       child.on("close", (code) => {
@@ -16835,7 +19469,7 @@ async function generateDraftText(request2, signal, timeoutMs = 18e4) {
           const events = stdout.split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
           const failure = events.find((event) => event.type === "error");
           if (failure) throw new Error(((_b = (_a = failure.error) == null ? void 0 : _a.data) == null ? void 0 : _b.message) || ((_c = failure.error) == null ? void 0 : _c.message) || "OpenCode returned an error.");
-          resolve19(events.filter((event) => event.type === "text").map((event) => {
+          resolve23(events.filter((event) => event.type === "text").map((event) => {
             var _a2;
             return ((_a2 = event.part) == null ? void 0 : _a2.text) || "";
           }).join(""));
@@ -16853,28 +19487,33 @@ async function generateDraftText(request2, signal, timeoutMs = 18e4) {
     signal.removeEventListener("abort", abort);
     dispose();
     try {
-      await fs24.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await fs34.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch (e) {
     }
   }
 }
 
+// main.ts
+init_catalog_transaction();
+
 // workflow-sharing-service.ts
-var import_crypto20 = require("crypto");
+var import_crypto30 = require("crypto");
 var import_fs2 = require("fs");
-var path33 = __toESM(require("path"));
+var path44 = __toESM(require("path"));
 
 // workflow-sharing.ts
-var import_crypto19 = require("crypto");
+var import_crypto29 = require("crypto");
 var import_fs = require("fs");
-var path32 = __toESM(require("path"));
+var path43 = __toESM(require("path"));
+init_workflow_nesting();
+init_workflow_routing();
 function shareSummary(v) {
   const { payload, ...metadata } = v;
   return { ...metadata, tasks: payload.tasks.map((t) => ({ id: t.id, name: t.name })), workflows: payload.workflows.map((w) => ({ id: w.id, name: w.name })) };
 }
 var uuid2 = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-var digest2 = /^[a-f0-9]{64}$/;
-var MAX_BYTES = 16 * 1024 * 1024;
+var digest3 = /^[a-f0-9]{64}$/;
+var MAX_BYTES2 = 16 * 1024 * 1024;
 var TASK_FIELDS = "name area taskKind cliProvider prompt code codeLang codeInputVar codeOutputVar codeAllowVault codeAllowFiles codeAllowTerminal copilotAllowAllTools requiresAutoOCSecrets useRalphLoop interactiveTerminal concurrency".split(" ");
 var WORKFLOW_FIELDS = "name area description handoffBranch handoffOutput concurrency requiresAutoOCSecrets".split(" ");
 var STEP_FIELDS = "id name area stepKind taskId workflowId transitionMode evaluatePrompt forceContinue delayValue delayUnit code codeLang codeInputVar codeOutputVar codeAllowVault codeAllowFiles codeAllowTerminal requiresAutoOCSecrets disabled position".split(" ");
@@ -16885,12 +19524,12 @@ function canonical2(v) {
   return Array.isArray(v) ? v.map(canonical2) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== void 0).map((k) => [k, canonical2(v[k])])) : v;
 }
 function shareHash(v) {
-  return (0, import_crypto19.createHash)("sha256").update(JSON.stringify(canonical2(v))).digest("hex");
+  return (0, import_crypto29.createHash)("sha256").update(JSON.stringify(canonical2(v))).digest("hex");
 }
 function pick(v, fields2) {
   return Object.fromEntries(fields2.filter((k) => v[k] !== void 0).map((k) => [k, clone(v[k])]));
 }
-function id(v) {
+function id2(v) {
   if (!uuid2.test(v)) throw new Error("Invalid shared identity");
   return v;
 }
@@ -16898,16 +19537,16 @@ function boundedText(v, label, max = 200) {
   if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`Invalid ${label}`);
   return v;
 }
-var shareKey = (kind, identity2) => `${kind}:${identity2}`;
+var shareKey = (kind, identity3) => `${kind}:${identity3}`;
 var entries = (p) => [...p.tasks.map((item) => ({ kind: "task", item })), ...p.workflows.map((item) => ({ kind: "workflow", item }))];
 var list2 = (c, k) => k === "task" ? c.tasks : c.workflows;
-function unique(c, k, identity2) {
-  const found = list2(c, k).filter((i) => i.id === identity2);
-  if (found.length !== 1) throw new Error(`Missing or ambiguous ${k}: ${identity2}`);
+function unique(c, k, identity3) {
+  const found = list2(c, k).filter((i) => i.id === identity3);
+  if (found.length !== 1) throw new Error(`Missing or ambiguous ${k}: ${identity3}`);
   return found[0];
 }
-function portableItem(item, kind, identity2 = item.id, refs = {}) {
-  const result = { id: identity2, ...pick(item, kind === "task" ? TASK_FIELDS : WORKFLOW_FIELDS) };
+function portableItem(item, kind, identity3 = item.id, refs = {}) {
+  const result = { id: identity3, ...pick(item, kind === "task" ? TASK_FIELDS : WORKFLOW_FIELDS) };
   if (kind === "task") result.taskKind || (result.taskKind = "opencode");
   else result.steps = (item.steps || []).map((step) => {
     const out = pick(step, STEP_FIELDS);
@@ -16945,7 +19584,7 @@ function validateSharePayload(payload) {
       }
     }
   }
-  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_BYTES - 65536) throw new Error("Shared collection exceeds 16 MiB; split the collection");
+  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_BYTES2 - 65536) throw new Error("Shared collection exceeds 16 MiB; split the collection");
 }
 function captureSharePayload(catalog, workflowIds, taskIds, binding) {
   const workflows = /* @__PURE__ */ new Map(), tasks = new Set(taskIds);
@@ -16957,7 +19596,7 @@ function captureSharePayload(catalog, workflowIds, taskIds, binding) {
   const selected = [...Array.from(tasks).map((tid) => ({ kind: "task", item: unique(catalog, "task", tid) })), ...Array.from(workflows.values()).map((item) => ({ kind: "workflow", item }))];
   const map = {}, reverse = {};
   for (const { kind, item } of selected) {
-    const key = Object.keys((binding == null ? void 0 : binding.map) || {}).find((k) => k.startsWith(kind + ":") && binding.map[k] === item.id) || shareKey(kind, (0, import_crypto19.randomUUID)());
+    const key = Object.keys((binding == null ? void 0 : binding.map) || {}).find((k) => k.startsWith(kind + ":") && binding.map[k] === item.id) || shareKey(kind, (0, import_crypto29.randomUUID)());
     map[key] = item.id;
     reverse[shareKey(kind, item.id)] = key.slice(kind.length + 1);
   }
@@ -16995,11 +19634,11 @@ function projectAdvertisement(catalog) {
   }) };
 }
 function revisionHash(v) {
-  const { hash: hash3, ...rest } = v;
+  const { hash: hash4, ...rest } = v;
   return shareHash(rest);
 }
 function validateRevision(v, libraryId, bundleId, revision) {
-  if ((v == null ? void 0 : v.schema) !== 1 || v.libraryId !== libraryId || !uuid2.test(v.bundleId) || bundleId && v.bundleId !== bundleId || !Number.isSafeInteger(v.revision) || v.revision < 1 || revision && v.revision !== revision || !uuid2.test(v.publisher) || !(v.parent === null || digest2.test(v.parent)) || v.hash !== revisionHash(v)) throw new Error("Invalid or changed shared version");
+  if ((v == null ? void 0 : v.schema) !== 1 || v.libraryId !== libraryId || !uuid2.test(v.bundleId) || bundleId && v.bundleId !== bundleId || !Number.isSafeInteger(v.revision) || v.revision < 1 || revision && v.revision !== revision || !uuid2.test(v.publisher) || !(v.parent === null || digest3.test(v.parent)) || v.hash !== revisionHash(v)) throw new Error("Invalid or changed shared version");
   boundedText(v.name, "collection name");
   boundedText(v.note, "release note", 2e3);
   validateSharePayload(v.payload);
@@ -17010,14 +19649,14 @@ var ShareStore = class _ShareStore {
     this.libraryId = libraryId;
   }
   static async connect(directory3, expectedId) {
-    if (!path32.isAbsolute(directory3) || directory3.includes("\0")) throw new Error("Choose an absolute shared folder");
+    if (!path43.isAbsolute(directory3) || directory3.includes("\0")) throw new Error("Choose an absolute shared folder");
     if (!expectedId) await import_fs.promises.mkdir(directory3, { recursive: true });
     const stat = await import_fs.promises.lstat(directory3);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Shared folder must be a real directory");
-    const root = await import_fs.promises.realpath(directory3), file = path32.join(root, "autooc-library.json");
+    const root = await import_fs.promises.realpath(directory3), file = path43.join(root, "autooc-library.json");
     if (!expectedId) {
       try {
-        await import_fs.promises.writeFile(file, JSON.stringify({ schema: 1, id: (0, import_crypto19.randomUUID)() }), { flag: "wx", mode: 384 });
+        await import_fs.promises.writeFile(file, JSON.stringify({ schema: 1, id: (0, import_crypto29.randomUUID)() }), { flag: "wx", mode: 384 });
       } catch (e) {
         if (e.code !== "EEXIST") throw e;
       }
@@ -17030,9 +19669,9 @@ var ShareStore = class _ShareStore {
     const handle = await import_fs.promises.open(file, "r");
     try {
       const s = await handle.stat(), l = await import_fs.promises.lstat(file);
-      if (!s.isFile() || l.isSymbolicLink() || s.nlink !== 1 || s.size > MAX_BYTES) throw new Error("Unsafe or oversized shared file");
+      if (!s.isFile() || l.isSymbolicLink() || s.nlink !== 1 || s.size > MAX_BYTES2) throw new Error("Unsafe or oversized shared file");
       const bytes = await handle.readFile();
-      if (bytes.length > MAX_BYTES) throw new Error("Shared file exceeds 16 MiB");
+      if (bytes.length > MAX_BYTES2) throw new Error("Shared file exceeds 16 MiB");
       return JSON.parse(bytes.toString("utf8"));
     } finally {
       await handle.close();
@@ -17040,24 +19679,24 @@ var ShareStore = class _ShareStore {
   }
   async check() {
     const s = await import_fs.promises.lstat(this.directory);
-    if (!s.isDirectory() || s.isSymbolicLink() || (await _ShareStore.read(path32.join(this.directory, "autooc-library.json"))).id !== this.libraryId) throw new Error("Shared library identity changed");
+    if (!s.isDirectory() || s.isSymbolicLink() || (await _ShareStore.read(path43.join(this.directory, "autooc-library.json"))).id !== this.libraryId) throw new Error("Shared library identity changed");
   }
   async folder(name) {
     await this.check();
-    const dir = path32.join(this.directory, name);
+    const dir2 = path43.join(this.directory, name);
     try {
-      await import_fs.promises.mkdir(dir);
+      await import_fs.promises.mkdir(dir2);
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
     }
-    const s = await import_fs.promises.lstat(dir);
+    const s = await import_fs.promises.lstat(dir2);
     if (!s.isDirectory() || s.isSymbolicLink()) throw new Error("Unsafe shared directory");
-    return dir;
+    return dir2;
   }
   async replace(folder, name, value2) {
-    const dir = await this.folder(folder), target = path32.join(dir, name), temp = path32.join(dir, (0, import_crypto19.randomUUID)() + ".tmp");
+    const dir2 = await this.folder(folder), target = path43.join(dir2, name), temp = path43.join(dir2, (0, import_crypto29.randomUUID)() + ".tmp");
     const bytes = JSON.stringify(value2);
-    if (Buffer.byteLength(bytes) > MAX_BYTES) throw new Error("Shared record exceeds 16 MiB");
+    if (Buffer.byteLength(bytes) > MAX_BYTES2) throw new Error("Shared record exceeds 16 MiB");
     const h = await import_fs.promises.open(temp, "wx", 384);
     try {
       await h.writeFile(bytes);
@@ -17074,51 +19713,51 @@ var ShareStore = class _ShareStore {
     }
   }
   async readRecord(folder, name) {
-    const dir = await this.folder(folder);
+    const dir2 = await this.folder(folder);
     try {
-      return await _ShareStore.read(path32.join(dir, name));
+      return await _ShareStore.read(path43.join(dir2, name));
     } catch (e) {
       if (e.code === "ENOENT") return void 0;
       throw e;
     }
   }
   async records(folder) {
-    const dir = await this.folder(folder), names2 = (await import_fs.promises.readdir(dir)).filter((n) => n.endsWith(".json"));
-    if (names2.length > 2e3) throw new Error("Shared folder needs archival (more than 2000 records)");
+    const dir2 = await this.folder(folder), names4 = (await import_fs.promises.readdir(dir2)).filter((n) => n.endsWith(".json"));
+    if (names4.length > 2e3) throw new Error("Shared folder needs archival (more than 2000 records)");
     const result = [];
-    for (const n of names2) {
+    for (const n of names4) {
       if (!/^[a-f0-9-]+\.json$/.test(n)) throw new Error("Invalid shared record name");
-      result.push(await _ShareStore.read(path32.join(dir, n)));
+      result.push(await _ShareStore.read(path43.join(dir2, n)));
     }
     return result;
   }
   async heads() {
     const values = await this.records("heads");
-    for (const v of values) if (v.schema !== 1 || v.libraryId !== this.libraryId || !uuid2.test(v.bundleId) || !digest2.test(v.hash) || !Number.isSafeInteger(v.revision) || v.revision < 1 || typeof v.name !== "string" || typeof v.note !== "string" || ![v.tasks, v.workflows].every((items) => Array.isArray(items) && items.length <= 1e3 && items.every((i) => uuid2.test(i.id) && typeof i.name === "string"))) throw new Error("Invalid shared collection index");
+    for (const v of values) if (v.schema !== 1 || v.libraryId !== this.libraryId || !uuid2.test(v.bundleId) || !digest3.test(v.hash) || !Number.isSafeInteger(v.revision) || v.revision < 1 || typeof v.name !== "string" || typeof v.note !== "string" || ![v.tasks, v.workflows].every((items) => Array.isArray(items) && items.length <= 1e3 && items.every((i) => uuid2.test(i.id) && typeof i.name === "string"))) throw new Error("Invalid shared collection index");
     return values;
   }
   async latest(bundleId) {
-    id(bundleId);
+    id2(bundleId);
     const head = (await this.heads()).find((v) => v.bundleId === bundleId);
     return head ? this.version(bundleId, head.revision, head.hash) : void 0;
   }
-  async version(bundleId, revision, hash3) {
-    id(bundleId);
-    if (!Number.isSafeInteger(revision) || revision < 1 || !digest2.test(hash3)) throw new Error("Invalid shared version selector");
+  async version(bundleId, revision, hash4) {
+    id2(bundleId);
+    if (!Number.isSafeInteger(revision) || revision < 1 || !digest3.test(hash4)) throw new Error("Invalid shared version selector");
     const v = await this.readRecord("versions", `${bundleId}-${revision}.json`);
     if (!v) throw new Error("Shared version is missing");
     validateRevision(v, this.libraryId, bundleId, revision);
-    if (v.hash !== hash3) throw new Error("Shared version changed");
+    if (v.hash !== hash4) throw new Error("Shared version changed");
     return v;
   }
   async publish(input) {
-    id(input.bundleId);
-    id(input.publisher);
+    id2(input.bundleId);
+    id2(input.publisher);
     validateSharePayload(input.payload);
     boundedText(input.name, "collection name");
     boundedText(input.note, "release note", 2e3);
     await this.check();
-    const lock = path32.join(this.directory, "publish.lock");
+    const lock = path43.join(this.directory, "publish.lock");
     try {
       await import_fs.promises.mkdir(lock);
     } catch (e) {
@@ -17139,7 +19778,7 @@ var ShareStore = class _ShareStore {
     }
   }
   async advertise(project) {
-    id(project.projectId);
+    id2(project.projectId);
     if (project.libraryId !== this.libraryId) throw new Error("Wrong project library");
     await this.replace("projects", project.projectId + ".json", project);
   }
@@ -17149,30 +19788,30 @@ var ShareStore = class _ShareStore {
     return values;
   }
   async send(input) {
-    id(input.source);
-    id(input.target);
-    id(input.bundleId);
-    if (!digest2.test(input.expectedLocalHash) || typeof input.replaceLocal !== "boolean") throw new Error("Review the target's current definitions before distribution");
+    id2(input.source);
+    id2(input.target);
+    id2(input.bundleId);
+    if (!digest3.test(input.expectedLocalHash) || typeof input.replaceLocal !== "boolean") throw new Error("Review the target's current definitions before distribution");
     await this.version(input.bundleId, input.revision, input.hash);
     const project = (await this.projects()).find((p) => p.projectId === input.target), binding = project == null ? void 0 : project.bindings.find((b) => b.bundleId === input.bundleId);
     if (!(project == null ? void 0 : project.allowPush) || !binding || binding.localHash !== input.expectedLocalHash) throw new Error("Target is not linked, does not allow distribution, or changed; refresh it first");
     if (binding.modified && !input.replaceLocal) throw new Error("Target has local changes; explicitly select replacement");
-    const d = { ...input, schema: 1, libraryId: this.libraryId, id: (0, import_crypto19.randomUUID)(), createdAt: (/* @__PURE__ */ new Date()).toISOString() };
+    const d = { ...input, schema: 1, libraryId: this.libraryId, id: (0, import_crypto29.randomUUID)(), createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     await this.replace("deliveries", d.id + ".json", d);
     return d;
   }
   async deliveries(target) {
     const values = await this.records("deliveries");
-    for (const d of values) if (d.schema !== 1 || d.libraryId !== this.libraryId || ![d.id, d.source, d.target, d.bundleId].every((v) => uuid2.test(v)) || !digest2.test(d.hash) || !digest2.test(d.expectedLocalHash) || !Number.isSafeInteger(d.revision) || d.revision < 1 || typeof d.replaceLocal !== "boolean") throw new Error("Invalid distribution request");
+    for (const d of values) if (d.schema !== 1 || d.libraryId !== this.libraryId || ![d.id, d.source, d.target, d.bundleId].every((v) => uuid2.test(v)) || !digest3.test(d.hash) || !digest3.test(d.expectedLocalHash) || !Number.isSafeInteger(d.revision) || d.revision < 1 || typeof d.replaceLocal !== "boolean") throw new Error("Invalid distribution request");
     return values.filter((d) => !target || d.target === target);
   }
   async receipt(delivery) {
-    const r = await this.readRecord("receipts", id(delivery.id) + ".json");
+    const r = await this.readRecord("receipts", id2(delivery.id) + ".json");
     if (r && (r.schema !== 1 || r.id !== delivery.id || r.target !== delivery.target || !["applied", "pending", "review", "rejected"].includes(r.state))) throw new Error("Invalid distribution receipt");
     return r;
   }
   async acknowledge(d, state, message) {
-    await this.replace("receipts", id(d.id) + ".json", { schema: 1, id: d.id, target: d.target, state, message: message.slice(0, 500), updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+    await this.replace("receipts", id2(d.id) + ".json", { schema: 1, id: d.id, target: d.target, state, message: message.slice(0, 500), updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
   }
 };
 function reviewSharedVersion(catalog, version, mapping = {}) {
@@ -17295,13 +19934,13 @@ function validSharingCommand(v) {
   if ((v == null ? void 0 : v.command) !== "share-workflows" || !isObject(r) || !allowed || Object.keys(r).some((k) => k !== "action" && !allowed.includes(k)) || ["workflowId", "taskId", "pageId", "stepId", "runId"].some((k) => v[k] !== void 0)) return false;
   if (Buffer.byteLength(JSON.stringify(r)) > 48e3) return false;
   if (r.action === "status") return true;
-  if (r.action === "connect") return typeof r.directory === "string" && path33.isAbsolute(r.directory) && typeof r.projectName === "string" && r.projectName.trim().length > 0 && r.projectName.length <= 200 && typeof r.allowPush === "boolean";
-  const hash3 = (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s), id2 = (s) => typeof s === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
-  if (r.action === "publish") return (r.bundleId === void 0 || id2(r.bundleId)) && (r.expectedParent === null || hash3(r.expectedParent)) && typeof r.name === "string" && !!r.name.trim() && r.name.length <= 200 && typeof r.note === "string" && !!r.note.trim() && r.note.length <= 2e3 && [r.workflowIds, r.taskIds].every((a) => Array.isArray(a) && a.length <= 1e3 && a.every((s) => typeof s === "string" && !!s && s.length <= 256));
-  if (!id2(r.bundleId) || !Number.isSafeInteger(r.revision) || r.revision < 1 || !hash3(r.hash)) return false;
-  if (r.action === "distribute") return typeof r.replaceLocal === "boolean" && Array.isArray(r.targets) && r.targets.length > 0 && r.targets.length <= 100 && new Set(r.targets.map((t) => t.projectId)).size === r.targets.length && r.targets.every((t) => isObject(t) && Object.keys(t).every((k) => ["projectId", "localHash"].includes(k)) && id2(t.projectId) && hash3(t.localHash));
+  if (r.action === "connect") return typeof r.directory === "string" && path44.isAbsolute(r.directory) && typeof r.projectName === "string" && r.projectName.trim().length > 0 && r.projectName.length <= 200 && typeof r.allowPush === "boolean";
+  const hash4 = (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s), id3 = (s) => typeof s === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+  if (r.action === "publish") return (r.bundleId === void 0 || id3(r.bundleId)) && (r.expectedParent === null || hash4(r.expectedParent)) && typeof r.name === "string" && !!r.name.trim() && r.name.length <= 200 && typeof r.note === "string" && !!r.note.trim() && r.note.length <= 2e3 && [r.workflowIds, r.taskIds].every((a) => Array.isArray(a) && a.length <= 1e3 && a.every((s) => typeof s === "string" && !!s && s.length <= 256));
+  if (!id3(r.bundleId) || !Number.isSafeInteger(r.revision) || r.revision < 1 || !hash4(r.hash)) return false;
+  if (r.action === "distribute") return typeof r.replaceLocal === "boolean" && Array.isArray(r.targets) && r.targets.length > 0 && r.targets.length <= 100 && new Set(r.targets.map((t) => t.projectId)).size === r.targets.length && r.targets.every((t) => isObject(t) && Object.keys(t).every((k) => ["projectId", "localHash"].includes(k)) && id3(t.projectId) && hash4(t.localHash));
   if (r.mapping !== void 0 && (!isObject(r.mapping) || Object.keys(r.mapping).length > 1e3 || !Object.entries(r.mapping).every(([k, val]) => /^(task|workflow):[a-f0-9-]{36}$/.test(k) && typeof val === "string" && val.length > 0 && val.length <= 256))) return false;
-  return r.action === "review" || hash3(r.reviewHash) && typeof r.replaceLocal === "boolean" && typeof r.acceptPermissions === "boolean";
+  return r.action === "review" || hash4(r.reviewHash) && typeof r.replaceLocal === "boolean" && typeof r.acceptPermissions === "boolean";
 }
 var summary2 = shareSummary;
 var WorkflowSharingService = class {
@@ -17335,7 +19974,7 @@ var WorkflowSharingService = class {
   connection() {
     const c = this.host.catalog().workflowSharing;
     if (!c) throw new Error("Connect a shared folder in Settings first");
-    if (c.installationId !== shareHash(path33.resolve(this.host.runtimeDirectory()))) throw new Error("This connection was copied from another installation; reconnect this project to give it its own identity");
+    if (c.installationId !== shareHash(path44.resolve(this.host.runtimeDirectory()))) throw new Error("This connection was copied from another installation; reconnect this project to give it its own identity");
     return c;
   }
   async store() {
@@ -17375,8 +20014,8 @@ var WorkflowSharingService = class {
     if (r.action === "connect") {
       const before = this.host.catalog().workflowSharing, store2 = await ShareStore.connect(r.directory);
       if (before && before.libraryId !== store2.libraryId && Object.keys(before.bindings).length) throw new Error("This project already has linked collections in another library");
-      const installationId = shareHash(path33.resolve(this.host.runtimeDirectory()));
-      const next = { directory: store2.directory, libraryId: store2.libraryId, projectId: (before == null ? void 0 : before.libraryId) === store2.libraryId && before.installationId === installationId ? before.projectId : (0, import_crypto20.randomUUID)(), installationId, projectName: r.projectName.trim(), allowPush: r.allowPush, bindings: (before == null ? void 0 : before.libraryId) === store2.libraryId ? before.bindings : {} };
+      const installationId = shareHash(path44.resolve(this.host.runtimeDirectory()));
+      const next = { directory: store2.directory, libraryId: store2.libraryId, projectId: (before == null ? void 0 : before.libraryId) === store2.libraryId && before.installationId === installationId ? before.projectId : (0, import_crypto30.randomUUID)(), installationId, projectName: r.projectName.trim(), allowPush: r.allowPush, bindings: (before == null ? void 0 : before.libraryId) === store2.libraryId ? before.bindings : {} };
       await this.saveConnection(next);
       const warning = await this.advertiseSaved(store2);
       return { action: r.action, connected: true, libraryId: next.libraryId, projectId: next.projectId, warning };
@@ -17388,7 +20027,7 @@ var WorkflowSharingService = class {
       const binding = r.bundleId ? c.bindings[r.bundleId] : void 0;
       if (r.bundleId && !binding) throw new Error("Link the collection before publishing from this project");
       if (((binding == null ? void 0 : binding.hash) || null) !== r.expectedParent) throw new Error("Review the installed version before publishing");
-      const captured = captureSharePayload(this.host.catalog(), r.workflowIds, r.taskIds, binding), before = shareHash(captured), bundleId = r.bundleId || (0, import_crypto20.randomUUID)();
+      const captured = captureSharePayload(this.host.catalog(), r.workflowIds, r.taskIds, binding), before = shareHash(captured), bundleId = r.bundleId || (0, import_crypto30.randomUUID)();
       for (const other of Object.values(c.bindings)) if (other.bundleId !== bundleId) {
         for (const [key, local] of Object.entries(captured.map)) if (Object.entries(other.map).some(([k, v]) => k.startsWith(key.split(":")[0] + ":") && v === local)) throw new Error("A selected definition already belongs to another collection; publish its existing collection");
       }
@@ -17451,10 +20090,10 @@ var WorkflowSharingService = class {
     for (const d of (await store.deliveries()).filter((d2) => d2.source === c.projectId || d2.target === c.projectId).slice(-100)) deliveries.push({ ...d, receipt: await store.receipt(d) });
     return { action: "status", connected: true, connection: { directory: c.directory, libraryId: c.libraryId, projectId: c.projectId, projectName: c.projectName, allowPush: c.allowPush }, installed: projectAdvertisement(this.host.catalog()).bindings, collections, projects, deliveries };
   }
-  async definitionPreview(bundleId, revision, hash3) {
+  async definitionPreview(bundleId, revision, hash4) {
     return this.serial(async () => {
       const store = await this.store();
-      return store.version(bundleId, revision, hash3);
+      return store.version(bundleId, revision, hash4);
     });
   }
   async apply(plan, replaceLocal, acceptPermissions) {
@@ -17466,12 +20105,12 @@ var WorkflowSharingService = class {
         this.host.assertReady(p);
       }, validate: this.host.validate, save: this.host.save, backup: async (p) => {
         var _a;
-        const directory3 = path33.join(this.host.runtimeDirectory(), "sharing-backups");
+        const directory3 = path44.join(this.host.runtimeDirectory(), "sharing-backups");
         await import_fs2.promises.mkdir(directory3, { recursive: true });
         const stat = await import_fs2.promises.lstat(directory3);
         if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe sharing backup directory");
         const backup = { schema: 1, bundleId: p.version.bundleId, revision: p.version.revision, reviewHash: p.reviewHash, createdAt: (/* @__PURE__ */ new Date()).toISOString(), binding: (_a = catalog.workflowSharing) == null ? void 0 : _a.bindings[p.version.bundleId], definitions: p.changes.map((change) => ({ kind: change.kind, item: (change.kind === "task" ? catalog.tasks : catalog.workflows).find((i) => i.id === change.id) })) };
-        const file = path33.join(directory3, (0, import_crypto20.randomUUID)() + ".json"), handle = await import_fs2.promises.open(file, "wx", 384);
+        const file = path44.join(directory3, (0, import_crypto30.randomUUID)() + ".json"), handle = await import_fs2.promises.open(file, "wx", 384);
         try {
           await handle.writeFile(JSON.stringify(backup));
           await handle.sync();
@@ -17757,139 +20396,40 @@ var WorkflowSharingModal = class extends import_obsidian8.Modal {
 };
 
 // blocked-execution-recovery.ts
-var fs30 = __toESM(require("fs"));
-var path36 = __toESM(require("path"));
-var import_crypto22 = require("crypto");
-
-// execution-lease.ts
-var fs27 = __toESM(require("fs"));
-var path34 = __toESM(require("path"));
-var import_crypto21 = require("crypto");
-function acquireExecutionLease(runtimeDirectory) {
-  const root = fs27.realpathSync(runtimeDirectory);
-  if (fs27.existsSync(path34.join(root, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
-  const recovery = path34.join(root, "lease-recovery.lock");
-  if (fs27.existsSync(recovery)) throw new Error("Execution lease recovery is in progress");
-  const lock = path34.join(root, "execution.lock");
-  const ownerPath = path34.join(lock, "owner.json");
-  const token = (0, import_crypto21.randomUUID)();
-  fs27.mkdirSync(lock);
-  if (fs27.existsSync(recovery)) {
-    fs27.rmdirSync(lock);
-    throw new Error("Execution lease recovery is in progress");
-  }
-  try {
-    const fd = fs27.openSync(ownerPath, "wx", 384);
-    try {
-      fs27.writeFileSync(fd, JSON.stringify({ schemaVersion: 1, token, pid: process.pid, createdAt: (/* @__PURE__ */ new Date()).toISOString() }));
-      fs27.fsyncSync(fd);
-    } finally {
-      fs27.closeSync(fd);
-    }
-  } catch (error) {
-    throw error;
-  }
-  let released = false;
-  const assertOwned = () => {
-    if (released) throw new Error("Execution lease already released");
-    if (fs27.lstatSync(lock).isSymbolicLink() || fs27.realpathSync(lock) !== lock) throw new Error("Execution lease directory changed");
-    if (fs27.lstatSync(ownerPath).isSymbolicLink()) throw new Error("Execution lease owner changed");
-    const owner = JSON.parse(fs27.readFileSync(ownerPath, "utf8"));
-    if (owner.token !== token || owner.pid !== process.pid || owner.schemaVersion !== 1) throw new Error("Execution lease ownership changed");
-  };
-  return {
-    directory: root,
-    token,
-    assertOwned,
-    release() {
-      assertOwned();
-      fs27.unlinkSync(ownerPath);
-      fs27.rmdirSync(lock);
-      released = true;
-    }
-  };
-}
-function readExecutionLeaseOwner(runtimeDirectory) {
-  const root = fs27.realpathSync(runtimeDirectory), lock = path34.join(root, "execution.lock"), file = path34.join(lock, "owner.json");
-  if (fs27.lstatSync(lock).isSymbolicLink() || fs27.realpathSync(lock) !== lock || fs27.lstatSync(file).isSymbolicLink()) throw new Error("Invalid execution lease paths");
-  let owner;
-  try {
-    owner = JSON.parse(fs27.readFileSync(file, "utf8"));
-  } catch (e) {
-    throw new Error("Incomplete execution lease owner; manual reconciliation required");
-  }
-  if ((owner == null ? void 0 : owner.schemaVersion) !== 1 || !/^[a-f0-9-]{36}$/.test(owner.token || "") || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(Date.parse(owner.createdAt))) throw new Error("Invalid execution lease owner");
-  return { schemaVersion: 1, token: owner.token, pid: owner.pid, createdAt: owner.createdAt };
-}
-function recoverExecutionLease(runtimeDirectory, expectedToken, assertSafe) {
-  const root = fs27.realpathSync(runtimeDirectory), guard = path34.join(root, "lease-recovery.lock");
-  fs27.mkdirSync(guard);
-  try {
-    const owner = readExecutionLeaseOwner(root);
-    if (owner.token !== expectedToken) throw new Error("Execution lease recovery identity changed");
-    let absent = false;
-    try {
-      process.kill(owner.pid, 0);
-    } catch (error) {
-      absent = error.code === "ESRCH";
-    }
-    if (!absent) throw new Error("Execution lease owner is live or cannot be verified absent");
-    assertSafe == null ? void 0 : assertSafe();
-    if (JSON.stringify(readExecutionLeaseOwner(root)) !== JSON.stringify(owner)) throw new Error("Execution lease changed during recovery");
-    const archived = `abandoned-lease-${owner.token}`;
-    if (fs27.existsSync(path34.join(root, archived))) throw new Error("Recovery archive already exists");
-    fs27.renameSync(path34.join(root, "execution.lock"), path34.join(root, archived));
-    return { recovered: true, archived, executionsResumed: false };
-  } finally {
-    fs27.rmdirSync(guard);
-  }
-}
-async function recoverExecutionLeaseAsync(runtimeDirectory, expectedToken, assertSafe) {
-  const root = fs27.realpathSync(runtimeDirectory), guard = path34.join(root, "lease-recovery.lock");
-  fs27.mkdirSync(guard);
-  try {
-    const owner = readExecutionLeaseOwner(root);
-    if (owner.token !== expectedToken) throw new Error("Execution lease recovery identity changed");
-    const assertAbsent = () => {
-      let absent = false;
-      try {
-        process.kill(owner.pid, 0);
-      } catch (e) {
-        absent = e.code === "ESRCH";
-      }
-      if (!absent) throw new Error("Execution lease owner is live or cannot be verified absent");
-    };
-    assertAbsent();
-    await assertSafe(owner);
-    assertAbsent();
-    if (JSON.stringify(readExecutionLeaseOwner(root)) !== JSON.stringify(owner)) throw new Error("Execution lease changed during recovery");
-    const archived = "abandoned-lease-" + owner.token;
-    if (fs27.existsSync(path34.join(root, archived))) throw new Error("Recovery archive already exists");
-    fs27.renameSync(path34.join(root, "execution.lock"), path34.join(root, archived));
-    return { recovered: true, archived, executionsResumed: false };
-  } finally {
-    fs27.rmdirSync(guard);
-  }
-}
+var fs39 = __toESM(require("fs"));
+var path46 = __toESM(require("path"));
+var import_crypto31 = require("crypto");
+init_installed_workflow_location();
+init_execution_lease();
+init_execution_journal();
+init_settings_writer();
+init_cooperative_json();
+init_catalog_transaction();
 
 // package-maintenance.ts
-var fs28 = __toESM(require("fs"));
-var path35 = __toESM(require("path"));
+var fs37 = __toESM(require("fs"));
+var path45 = __toESM(require("path"));
+init_page_history_barrier();
 function assertPackageMaintenanceSafe(directory3) {
-  const runtime = path35.join(directory3, "runtime");
-  if (fs28.existsSync(path35.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery");
-  if (fs28.readdirSync(directory3).some((name) => name === "data.json.write-lock" || name === "data.json.write-intent" || name.startsWith("data.json.") && name.endsWith(".tmp")) || fs28.readdirSync(runtime).some((name) => name.endsWith(".tmp") || name.endsWith(".write-lock"))) {
+  const runtime = path45.join(directory3, "runtime");
+  assertNoPageHistoryRotation(runtime);
+  if (fs37.existsSync(path45.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery");
+  if (fs37.readdirSync(directory3).some((name) => name === "data.json.write-lock" || name === "data.json.write-intent" || name.startsWith("data.json.") && name.endsWith(".tmp")) || fs37.readdirSync(runtime).some((name) => name.endsWith(".tmp") || name.endsWith(".write-lock"))) {
     throw new Error("Unfinished write requires reconciliation before package maintenance");
   }
 }
 
 // execution-abandonment.ts
-var fs29 = __toESM(require("fs"));
+init_installed_workflow_location();
+init_execution_lease();
+init_path_identity();
+init_execution_journal();
+var fs38 = __toESM(require("fs"));
 function inspectTerminalExecution(options) {
   const location = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
-  const identity2 = dispositionLocation(location), state = readExecutionCheckpoint(location.runtimeDirectory, options.runId);
+  const identity3 = dispositionLocation(location), state = readExecutionCheckpoint(location.runtimeDirectory, options.runId);
   return {
-    ...identity2,
+    ...identity3,
     runId: state.runId,
     workflowId: state.workflowId,
     definitionHash: state.definitionHash,
@@ -17914,10 +20454,10 @@ async function disposeTerminalExecution(options) {
       lease.assertOwned();
       const current = dispositionLocation(resolveInstalledWorkflowLocation(options.vault, options.installationDirectory));
       if (Object.entries(current).some(([key, value2]) => options[key] !== value2)) throw new Error("Disposition installation identity changed");
-      if (fs29.existsSync(location.configurationFile + ".write-lock") || fs29.readdirSync(location.installationDirectory).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp")) || fs29.readdirSync(location.runtimeDirectory).some((name) => name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished write requires reconciliation");
-      const config = JSON.parse(fs29.readFileSync(location.configurationFile, "utf8"));
+      if (fs38.existsSync(location.configurationFile + ".write-lock") || fs38.readdirSync(location.installationDirectory).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp")) || fs38.readdirSync(location.runtimeDirectory).some((name) => name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished write requires reconciliation");
+      const config = JSON.parse(fs38.readFileSync(location.configurationFile, "utf8"));
       if (["tasks", "workflows"].some((kind) => !Array.isArray(config[kind]) || config[kind].some((entry) => entry.status === "running" || entry.pendingCodexApproval))) throw new Error("Active execution requires reconciliation");
-      for (const name of fs29.readdirSync(location.runtimeDirectory)) {
+      for (const name of fs38.readdirSync(location.runtimeDirectory)) {
         if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
         const state = readExecutionCheckpoint(location.runtimeDirectory, name.slice(0, -5));
         if (["ready", "in_flight"].includes(state.phase)) throw new Error("Active or unfinished execution requires reconciliation");
@@ -17950,19 +20490,19 @@ async function abandonInstalledExecution(options) {
 }
 
 // blocked-execution-recovery.ts
-var digest3 = (text3) => (0, import_crypto22.createHash)("sha256").update(text3).digest("hex");
+var digest4 = (text3) => (0, import_crypto31.createHash)("sha256").update(text3).digest("hex");
 function ownerAt(location) {
-  return fs30.existsSync(path36.join(location.runtimeDirectory, "execution.lock")) ? readExecutionLeaseOwner(location.runtimeDirectory) : null;
+  return fs39.existsSync(path46.join(location.runtimeDirectory, "execution.lock")) ? readExecutionLeaseOwner(location.runtimeDirectory) : null;
 }
 async function inspectBlockedExecutions(location) {
   assertPackageMaintenanceSafe(location.installationDirectory);
-  const identity2 = dispositionLocation(location), owner = ownerAt(location);
+  const identity3 = dispositionLocation(location), owner = ownerAt(location);
   const text3 = await readSettingsTextAsync(location.configurationFile);
   if (text3 === null) throw new Error("Saved catalog is unavailable");
   const catalog = await parseCooperatively(text3);
   if (!Array.isArray(catalog == null ? void 0 : catalog.tasks) || !Array.isArray(catalog == null ? void 0 : catalog.workflows)) throw new Error("Saved catalog is invalid");
   const attempts = [];
-  for (const file of fs30.readdirSync(location.runtimeDirectory).sort()) {
+  for (const file of fs39.readdirSync(location.runtimeDirectory).sort()) {
     if (!/^[a-zA-Z0-9-]+\.json$/.test(file)) continue;
     const observation = await observeCheckpoint(location.runtimeDirectory, file.slice(0, -5));
     const state = observation.checkpoint;
@@ -17975,10 +20515,10 @@ async function inspectBlockedExecutions(location) {
       revision: state.revision,
       phase: state.phase,
       completedSteps: state.steps.filter((s) => s.status === "completed").length,
-      checkpointHash: digest3(observation.text)
+      checkpointHash: digest4(observation.text)
     });
   }
-  const result = { location: identity2, catalogHash: digest3(text3), owner, attempts };
+  const result = { location: identity3, catalogHash: digest4(text3), owner, attempts };
   assertBlockedInspection(result, true);
   return result;
 }
@@ -17986,12 +20526,12 @@ function assertBlockedInspection(observed, checkOwner, attempt) {
   const location = resolveInstalledWorkflowLocation(observed.location.vault, observed.location.installationDirectory);
   if (JSON.stringify(dispositionLocation(location)) !== JSON.stringify(observed.location)) throw new Error("Installation changed; refresh the recovery review");
   assertPackageMaintenanceSafe(location.installationDirectory);
-  if (digest3(fs30.readFileSync(location.configurationFile, "utf8")) !== observed.catalogHash) throw new Error("Saved catalog changed; refresh the recovery review");
+  if (digest4(fs39.readFileSync(location.configurationFile, "utf8")) !== observed.catalogHash) throw new Error("Saved catalog changed; refresh the recovery review");
   if (checkOwner && JSON.stringify(ownerAt(location)) !== JSON.stringify(observed.owner)) throw new Error("Execution owner changed; refresh the recovery review");
   for (const selected of attempt ? [attempt] : observed.attempts) {
     if (!observed.attempts.includes(selected)) throw new Error("Select an observed attempt");
     const state = readExecutionCheckpoint(location.runtimeDirectory, selected.runId);
-    if (state.workflowId !== selected.workflowId || state.revision !== selected.revision || digest3(fs30.readFileSync(path36.join(location.runtimeDirectory, selected.runId + ".json"), "utf8")) !== selected.checkpointHash) {
+    if (state.workflowId !== selected.workflowId || state.revision !== selected.revision || digest4(fs39.readFileSync(path46.join(location.runtimeDirectory, selected.runId + ".json"), "utf8")) !== selected.checkpointHash) {
       throw new Error("Attempt changed; refresh the recovery review");
     }
   }
@@ -17999,11 +20539,11 @@ function assertBlockedInspection(observed, checkOwner, attempt) {
 }
 async function resetBlockedAttempt(observed, attempt, lease, reason, acknowledgedUnknownEffects, assertHostIdle) {
   if (acknowledgedUnknownEffects !== true || !reason.trim() || reason.length > 1e3) throw new Error("Confirm the unknown outcome and enter a reason of 1\u20131000 characters");
-  return catalogTransaction(path36.join(observed.location.installationDirectory, "data.json"), async () => {
+  return catalogTransaction(path46.join(observed.location.installationDirectory, "data.json"), async () => {
     assertHostIdle();
     lease.assertOwned();
     const location = assertBlockedInspection(observed, false, attempt);
-    if (fs30.realpathSync(lease.directory) !== location.runtimeDirectory) throw new Error("Recovery lease belongs to another installation");
+    if (fs39.realpathSync(lease.directory) !== location.runtimeDirectory) throw new Error("Recovery lease belongs to another installation");
     const options = {
       vault: location.vault,
       installationDirectory: location.installationDirectory,
@@ -18091,9 +20631,15 @@ var BlockedExecutionModal = class extends import_obsidian9.Modal {
 };
 
 // execution-coordinator.ts
-var fs31 = __toESM(require("fs"));
-var path37 = __toESM(require("path"));
+init_page_history_barrier();
+var fs40 = __toESM(require("fs"));
+var path47 = __toESM(require("path"));
 var import_child_process13 = require("child_process");
+init_path_identity();
+init_execution_journal();
+init_execution_concurrency_settings();
+init_workspace_conflicts();
+init_execution_concurrency_settings();
 var admissionDiagnostics = /* @__PURE__ */ new Set([
   "A shared workflow is already executing",
   "A shared workflow is already executing; definition is already starting",
@@ -18101,6 +20647,8 @@ var admissionDiagnostics = /* @__PURE__ */ new Set([
   "Execution outcome requires continuation or reconciliation; reservation retained",
   "Exclusive execution must finish before shared execution",
   "Execution resource is occupied (workspace or Git repository)",
+  "Page history observation is in progress; wait before starting execution",
+  "Page history rotation requires inspection and recovery before starting or changing work",
   "Concurrent execution limit reached (2)",
   "Catalog has unresolved running activity; verify its owner before execution"
 ]);
@@ -18134,17 +20682,17 @@ function resources(definition, vault, workspace) {
     result.directories.push(directory3);
     let parent = directory3, gitRoot;
     for (; ; ) {
-      if (fs31.existsSync(path37.join(parent, ".git"))) {
+      if (fs40.existsSync(path47.join(parent, ".git"))) {
         gitRoot = parent;
         break;
       }
-      const next = path37.dirname(parent);
+      const next = path47.dirname(parent);
       if (next === parent) break;
       parent = next;
     }
     if (gitRoot) {
       const common = (0, import_child_process13.execFileSync)("git", ["-c", `safe.directory=${gitRoot.replace(/\\/g, "/")}`, "rev-parse", "--git-common-dir"], { cwd: gitRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).trim();
-      result.repositories.add(physicalPath(path37.resolve(gitRoot, common)));
+      result.repositories.add(physicalPath(path47.resolve(gitRoot, common)));
     }
   }
   if (!workspace && workflows.some((w) => w.steps.some((s) => {
@@ -18188,8 +20736,8 @@ var ExecutionAdmission = class {
     if (checkpoint.workflowId !== this.definition.workflow.id || checkpoint.definitionHash !== this.definition.hash || this.runId && this.runId !== checkpoint.runId) throw new Error("Admission checkpoint identity changed");
     this.runId = checkpoint.runId;
   }
-  knows(runId) {
-    return this.coordinator.knows(runId);
+  knows(runId2) {
+    return this.coordinator.knows(runId2);
   }
   permitsPending(checkpoint) {
     return this.coordinator.permitsPending(this, checkpoint);
@@ -18207,22 +20755,42 @@ var ExecutionCoordinator = class {
     this.lease = lease;
     this.sessions = /* @__PURE__ */ new Set();
   }
+  /** Internal observation only: no historical claim is released or classified here. */
+  reserveHistoryObservation() {
+    this.lease.assertOwned();
+    if (this.historyObservation) throw new Error("Page history observation is already reserved");
+    if (this.sessions.size) throw new Error("Execution reservation prevents Page history observation");
+    const token = Symbol();
+    this.historyObservation = token;
+    return {
+      assertCurrent: () => {
+        this.lease.assertOwned();
+        if (this.historyObservation !== token || this.sessions.size) throw new Error("Page history observation reservation changed");
+      },
+      release: () => {
+        if (this.historyObservation === token) this.historyObservation = void 0;
+      }
+    };
+  }
   assertOwned(session, lease) {
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     if (lease !== this.lease || !this.sessions.has(session) || !session.advancing) throw new Error("Execution admission is not owned");
   }
-  knows(runId) {
-    return [...this.sessions].some((s) => s.runId === runId && s.advancing);
+  knows(runId2) {
+    return [...this.sessions].some((s) => s.runId === runId2 && s.advancing);
   }
   permitsPending(admission, checkpoint) {
     this.assertOwned(admission, this.lease);
     const known = [...this.sessions].find((s) => s.runId === checkpoint.runId && s.definition.workflow.id === checkpoint.workflowId && s.definition.hash === checkpoint.definitionHash);
     if (!known) return false;
     if (known.advancing) return true;
-    return canShareWorkspace(admission.resources, known.resources) && ![...admission.resources.workflows].some((id2) => known.resources.workflows.has(id2)) && ![...admission.resources.tasks].some((id2) => known.resources.tasks.has(id2));
+    return canShareWorkspace(admission.resources, known.resources) && ![...admission.resources.workflows].some((id3) => known.resources.workflows.has(id3)) && ![...admission.resources.tasks].some((id3) => known.resources.tasks.has(id3));
   }
   admit(definition, vault, resumeRunId, workspace) {
     this.lease.assertOwned();
+    assertNoPageHistoryRotation(this.lease.directory);
+    if (this.historyObservation) throw new Error("Page history observation is in progress; wait before starting execution");
     const requested = resources(definition, vault, workspace);
     for (const session2 of this.sessions) {
       if (session2.advancing || !session2.runId) continue;
@@ -18240,7 +20808,7 @@ var ExecutionCoordinator = class {
       return previous;
     }
     for (const current of this.sessions) {
-      if ([...requested.workflows].some((id2) => current.resources.workflows.has(id2)) || [...requested.tasks].some((id2) => current.resources.tasks.has(id2))) throw new Error("A shared workflow is already executing; definition or referenced task is reserved");
+      if ([...requested.workflows].some((id3) => current.resources.workflows.has(id3)) || [...requested.tasks].some((id3) => current.resources.tasks.has(id3))) throw new Error("A shared workflow is already executing; definition or referenced task is reserved");
       if (!current.advancing && !canShareWorkspace(requested, current.resources)) throw new Error("Execution outcome requires continuation or reconciliation; reservation retained");
       if (requested.exclusive || current.resources.exclusive) throw new Error("Exclusive execution must finish before shared execution");
       const overlaps = requested.directories.some((a) => current.resources.directories.some((b) => isWithinPhysicalPath(a, b) || isWithinPhysicalPath(b, a)));
@@ -18261,10 +20829,11 @@ var ExecutionCoordinator = class {
 };
 
 // retired-dependency.ts
+init_workflow_nesting();
 function autoOCDependencyError(item) {
   if (item.requiresAutoOCSecrets === void 0 || item.requiresAutoOCSecrets === false) return;
-  const identity2 = typeof item.id === "string" ? item.id : "definition";
-  return typeof item.requiresAutoOCSecrets !== "boolean" ? `Invalid AutoOC secrets dependency declaration (${identity2}); requiresAutoOCSecrets must be boolean` : `AutoOC Secrets was retired (${identity2}); adapt this definition before execution`;
+  const identity3 = typeof item.id === "string" ? item.id : "definition";
+  return typeof item.requiresAutoOCSecrets !== "boolean" ? `Invalid AutoOC secrets dependency declaration (${identity3}); requiresAutoOCSecrets must be boolean` : `AutoOC Secrets was retired (${identity3}); adapt this definition before execution`;
 }
 function assertNoRetiredDependency(item) {
   const error = autoOCDependencyError(item);
@@ -18286,10 +20855,10 @@ function assertWorkflowDependencies(workflow, tasks, workflows = []) {
 }
 
 // legacy-output-redaction.ts
-var fs32 = __toESM(require("fs"));
-var path38 = __toESM(require("path"));
-var import_crypto23 = require("crypto");
-var digest4 = (value2) => (0, import_crypto23.createHash)("sha256").update(value2).digest("hex");
+var fs41 = __toESM(require("fs"));
+var path48 = __toESM(require("path"));
+var import_crypto32 = require("crypto");
+var digest5 = (value2) => (0, import_crypto32.createHash)("sha256").update(value2).digest("hex");
 var LegacyOutputRedaction = class {
   constructor(diagnostic, preferences) {
     this.diagnostic = diagnostic;
@@ -18298,7 +20867,7 @@ var LegacyOutputRedaction = class {
     this.file = "";
   }
   preferenceKey() {
-    return `autooc-legacy-masking-reviewed-v1:${digest4(this.file)}`;
+    return `autooc-legacy-masking-reviewed-v1:${digest5(this.file)}`;
   }
   getIssue() {
     var _a;
@@ -18310,41 +20879,41 @@ var LegacyOutputRedaction = class {
     }
     return { id: this.issue.id, reason: this.issue.reason, acknowledged, dismissible: !!this.issue.contentHash };
   }
-  acknowledge(id2) {
+  acknowledge(id3) {
     const issue = this.issue;
-    if (!issue || issue.id !== id2 || !issue.contentHash) throw new Error("The legacy credential notice changed. Try reading again before dismissing it.");
+    if (!issue || issue.id !== id3 || !issue.contentHash) throw new Error("The legacy credential notice changed. Try reading again before dismissing it.");
     try {
-      if (digest4(fs32.readFileSync(this.file)) !== issue.contentHash) throw new Error("changed");
+      if (digest5(fs41.readFileSync(this.file)) !== issue.contentHash) throw new Error("changed");
     } catch (e) {
       throw new Error("The historical file changed or cannot be read. Try reading again before dismissing this reminder.");
     }
     try {
       if (!this.preferences) throw new Error("unavailable");
-      this.preferences.setItem(this.preferenceKey(), id2);
-      if (this.preferences.getItem(this.preferenceKey()) !== id2) throw new Error("not saved");
+      this.preferences.setItem(this.preferenceKey(), id3);
+      if (this.preferences.getItem(this.preferenceKey()) !== id3) throw new Error("not saved");
     } catch (e) {
       throw new Error("Could not save this preference on this device. The historical file was not changed.");
     }
   }
   report(reason, contentHash, notify) {
     var _a;
-    const id2 = digest4(`${this.file}\0${reason}\0${contentHash || "unreadable"}`);
-    this.issue = { id: id2, reason, contentHash };
-    const first = this.lastNotified !== id2;
-    this.lastNotified = id2;
+    const id3 = digest5(`${this.file}\0${reason}\0${contentHash || "unreadable"}`);
+    this.issue = { id: id3, reason, contentHash };
+    const first = this.lastNotified !== id3;
+    this.lastNotified = id3;
     if (notify && first && !((_a = this.getIssue()) == null ? void 0 : _a.acknowledged)) this.diagnostic();
   }
   load(file, storage, notify = true) {
-    const identity2 = path38.resolve(file);
-    if (identity2 !== this.file) {
+    const identity3 = path48.resolve(file);
+    if (identity3 !== this.file) {
       this.values = [];
       this.issue = void 0;
       this.lastNotified = void 0;
-      this.file = identity2;
+      this.file = identity3;
     }
     let raw;
     try {
-      raw = fs32.readFileSync(this.file);
+      raw = fs41.readFileSync(this.file);
     } catch (error) {
       if (error.code === "ENOENT") {
         this.values = [];
@@ -18355,7 +20924,7 @@ var LegacyOutputRedaction = class {
       this.report("unreadable-store", void 0, notify);
       return;
     }
-    const contentHash = digest4(raw);
+    const contentHash = digest5(raw);
     const values = [];
     let failure;
     try {
@@ -18458,479 +21027,34 @@ var LegacyCredentialNoticeModal = class extends import_obsidian10.Modal {
   }
 };
 
-// settings-write-recovery.ts
-var fs34 = __toESM(require("fs"));
-var path40 = __toESM(require("path"));
-var import_crypto25 = require("crypto");
-
-// execution-idle.ts
-var fs33 = __toESM(require("fs"));
-var path39 = __toESM(require("path"));
-var import_promises = require("timers/promises");
-var import_perf_hooks5 = require("perf_hooks");
-var import_crypto24 = require("crypto");
-function assertIdleJournals(runtime) {
-  return assertJournals(runtime);
-}
-function assertJournals(runtime, independent, foreign) {
-  if (fs33.existsSync(path39.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
-  const checkpoints = /* @__PURE__ */ new Map();
-  for (const name of fs33.readdirSync(runtime)) {
-    if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
-    if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
-    let state;
-    try {
-      state = readExecutionCheckpoint(runtime, name.slice(0, -5));
-    } catch (error) {
-      if (foreign) throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
-      throw error;
-    }
-    try {
-      assertDispositionApplicable(runtime, state);
-    } catch (error) {
-      if (!foreign) throw error;
-      foreign(state);
-      checkpoints.set(state.runId, state);
-      continue;
-    }
-    if (state.phase === "abandoned" || state.disposition) {
-      checkpoints.set(state.runId, state);
-      continue;
-    }
-    if (!["completed", "failed"].includes(state.phase) || state.steps.some((step) => {
-      var _a, _b;
-      return step.status === "in_flight" || step.approval || ((_a = step.result) == null ? void 0 : _a.cancelled) || ((_b = step.evaluations) == null ? void 0 : _b.some((item) => item.status !== "completed"));
-    })) {
-      if (!(independent == null ? void 0 : independent(state))) throw new Error("Unfinished execution or uncertain effect requires reconciliation");
-    }
-    checkpoints.set(state.runId, state);
-  }
-  return checkpoints;
-}
-function assertForeignPageIndependent(runtime, state, settings, scope) {
-  var _a, _b, _c, _d, _e, _f, _g;
-  const deny = () => {
-    throw new PageHistoryError("PAGE_HISTORY_IDENTITY_UNPROVEN");
-  };
-  const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
-  if (!scope.creating || !scope.repository || !scope.branch || !scope.pageId || !scope.vault || !match || match[1] === "main" || match[1] === scope.pageId) deny();
-  if (((_a = settings.workPages) == null ? void 0 : _a.some((page2) => page2.id === scope.pageId)) || ((_b = settings.deletedWorkPages) == null ? void 0 : _b.some((entry) => entry.page.id === scope.pageId))) deny();
-  const pages = ((_c = settings.workPages) == null ? void 0 : _c.filter((page2) => page2.id === match[1])) || [];
-  const rows = ((_d = settings.pageRuns) == null ? void 0 : _d.filter((row2) => row2.runId === state.runId)) || [];
-  const page = pages[0], row = rows[0];
-  if (pages.length !== 1 || rows.length !== 1 || row.pageId !== page.id || row.workflowId !== state.workflowId || row.sourceId !== match[3] || row.task !== (match[2] === "task") || row.revision !== state.revision || row.phase !== state.phase || page.kind !== "worktree" || !path39.isAbsolute(page.directory) || !page.repository || !path39.isAbsolute(page.repository) || !page.branch) deny();
-  const catalog = settings;
-  const refers = (value2) => {
-    var _a2;
-    return !!value2 && typeof value2 === "object" && (((_a2 = value2.runtimeExecution) == null ? void 0 : _a2.runId) === state.runId || Array.isArray(value2.steps) && value2.steps.some(refers));
-  };
-  if ([...catalog.tasks || [], ...catalog.workflows || []].some(refers) || ((_e = page.worktreeRemoval) == null ? void 0 : _e.status) === "pending" || state.steps.some((step) => {
-    var _a2;
-    return step.branch || step.approval || ((_a2 = step.evaluations) == null ? void 0 : _a2.some((item) => item.status !== "completed"));
-  })) throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
-  let requests;
-  try {
-    requests = readPageCreationRecords(runtime);
-  } catch (e) {
-    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
-  }
-  const resolved = (record) => record.stage === "completed" || record.stage === "blocked" && !record.page && !record.preparedEnvironment && !record.registered && !record.launchRunId || record.stage === "created" && record.registered === true && !record.request.launch;
-  if (requests.some((record) => !resolved(record) && (record.waitForRuns.includes(state.runId) || record.pageId !== scope.pageId)))
-    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
-  let resource, repository, target, currentRepository;
-  try {
-    resource = pageResourcePath(page.directory);
-    repository = pageResourcePath(page.repository);
-    target = pageResourcePath(scope.directory);
-    currentRepository = pageResourcePath(scope.repository);
-  } catch (e) {
-    return deny();
-  }
-  if (repository !== currentRepository || resource !== pageResourcePath(path39.join(repository, WORKTREE_FOLDER, page.id)) || target !== pageResourcePath(path39.join(currentRepository, WORKTREE_FOLDER, scope.pageId))) deny();
-  if (pageResourcesOverlap(resource, target) || page.branch === scope.branch)
-    throw new PageHistoryError("PAGE_HISTORY_RESOURCE_CONFLICT");
-  let snapshot2, definition;
-  try {
-    const directory3 = path39.join(runtime, "page-definitions"), file = path39.join(directory3, state.runId + ".json");
-    const parent = fs33.lstatSync(directory3), stat = fs33.lstatSync(file);
-    if (!parent.isDirectory() || parent.isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024) throw new Error();
-    snapshot2 = JSON.parse(fs33.readFileSync(file, "utf8"));
-    const saved = snapshot2.definition;
-    definition = prepareWorkflowDefinition(saved.workflow, saved.tasks, { ...saved.settings, workflows: saved.workflows });
-    if (saved.hash !== state.definitionHash || definition.hash !== state.definitionHash || snapshot2.pageId !== page.id || snapshot2.sourceId !== row.sourceId || snapshot2.task !== row.task || definition.workflow.id !== state.workflowId || ((_f = definition.workflow.workPage) == null ? void 0 : _f.id) !== page.id || snapshot2.pageIdentity !== ((_g = definition.workflow.workPage) == null ? void 0 : _g.identity)) throw new Error();
-  } catch (e) {
-    throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");
-  }
-  const d = state.disposition, syntax = /^[a-zA-Z]:[\\/]|^\\\\/.test(d.vault) ? path39.win32 : path39.posix;
-  const historical = definition.workflow.workPage.directory;
-  const relative15 = typeof historical === "string" ? syntax.relative(d.vault, historical) : "..";
-  if (!relative15 || syntax.isAbsolute(relative15) || relative15.split(syntax.sep).includes("..") || pageResourcePath(path39.join(scope.vault, ...relative15.split(syntax.sep))) !== resource) deny();
-  const repositoryRelative = path39.relative(scope.vault, currentRepository);
-  if (path39.isAbsolute(repositoryRelative) || repositoryRelative.split(path39.sep).includes("..")) deny();
-  const historicalRepository = syntax.join(d.vault, ...repositoryRelative.split(path39.sep));
-  if (syntax.normalize(historical) !== syntax.join(historicalRepository, WORKTREE_FOLDER, page.id)) deny();
-  const identity2 = [page.id, historical, page.kind, historicalRepository, page.branch];
-  if (page.requirementId !== void 0 || page.requirementFile !== void 0)
-    identity2.push({ requirementId: page.requirementId, requirementFile: page.requirementFile });
-  if ((0, import_crypto24.createHash)("sha256").update(JSON.stringify(identity2)).digest("hex") !== snapshot2.pageIdentity) deny();
-  const inside = (directory3) => {
-    if (typeof directory3 !== "string" || !syntax.isAbsolute(directory3)) return false;
-    const rel = syntax.relative(historical, directory3);
-    return !syntax.isAbsolute(rel) && !rel.split(syntax.sep).includes("..");
-  };
-  const workflows = [definition.workflow, ...definition.workflows || []];
-  const prefix = `@page:${page.id}:workflow:`;
-  if (!inside(definition.settings.workingDirectory) || [...workflows, ...workflows.flatMap((item) => item.steps), ...definition.tasks].some((item) => item.branch || item.createBranch || item.handoffBranch || item.concurrency === "exclusive" || item.workingDirectory !== void 0 && !inside(item.workingDirectory)) || workflows.some((item) => item !== definition.workflow && !item.id.startsWith(prefix)) || definition.tasks.some((item) => !item.id.startsWith(prefix) || item.interactiveTerminal || item.taskKind === "cli") || workflows.some((item) => item.steps.some((step) => step.branch || step.createBranch)))
-    throw new PageHistoryError("PAGE_HISTORY_DEPENDENCY");
-}
-function assertPageCreationIdle(runtime, settings, scope) {
-  validateWorkPages(settings);
-  const target = pageResourcePath(scope.directory);
-  const checkpoints = assertJournals(runtime, (state) => {
-    var _a, _b;
-    const match = /^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
-    if (!match) return false;
-    const page = (_a = settings.workPages) == null ? void 0 : _a.find((page2) => page2.id === match[1]);
-    const history = ((_b = settings.pageRuns) == null ? void 0 : _b.filter((row) => row.runId === state.runId)) || [];
-    if (!page || history.some((row) => row.pageId !== page.id || row.workflowId !== state.workflowId) || state.steps.some((step) => step.branch)) return false;
-    let resource;
-    try {
-      resource = pageResourcePath(page.directory);
-    } catch (e) {
-      throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE", page.id, page.directory, `Page "${page.name}" (${page.id}) has an unverifiable resource: ${page.directory}. Inspect its folder identity before preparing a Page.`);
-    }
-    if (pageResourcesOverlap(resource, target)) throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT", page.id, page.directory, `Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
-    return true;
-  }, (state) => assertForeignPageIndependent(runtime, state, settings, scope));
-  assertPageDirectoryAvailable(settings, scope.directory, scope.pageId);
-  assertIdleCatalog(settings, checkpoints);
-}
-function assertIdleCatalog(settings, checkpoints) {
-  var _a, _b;
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid execution configuration");
-  for (const kind of ["tasks", "workflows"]) {
-    const entries2 = (_a = settings[kind]) != null ? _a : [];
-    if (!Array.isArray(entries2)) throw new Error("Invalid execution catalog");
-    for (const entry of entries2) {
-      if (!entry || typeof entry.id !== "string") throw new Error("Invalid execution entry");
-      if (entry.status === "running" || entry.pendingCodexApproval) throw new Error("Active execution requires reconciliation");
-      const legacy = entry.legacyExecution;
-      if (legacy && (legacy.stopState || (kind === "tasks" ? !Number.isFinite(Date.parse(legacy.finishedAt)) || !["pending", "completed", "failed"].includes(entry.status) : entry.status !== "completed" || !Array.isArray(entry.steps) || entry.steps.some((step) => step.status === "running")))) {
-        throw new Error("Legacy execution outcome is unconfirmed");
-      }
-      const binding = entry.runtimeExecution;
-      if (!binding) continue;
-      const checkpoint = checkpoints.get(binding.runId);
-      if (!checkpoint) throw new Error("Execution binding requires reconciliation");
-      validateProgressBinding({ id: kind === "workflows" ? entry.id : binding.workflowId, runtimeExecution: binding }, checkpoint, binding.runId);
-      if (checkpoint.abandonment) {
-        const d = checkpoint.abandonment;
-        if (kind === "tasks" && checkpoint.workflowId.startsWith("@task:") && checkpoint.workflowId !== `@task:${entry.id}`) throw new Error("Abandonment standalone task identity mismatch");
-        const prior = binding.revision === d.previousRevision && binding.phase === d.previousPhase;
-        const projected = binding.revision === checkpoint.revision && binding.phase === "abandoned" && !binding.requiresReconciliation;
-        if (binding.definitionHash !== checkpoint.definitionHash || !prior && !projected) throw new Error("Abandonment binding phase, hash or revision mismatch");
-        if (kind === "tasks" || binding.stepId !== void 0 || binding.stepIndex !== void 0) {
-          const index = binding.stepIndex;
-          const unstartedTask = kind === "tasks" && checkpoint.workflowId === `@task:${entry.id}` && checkpoint.steps.length === 0 && d.previousPhase === "ready" && binding.stepId === "task" && d.previousNextStepId === "task" && (index === void 0 || index === -1);
-          if (!unstartedTask && (typeof binding.stepId !== "string" || !checkpoint.steps.some((step) => step.stepId === binding.stepId) || index !== void 0 && (!Number.isSafeInteger(index) || index < 0 || ((_b = checkpoint.steps[index]) == null ? void 0 : _b.stepId) !== binding.stepId))) {
-            throw new Error("Abandonment binding step or index mismatch");
-          }
-        }
-      } else if (binding.requiresReconciliation && !checkpoint.disposition) throw new Error("Execution binding requires reconciliation");
-      if (kind === "tasks" && checkpoint.workflowId !== `@task:${entry.id}` && !checkpoint.steps.some((step) => step.stepId === binding.stepId)) {
-        throw new Error("Bound task step is absent from its journal");
-      }
-    }
-  }
-}
-function assertInstalledExecutionIdle(directory3, memorySettings) {
-  const checkpoints = assertIdleJournals(path39.join(directory3, "runtime"));
-  const file = path39.join(directory3, "data.json");
-  if (fs33.existsSync(file + ".write-lock") || fs33.existsSync(file + ".write-intent") || fs33.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
-    throw new Error("Unfinished configuration write requires reconciliation");
-  }
-  let stat;
-  try {
-    stat = fs33.lstatSync(file);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  if (stat) {
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe execution configuration");
-    assertIdleCatalog(JSON.parse(fs33.readFileSync(file, "utf8")), checkpoints);
-  }
-  if (memorySettings !== void 0) assertIdleCatalog(memorySettings, checkpoints);
-}
-async function waitForInstalledCatalog(directory3, assertOwner, allowPendingRuns = false, cooperative = false) {
-  var _a;
-  const file = path39.join(directory3, "data.json");
-  const checkCatalog = (settings, checkpoints) => {
-    var _a2, _b;
-    if (!allowPendingRuns) return assertIdleCatalog(settings, checkpoints);
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid execution configuration");
-    for (const kind of ["tasks", "workflows"]) {
-      if (!Array.isArray((_a2 = settings[kind]) != null ? _a2 : []) || ((_b = settings[kind]) != null ? _b : []).some((entry) => !entry || typeof entry.id !== "string")) throw new Error("Invalid execution catalog");
-    }
-  };
-  const lock = file + ".write-lock";
-  const identity2 = (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
-  const directoryIdentity2 = identity2(fs33.lstatSync(directory3));
-  let fileIdentity;
-  let initial = true, writer, writerFinished = false;
-  const temporaryIdentities = /* @__PURE__ */ new Map();
-  const regularStat = (target) => {
-    let stat;
-    try {
-      stat = fs33.lstatSync(target);
-    } catch (error) {
-      if (error.code === "ENOENT") return;
-      throw error;
-    }
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe execution configuration or write marker");
-    return stat;
-  };
-  const asyncCatalog = cooperative && (((_a = regularStat(file)) == null ? void 0 : _a.size) || 0) > 256 * 1024;
-  const checkContext = () => {
-    if (identity2(fs33.lstatSync(directory3)) !== directoryIdentity2) throw new Error("Installation identity changed during startup");
-    assertOwner();
-  };
-  const pendingWriter = () => {
-    checkContext();
-    const stat = regularStat(lock);
-    const temporaries = fs33.readdirSync(directory3).filter((name) => name.startsWith("data.json.") && name.endsWith(".tmp"));
-    if (stat) {
-      if (stat.size > 16384) throw new Error("Unsafe configuration write lock size");
-      const token = parseSettingsWriteLock(fs33.readFileSync(lock, "utf8")).token;
-      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token)) throw new Error("Unsafe configuration write lock token");
-      const intentStat = regularStat(file + ".write-intent");
-      if (intentStat) {
-        if (intentStat.size > 16384 || JSON.parse(fs33.readFileSync(file + ".write-intent", "utf8")).token !== token) throw new Error("Configuration write intent identity changed");
-      }
-      if (!writer) {
-        if (!initial) throw new Error("Configuration write started after startup snapshot");
-        const catalog = regularStat(file);
-        writer = { identity: identity2(stat), token, catalog: catalog ? identity2(catalog) : null };
-      } else if (writerFinished || writer.identity !== identity2(stat) || writer.token !== token) {
-        const catalog = regularStat(file);
-        const catalogIdentity = catalog ? identity2(catalog) : null;
-        const committed = [...temporaryIdentities].some(([name, id2]) => id2 === catalogIdentity && !regularStat(path39.join(directory3, name)));
-        if (writer.identity === identity2(stat) || writer.token === token || catalogIdentity === writer.catalog || !committed) {
-          throw new Error("Configuration write lock ownership changed without an observed atomic commit");
-        }
-        writer = { identity: identity2(stat), token, catalog: catalogIdentity };
-        writerFinished = false;
-        temporaryIdentities.clear();
-        fileIdentity = void 0;
-      }
-      const after = regularStat(lock);
-      if (!after || identity2(after) !== writer.identity) throw new Error("Configuration write lock ownership changed");
-      for (const name of temporaries) {
-        if (intentStat && name === "data.json.write-intent." + token + ".tmp") {
-          regularStat(path39.join(directory3, name));
-          continue;
-        }
-        if (!new RegExp(`^data\\.json\\.${process.pid}\\.[0-9]+\\.[0-9a-f]+\\.tmp$`).test(name)) throw new Error("Unsafe configuration temporary writer");
-        const temporary = regularStat(path39.join(directory3, name));
-        if (!temporary) continue;
-        const before = temporaryIdentities.get(name);
-        if (before && before !== identity2(temporary)) throw new Error("Configuration temporary identity changed");
-        temporaryIdentities.set(name, identity2(temporary));
-      }
-      regularStat(file);
-      initial = false;
-      return true;
-    }
-    if (temporaries.length || regularStat(file + ".write-intent")) throw new Error("Unfinished configuration write requires reconciliation");
-    writerFinished = Boolean(writer);
-    initial = false;
-    return false;
-  };
-  const read2 = () => {
-    checkContext();
-    if (regularStat(lock) || fs33.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
-      throw new Error("Unfinished configuration write requires reconciliation");
-    }
-    const stat = regularStat(file);
-    const currentIdentity = stat ? identity2(stat) : null;
-    if (fileIdentity === void 0) fileIdentity = currentIdentity;
-    if (fileIdentity !== currentIdentity) throw new Error("Configuration identity changed during startup");
-    if (!stat) return null;
-    const fd = fs33.openSync(file, "r");
-    try {
-      if (identity2(fs33.fstatSync(fd)) !== fileIdentity) throw new Error("Configuration identity changed during startup");
-      const value2 = fs33.readFileSync(fd, "utf8");
-      if (identity2(fs33.lstatSync(file)) !== fileIdentity) throw new Error("Configuration identity changed during startup");
-      return value2;
-    } finally {
-      fs33.closeSync(fd);
-    }
-  };
-  const retryRead = new Error("Observed historical writer advanced during asynchronous read");
-  const checkReadMarkers = () => {
-    if (regularStat(lock) || fs33.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) {
-      if (writer && pendingWriter()) throw retryRead;
-      throw new Error("Unfinished configuration write requires reconciliation");
-    }
-  };
-  const readAsync = async () => {
-    checkContext();
-    checkReadMarkers();
-    const stat = regularStat(file), currentIdentity = stat ? identity2(stat) : null;
-    if (fileIdentity === void 0) fileIdentity = currentIdentity;
-    if (fileIdentity !== currentIdentity) throw new Error("Configuration identity changed during startup");
-    const value2 = await readSettingsTextAsync(file);
-    checkContext();
-    checkReadMarkers();
-    const after = regularStat(file);
-    if ((after ? identity2(after) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
-    return value2;
-  };
-  const readAsyncFingerprint = async () => {
-    checkContext();
-    checkReadMarkers();
-    const before = regularStat(file);
-    if ((before ? identity2(before) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
-    const currentHash = await settingsFingerprint(file);
-    checkContext();
-    checkReadMarkers();
-    const after = regularStat(file);
-    if ((after ? identity2(after) : null) !== fileIdentity) throw new Error("Configuration identity changed during startup");
-    return currentHash;
-  };
-  const makeAsyncGuard = (expectedHash) => async () => {
-    if (await readAsyncFingerprint() !== expectedHash) throw new Error("Configuration changed after startup validation; retry safely");
-    if (!allowPendingRuns) {
-      const current = await readAsync();
-      checkCatalog(current === null ? {} : await parseCooperatively(current), assertIdleJournals(path39.join(directory3, "runtime")));
-      if (current !== null && await hashTextCooperatively(current) !== expectedHash) throw new Error("Configuration changed after startup validation; retry safely");
-      checkContext();
-    }
-  };
-  const startedAt = import_perf_hooks5.performance.now();
-  const deadline = startedAt + 2e3;
-  let validProcessingMs = 0;
-  const writerDeadline = startedAt + 1e4;
-  let previous, stableSince = import_perf_hooks5.performance.now();
-  let validated;
-  let wake, changed = false;
-  const watcher = fs33.watch(directory3, () => {
-    changed = true;
-    wake == null ? void 0 : wake();
-  });
-  let watchError;
-  watcher.on("error", (error) => {
-    watchError = error;
-    wake == null ? void 0 : wake();
-  });
-  const wait = async () => {
-    if (changed) {
-      changed = false;
-      return;
-    }
-    const controller = new AbortController();
-    try {
-      await Promise.race([
-        new Promise((resolve19) => {
-          wake = resolve19;
-        }),
-        (0, import_promises.setTimeout)(25, void 0, { signal: controller.signal }).catch((error) => {
-          if (error.name !== "AbortError") throw error;
-        })
-      ]);
-    } finally {
-      wake = void 0;
-      changed = false;
-      controller.abort();
-    }
-  };
-  try {
-    while (true) {
-      if (watchError) throw watchError;
-      checkContext();
-      const checkpoints = allowPendingRuns ? /* @__PURE__ */ new Map() : assertIdleJournals(path39.join(directory3, "runtime"));
-      if (pendingWriter()) {
-        const current = regularStat(file);
-        if (current) {
-          const settings2 = asyncCatalog ? await parseCooperatively(await readSettingsTextAsync(file)) : JSON.parse(fs33.readFileSync(file, "utf8"));
-          assertIdleCatalog(settings2, assertIdleJournals(path39.join(directory3, "runtime")));
-        }
-        if (import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("Unfinished configuration write requires reconciliation; startup wait expired");
-        stableSince = import_perf_hooks5.performance.now();
-        await wait();
-        continue;
-      }
-      const processingStarted = import_perf_hooks5.performance.now();
-      let value2 = null, settings, valid = true, reused = false;
-      let comparison;
-      try {
-        if (asyncCatalog && validated) {
-          comparison = await readAsyncFingerprint();
-          if (comparison === validated.hash) {
-            settings = validated.settings;
-            reused = true;
-          }
-        }
-        if (!reused) value2 = asyncCatalog ? await readAsync() : read2();
-      } catch (error) {
-        if (error !== retryRead) throw error;
-        if (import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("Unfinished configuration write requires reconciliation; startup wait expired");
-        stableSince = import_perf_hooks5.performance.now();
-        await wait();
-        continue;
-      }
-      if (!reused) {
-        try {
-          settings = value2 === null ? null : asyncCatalog ? await parseCooperatively(value2) : JSON.parse(value2);
-        } catch (error) {
-          if (!(error instanceof SyntaxError)) throw error;
-          valid = false;
-        }
-        comparison = asyncCatalog && value2 !== null ? await hashTextCooperatively(value2) : value2;
-      }
-      if (valid && (reused ? comparison !== null : value2 !== null)) checkCatalog(settings, checkpoints);
-      if (asyncCatalog) validated = valid ? { hash: comparison, settings } : void 0;
-      if (asyncCatalog && valid && !writer) validProcessingMs += import_perf_hooks5.performance.now() - processingStarted;
-      if (!valid || previous !== comparison) stableSince = import_perf_hooks5.performance.now();
-      previous = valid ? comparison : void 0;
-      if (writer && import_perf_hooks5.performance.now() >= writerDeadline) throw new Error("AutoOC configuration did not become valid and stable during startup; retry after the legacy writer finishes");
-      if (valid && import_perf_hooks5.performance.now() - stableSince >= 100) {
-        if (asyncCatalog) return makeAsyncGuard(comparison);
-        if (cooperative) return async () => {
-          const current = read2();
-          if (current !== value2) throw new Error("Configuration changed after startup validation; retry safely");
-          if (!allowPendingRuns) assertInstalledExecutionIdle(directory3);
-        };
-        return () => {
-          const current = read2();
-          if (current !== value2) throw new Error("Configuration changed after startup validation; retry safely");
-          if (!allowPendingRuns) assertInstalledExecutionIdle(directory3);
-        };
-      }
-      if (import_perf_hooks5.performance.now() - validProcessingMs >= deadline && !writer) throw new Error("AutoOC configuration did not become valid and stable during startup; retry after the legacy writer finishes");
-      await wait();
-    }
-  } finally {
-    watcher.close();
-  }
-}
+// main.ts
+init_path_identity();
 
 // settings-write-recovery.ts
+var fs42 = __toESM(require("fs"));
+var path49 = __toESM(require("path"));
+var import_crypto33 = require("crypto");
+init_execution_lease();
+init_settings_writer();
+init_cooperative_json();
+init_execution_idle();
+init_settings_writer();
 function statFile(file) {
-  const s = fs34.lstatSync(file);
+  const s = fs42.lstatSync(file);
   if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1) throw new Error("Unsafe interrupted settings artifact");
   return s;
 }
 function small(file) {
   const s = statFile(file);
   if (s.size > 16384) throw new Error("Oversized settings recovery marker");
-  return fs34.readFileSync(file, "utf8");
+  return fs42.readFileSync(file, "utf8");
 }
 function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
-var exists3 = (p) => {
+var exists4 = (p) => {
   try {
-    fs34.lstatSync(p);
+    fs42.lstatSync(p);
     return true;
   } catch (e) {
     if (e.code === "ENOENT") return false;
@@ -18939,22 +21063,22 @@ var exists3 = (p) => {
 };
 async function recoverInterruptedSettingsWrite(directory3, assertOpen = () => {
 }) {
-  const file = path40.join(directory3, "data.json"), intentFile = file + ".write-intent", runtime = path40.join(directory3, "runtime");
-  if (!exists3(intentFile)) return;
+  const file = path49.join(directory3, "data.json"), intentFile = file + ".write-intent", runtime = path49.join(directory3, "runtime");
+  if (!exists4(intentFile)) return;
   const intentText = small(intentFile), intent = JSON.parse(intentText);
   if (intent.schemaVersion !== 1 || !/^[a-f0-9-]{36}$/.test(intent.token || "") || !intent.owner || !Number.isSafeInteger(intent.owner.pid) || intent.owner.pid <= 0 || !/^[a-f0-9]{64}$/.test(intent.originalHash || "") || intent.preparedHash !== void 0 && !/^[a-f0-9]{64}$/.test(intent.preparedHash) || intent.temporary !== void 0 && !new RegExp(`^data\\.json\\.${intent.owner.pid}\\.[0-9]+\\.[0-9a-f]+\\.tmp$`).test(intent.temporary) || intent.preparedHash && !intent.temporary) throw new Error("Invalid interrupted settings proof");
   const owner = readExecutionLeaseOwner(runtime);
   if (JSON.stringify(owner) !== JSON.stringify(intent.owner)) throw new Error("Interrupted settings owner identity changed");
-  const archive = path40.join(runtime, "settings-write-recovery-" + intent.token);
+  const archive = path49.join(runtime, "settings-write-recovery-" + intent.token);
   let primaryHash;
-  await recoverExecutionLeaseAsync(runtime, owner.token, async (currentOwner) => {
+  await recoverExecutionLeaseAsync(runtime, owner.token, async (currentOwner2) => {
     const assertContext = () => {
       assertOpen();
-      const anchor = JSON.parse(small(path40.join(runtime, "execution.lock", "owner.json"))).settingsWriteIntent;
-      if ((anchor == null ? void 0 : anchor.token) !== intent.token || (anchor == null ? void 0 : anchor.sha256) !== (0, import_crypto25.createHash)("sha256").update(intentText, "utf8").digest("hex")) throw new Error("Interrupted settings proof is not bound to its execution owner");
-      if (settingsDirectoryIdentity(directory3) !== intent.directoryIdentity || settingsDirectoryIdentity(runtime) !== intent.runtimeIdentity || small(intentFile) !== intentText || JSON.stringify(readExecutionLeaseOwner(runtime)) !== JSON.stringify(currentOwner)) throw new Error("Interrupted settings installation or proof changed");
-      if (exists3(file + ".write-lock") && settingsWriteLockToken(file + ".write-lock") !== intent.token) throw new Error("Interrupted settings lock token changed");
-      if (fs34.readdirSync(runtime).some((n) => n === "update-pending.json" || n.endsWith(".tmp") || n.endsWith(".write-lock"))) throw new Error("Runtime maintenance is unresolved");
+      const anchor = JSON.parse(small(path49.join(runtime, "execution.lock", "owner.json"))).settingsWriteIntent;
+      if ((anchor == null ? void 0 : anchor.token) !== intent.token || (anchor == null ? void 0 : anchor.sha256) !== (0, import_crypto33.createHash)("sha256").update(intentText, "utf8").digest("hex")) throw new Error("Interrupted settings proof is not bound to its execution owner");
+      if (settingsDirectoryIdentity(directory3) !== intent.directoryIdentity || settingsDirectoryIdentity(runtime) !== intent.runtimeIdentity || small(intentFile) !== intentText || JSON.stringify(readExecutionLeaseOwner(runtime)) !== JSON.stringify(currentOwner2)) throw new Error("Interrupted settings installation or proof changed");
+      if (exists4(file + ".write-lock") && settingsWriteLockToken(file + ".write-lock") !== intent.token) throw new Error("Interrupted settings lock token changed");
+      if (fs42.readdirSync(runtime).some((n) => n === "update-pending.json" || n.endsWith(".tmp") || n.endsWith(".write-lock"))) throw new Error("Runtime maintenance is unresolved");
     };
     assertContext();
     const primaryStat = statFile(file), text3 = await readSettingsTextAsync(file);
@@ -18967,44 +21091,44 @@ async function recoverInterruptedSettingsWrite(directory3, assertOpen = () => {
     if (await settingsFingerprint(file) !== primaryHash || !sameFile(primaryStat, statFile(file))) throw new Error("Saved catalog changed during recovery");
     const intentUpdate = "data.json.write-intent." + intent.token + ".tmp";
     const allowed = /* @__PURE__ */ new Set([intent.temporary, intentUpdate]);
-    const temporaries = () => fs34.readdirSync(directory3).filter((n) => n.startsWith("data.json.") && n.endsWith(".tmp")).sort();
-    const names2 = temporaries();
-    if (names2.some((n) => !allowed.has(n))) throw new Error("Unidentified settings temporary requires explicit recovery");
-    const artifacts = [...names2, ...exists3(file + ".write-lock") ? ["data.json.write-lock"] : [], "data.json.write-intent"];
+    const temporaries = () => fs42.readdirSync(directory3).filter((n) => n.startsWith("data.json.") && n.endsWith(".tmp")).sort();
+    const names4 = temporaries();
+    if (names4.some((n) => !allowed.has(n))) throw new Error("Unidentified settings temporary requires explicit recovery");
+    const artifacts = [...names4, ...exists4(file + ".write-lock") ? ["data.json.write-lock"] : [], "data.json.write-intent"];
     const records = [];
     for (const name of artifacts) {
-      const target = path40.join(directory3, name), stat = statFile(target), hash3 = await settingsFingerprint(target);
+      const target = path49.join(directory3, name), stat = statFile(target), hash4 = await settingsFingerprint(target);
       if (!sameFile(stat, statFile(target))) throw new Error("Interrupted settings artifact changed");
-      records.push({ name, stat, hash: hash3 });
+      records.push({ name, stat, hash: hash4 });
     }
     assertContext();
-    if (JSON.stringify(temporaries()) !== JSON.stringify(names2) || exists3(archive)) throw new Error("Settings recovery state changed or archive exists");
+    if (JSON.stringify(temporaries()) !== JSON.stringify(names4) || exists4(archive)) throw new Error("Settings recovery state changed or archive exists");
     if (await settingsFingerprint(file) !== primaryHash) throw new Error("Saved catalog changed before archival");
-    fs34.mkdirSync(archive);
+    fs42.mkdirSync(archive);
     const moved = [];
     try {
       for (const record of records) {
         assertOpen();
-        const target = path40.join(directory3, record.name);
+        const target = path49.join(directory3, record.name);
         if (!sameFile(record.stat, statFile(target)) || await settingsFingerprint(target) !== record.hash) throw new Error("Interrupted settings artifact changed before archival");
         for (let attempt = 0; ; attempt++) {
           assertOpen();
           if (!sameFile(record.stat, statFile(target))) throw new Error("Interrupted settings artifact identity changed");
           try {
-            await fs34.promises.rename(target, path40.join(archive, record.name));
+            await fs42.promises.rename(target, path49.join(archive, record.name));
             break;
           } catch (error) {
             if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code || "") || attempt >= 4) throw error;
-            await new Promise((resolve19) => setTimeout(resolve19, 50 * (attempt + 1)));
+            await new Promise((resolve23) => setTimeout(resolve23, 50 * (attempt + 1)));
           }
         }
         moved.push(record.name);
       }
       if (await settingsFingerprint(file) !== primaryHash || !sameFile(primaryStat, statFile(file))) throw new Error("Saved catalog changed after archival");
-      for (const record of records) if (await settingsFingerprint(path40.join(archive, record.name)) !== record.hash) throw new Error("Settings recovery archive verification failed");
+      for (const record of records) if (await settingsFingerprint(path49.join(archive, record.name)) !== record.hash) throw new Error("Settings recovery archive verification failed");
       assertOpen();
-      const receipt = { schemaVersion: 1, at: (/* @__PURE__ */ new Date()).toISOString(), token: intent.token, owner: currentOwner, primaryHash, moved, artifacts: records.map((r) => ({ name: r.name, hash: r.hash })), temporaryPromoted: false, executionsResumed: false };
-      const handle = await fs34.promises.open(path40.join(archive, "receipt.json"), "wx", 384);
+      const receipt = { schemaVersion: 1, at: (/* @__PURE__ */ new Date()).toISOString(), token: intent.token, owner: currentOwner2, primaryHash, moved, artifacts: records.map((r) => ({ name: r.name, hash: r.hash })), temporaryPromoted: false, executionsResumed: false };
+      const handle = await fs42.promises.open(path49.join(archive, "receipt.json"), "wx", 384);
       try {
         await handle.writeFile(JSON.stringify(receipt, null, 2));
         await handle.sync();
@@ -19012,11 +21136,22 @@ async function recoverInterruptedSettingsWrite(directory3, assertOpen = () => {
         await handle.close();
       }
     } catch (error) {
-      fs34.writeFileSync(path40.join(archive, "failure.json"), JSON.stringify({ moved, error: String(error) }), { flag: "wx", mode: 384 });
+      fs42.writeFileSync(path49.join(archive, "failure.json"), JSON.stringify({ moved, error: String(error) }), { flag: "wx", mode: 384 });
       throw error;
     }
   });
   return { archive, primaryHash, executionsResumed: false, temporaryPromoted: false };
+}
+
+// page-archive-contract.ts
+init_page_history_review();
+var import_crypto34 = require("crypto");
+function validArchiveDecision(action2, q) {
+  return ["plan-page-archive", "apply-page-archive", "recover-page-archive"].includes(action2) && q && typeof q === "object" && Object.keys(q).every((k) => ["requestId", "selectedRunIds", "reviewHash", ...action2 === "plan-page-archive" ? [] : ["planHash"]].includes(k)) && validPageHistoryReviewRequest({ requestId: q.requestId, selectedRunIds: q.selectedRunIds }) && typeof q.reviewHash === "string" && /^[a-f0-9]{64}$/.test(q.reviewHash) && (action2 === "plan-page-archive" || typeof q.planHash === "string" && /^[a-f0-9]{64}$/.test(q.planHash));
+}
+function validArchiveResult(cmd, r) {
+  if (cmd.action === "plan-page-archive") return (r == null ? void 0 : r.status) === "planned" && r.requestId === cmd.request.requestId && r.reviewHash === cmd.request.reviewHash && /^[a-f0-9]{64}$/.test(r.planHash) && r.unknownEffectsPreserved === true;
+  return (r == null ? void 0 : r.requestId) === "continue-" + (0, import_crypto34.createHash)("sha256").update(cmd.request.requestId).digest("hex") && r.pageId === cmd.request.reviewHash.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") && typeof r.created === "boolean";
 }
 
 // execution-presentation.ts
@@ -19046,19 +21181,26 @@ function presentationFields(value2) {
 }
 
 // cli-plugin-requests.ts
-var fs36 = __toESM(require("fs"));
-var path42 = __toESM(require("path"));
-var import_crypto27 = require("crypto");
+var fs44 = __toESM(require("fs"));
+var path51 = __toESM(require("path"));
+var import_crypto36 = require("crypto");
 var import_perf_hooks6 = require("perf_hooks");
-var import_timers4 = require("timers");
+var import_timers6 = require("timers");
+init_execution_lease();
+init_execution_journal();
+init_execution_concurrency_settings();
+init_work_pages();
+init_execution_timing();
+init_page_creation();
 
 // page-management.ts
-var fs35 = __toESM(require("fs"));
-var path41 = __toESM(require("path"));
-var import_crypto26 = require("crypto");
+var fs43 = __toESM(require("fs"));
+var path50 = __toESM(require("path"));
+var import_crypto35 = require("crypto");
+init_work_pages();
 var kinds = ["merge", "finish", "discard", "delete"];
 var actionKinds = { "merge-start": "merge", "merge-complete": "merge", "merge-abort": "merge", archive: "finish", "remove-worktree": "finish", discard: "discard", delete: "delete" };
-var hash2 = (value2) => (0, import_crypto26.createHash)("sha256").update(JSON.stringify(value2)).digest("hex");
+var hash3 = (value2) => (0, import_crypto35.createHash)("sha256").update(JSON.stringify(value2)).digest("hex");
 var object3 = (value2) => !!value2 && typeof value2 === "object" && !Array.isArray(value2);
 var text2 = (value2, max = 8192) => typeof value2 === "string" && value2.length > 0 && value2.length <= max && !/[\0\r\n]/.test(value2);
 function validPageManagementCommand(value2) {
@@ -19069,12 +21211,12 @@ function validPageManagementCommand(value2) {
   } catch (e) {
     return false;
   }
-  if (r.targetDirectory !== void 0 && (!text2(r.targetDirectory) || !path41.isAbsolute(r.targetDirectory))) return false;
+  if (r.targetDirectory !== void 0 && (!text2(r.targetDirectory) || !path50.isAbsolute(r.targetDirectory))) return false;
   if (value2.command === "review-page") return kinds.includes(r.kind) && Object.keys(r).every((key) => ["pageId", "kind", ...r.kind === "merge" ? ["targetDirectory"] : []].includes(key));
   if (typeof r.action !== "string" || !Object.prototype.hasOwnProperty.call(actionKinds, r.action) || typeof r.reviewHash !== "string" || !/^[a-f0-9]{64}$/.test(r.reviewHash)) return false;
   const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete"] : [];
   if (!Object.keys(r).every((key) => ["pageId", "action", "reviewHash", ...extra].includes(key))) return false;
-  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path41.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true);
+  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path50.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true);
 }
 var PageManagementError = class extends Error {
 };
@@ -19094,7 +21236,7 @@ async function managePage(host, command, blockers) {
     ] };
     if (host.isLifecycleStopped() || ((_b = host.settings.workPages) == null ? void 0 : _b.filter((p) => p.id === page.id).length) !== 1 || workPageRevision(host.settings.workPages.find((p) => p.id === page.id)) !== workPageRevision(page)) throw new Error("Page changed during review; review again");
     const sessions = host.pageBlockingSessions(kind === "merge" ? void 0 : page.id);
-    const reviewHash2 = hash2([kind, workPageRevision(page), review.hash, kind === "merge" ? review.target : null, sessions]);
+    const reviewHash2 = hash3([kind, workPageRevision(page), review.hash, kind === "merge" ? review.target : null, sessions]);
     if (command.command === "review-page") {
       const r = review;
       const visible = kind === "merge" ? {
@@ -19171,10 +21313,12 @@ function boundedResult(host, result) {
 }
 
 // cli-plugin-requests.ts
+init_execution_failure();
+init_page_history_review();
 function executionSummary(state, presentation = state) {
-  const { runId, workflowId, phase, revision, nextStepId } = state;
+  const { runId: runId2, workflowId, phase, revision, nextStepId } = state;
   return {
-    runId,
+    runId: runId2,
     workflowId,
     phase,
     revision,
@@ -19193,22 +21337,22 @@ function startPluginRequestPump(host, onFailure) {
     });
   };
   const schedule = () => {
-    if (!stopped && !wake) wake = (0, import_timers4.setImmediate)(() => {
+    if (!stopped && !wake) wake = (0, import_timers6.setImmediate)(() => {
       wake = void 0;
       tick();
     });
   };
-  const timer = (0, import_timers4.setInterval)(tick, 200);
+  const timer = (0, import_timers6.setInterval)(tick, 200);
   (_a = timer.unref) == null ? void 0 : _a.call(timer);
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    (0, import_timers4.clearInterval)(timer);
-    if (wake) (0, import_timers4.clearImmediate)(wake);
+    (0, import_timers6.clearInterval)(timer);
+    if (wake) (0, import_timers6.clearImmediate)(wake);
     watcher == null ? void 0 : watcher.close();
   };
   try {
-    watcher = fs36.watch(host.directory, { persistent: false }, (_event, file) => {
+    watcher = fs44.watch(host.directory, { persistent: false }, (_event, file) => {
       if (!file || /\.(request|cancel)$/.test(String(file))) schedule();
     });
     watcher.on("error", () => {
@@ -19222,70 +21366,72 @@ function startPluginRequestPump(host, onFailure) {
 }
 var uuid3 = /^[a-f0-9-]{36}$/;
 function regularDirectory2(directory3) {
-  const stat = fs36.lstatSync(directory3);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || fs36.realpathSync(directory3) !== directory3) throw new Error("Unsafe CLI request directory");
+  const stat = fs44.lstatSync(directory3);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || fs44.realpathSync(directory3) !== directory3) throw new Error("Unsafe CLI request directory");
 }
-function read(file) {
-  const stat = fs36.lstatSync(file);
+function read3(file) {
+  const stat = fs44.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe CLI request file");
   const fileMax = file.endsWith(".request") ? WORKFLOW_EDIT_MAX_REQUEST_BYTES : file.endsWith(".receipt") ? 16 * 1024 * 1024 : 65536;
   if (stat.size > fileMax) throw Object.assign(new Error(`CLI request size ${stat.size} exceeds maximum ${fileMax} UTF-8 bytes`), { code: "CLI_SIZE" });
-  const bytes = fs36.readFileSync(file);
+  const bytes = fs44.readFileSync(file);
   const value2 = JSON.parse(bytes.toString("utf8"));
   const max = file.endsWith(".request") && ((value2 == null ? void 0 : value2.command) === "edit-workflow" || (value2 == null ? void 0 : value2.command) === "edit-task") ? WORKFLOW_EDIT_MAX_REQUEST_BYTES : file.endsWith(".receipt") && (value2 == null ? void 0 : value2.sharingResult) ? 16 * 1024 * 1024 : 65536;
   if (bytes.length > max) throw Object.assign(new Error(`CLI request size ${bytes.length} exceeds maximum ${max} UTF-8 bytes`), { code: "CLI_SIZE" });
   return value2;
 }
 function write(file, value2) {
-  const fd = fs36.openSync(file, "wx", 384);
+  const fd = fs44.openSync(file, "wx", 384);
   try {
-    fs36.writeFileSync(fd, JSON.stringify(value2));
-    fs36.fsyncSync(fd);
+    fs44.writeFileSync(fd, JSON.stringify(value2));
+    fs44.fsyncSync(fd);
   } finally {
-    fs36.closeSync(fd);
+    fs44.closeSync(fd);
   }
 }
 async function replace(file, value2, check, asyncFlush = true) {
-  const temp = file + "." + (0, import_crypto27.randomUUID)() + ".tmp";
+  const temp = file + "." + (0, import_crypto36.randomUUID)() + ".tmp";
   check();
   const deadline = import_perf_hooks6.performance.now() + 2e3;
   let lastError;
   const bytes = JSON.stringify(value2);
   let owned;
   const sameTemporary = () => {
-    if (!owned || !fs36.existsSync(temp)) return false;
-    const current = fs36.lstatSync(temp);
+    if (!owned || !fs44.existsSync(temp)) return false;
+    const current = fs44.lstatSync(temp);
     return current.isFile() && !current.isSymbolicLink() && current.nlink === 1 && current.dev === owned.dev && current.ino === owned.ino;
   };
   try {
-    const fd = fs36.openSync(temp, "wx", 384);
+    const fd = fs44.openSync(temp, "wx", 384);
     try {
-      owned = fs36.fstatSync(fd);
-      fs36.writeFileSync(fd, bytes);
-      if (asyncFlush) await new Promise((resolve19, reject) => fs36.fsync(fd, (error) => error ? reject(error) : resolve19()));
-      else fs36.fsyncSync(fd);
+      owned = fs44.fstatSync(fd);
+      fs44.writeFileSync(fd, bytes);
+      if (asyncFlush) await new Promise((resolve23, reject) => fs44.fsync(fd, (error) => error ? reject(error) : resolve23()));
+      else fs44.fsyncSync(fd);
     } finally {
-      fs36.closeSync(fd);
+      fs44.closeSync(fd);
     }
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0 && import_perf_hooks6.performance.now() >= deadline) throw lastError;
-      if (!sameTemporary() || fs36.readFileSync(temp, "utf8") !== bytes) throw new Error("CLI publication temporary identity changed");
+      if (!sameTemporary() || fs44.readFileSync(temp, "utf8") !== bytes) throw new Error("CLI publication temporary identity changed");
       check();
-      if (fs36.existsSync(file)) read(file);
+      if (fs44.existsSync(file)) read3(file);
       try {
-        fs36.renameSync(temp, file);
+        fs44.renameSync(temp, file);
         return;
       } catch (error) {
         lastError = error;
         if (!["EPERM", "EACCES", "EBUSY"].includes(error.code || "") || attempt >= 12 || import_perf_hooks6.performance.now() >= deadline) throw error;
-        await new Promise((resolve19) => (0, import_timers4.setTimeout)(resolve19, Math.min(20 * (attempt + 1), 100)));
+        await new Promise((resolve23) => (0, import_timers6.setTimeout)(resolve23, Math.min(20 * (attempt + 1), 100)));
       }
     }
   } finally {
-    if (sameTemporary() && fs36.statSync(temp).size === Buffer.byteLength(bytes) && fs36.readFileSync(temp, "utf8") === bytes) fs36.unlinkSync(temp);
+    if (sameTemporary() && fs44.statSync(temp).size === Buffer.byteLength(bytes) && fs44.readFileSync(temp, "utf8") === bytes) fs44.unlinkSync(temp);
   }
 }
 function validCommand(value2) {
+  if ((value2 == null ? void 0 : value2.command) === "page-history-archive") return validArchiveDecision(value2.action, value2.request) && Object.keys(value2).every((k) => ["command", "action", "request", "protocol", "owner", "id", "submittedAt", "expiresAt"].includes(k));
+  if ((value2 == null ? void 0 : value2.command) === "review-page-history") return validPageHistoryReviewRequest(value2.request) && Object.keys(value2).every((key) => ["command", "request", "protocol", "owner", "id", "submittedAt", "expiresAt"].includes(key));
   if ((value2 == null ? void 0 : value2.command) === "share-workflows") return validSharingCommand(value2);
   if ((value2 == null ? void 0 : value2.command) === "review-page" || (value2 == null ? void 0 : value2.command) === "page-action") return validPageManagementCommand(value2);
   if ((value2 == null ? void 0 : value2.command) === "create-page") return (value2.recover === void 0 || typeof value2.recover === "boolean") && validPageCreationRequest(value2.request) && ["workflowId", "taskId", "stepId", "pageId", "runId"].every((key) => value2[key] === void 0);
@@ -19296,18 +21442,18 @@ function validCommand(value2) {
   } catch (e) {
     return false;
   }
-  const id2 = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\0\r\n]/.test(v);
-  return value2 && ["run", "resume", "reconcile"].includes(value2.command) && (id2(value2.workflowId) && value2.taskId === void 0 || id2(value2.taskId) && value2.workflowId === void 0) && (value2.stepId === void 0 || id2(value2.stepId) && id2(value2.workflowId) && value2.taskId === void 0) && (value2.command === "run" ? value2.runId === void 0 : typeof value2.runId === "string" && value2.runId.length <= 256 && /^[a-zA-Z0-9-]+$/.test(value2.runId));
+  const id3 = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\0\r\n]/.test(v);
+  return value2 && ["run", "resume", "reconcile"].includes(value2.command) && (id3(value2.workflowId) && value2.taskId === void 0 || id3(value2.taskId) && value2.workflowId === void 0) && (value2.stepId === void 0 || id3(value2.stepId) && id3(value2.workflowId) && value2.taskId === void 0) && (value2.command === "run" ? value2.runId === void 0 : typeof value2.runId === "string" && value2.runId.length <= 256 && /^[a-zA-Z0-9-]+$/.test(value2.runId));
 }
 function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({}), capabilities = {}) {
   lease.assertOwned();
-  const root = fs36.realpathSync(lease.directory), directory3 = path42.join(root, "cli-" + lease.token);
-  fs36.mkdirSync(directory3, { mode: 448 });
+  const root = fs44.realpathSync(lease.directory), directory3 = path51.join(root, "cli-" + lease.token);
+  fs44.mkdirSync(directory3, { mode: 448 });
   regularDirectory2(directory3);
-  const descriptor = path42.join(directory3, "host");
+  const descriptor = path51.join(directory3, "host");
   let heartbeatAt = Date.now();
   let publishedLimit = concurrencySettings(getConcurrency()).maxConcurrentExecutions;
-  const hostDescriptor = () => ({ protocol: 1, owner: lease.token, pid: process.pid, heartbeatAt, requestInspection: 1, phaseTimings: 1, taskEditing: capabilities.editTask ? 1 : 0, workflowEditing: !!edit, ...edit || capabilities.editTask ? { workflowEditMaxChangesBytes: WORKFLOW_EDIT_MAX_CHANGES_BYTES } : {}, concurrentExecutions: publishedLimit, sharedWorkspaceConcurrency: true, codeStepSelection: true, nestedWorkflows: 1, ...capabilities.pageSelection ? { pageSelection: 1 } : {}, ...capabilities.pages ? { pageCreation: 1, pageCreationRecovery: 1 } : {}, ...capabilities.managePage ? { pageManagement: 1 } : {}, ...capabilities.sharing ? { workflowSharing: 1 } : {} });
+  const hostDescriptor = () => ({ protocol: 1, owner: lease.token, pid: process.pid, heartbeatAt, requestInspection: 1, phaseTimings: 1, taskEditing: capabilities.editTask ? 1 : 0, workflowEditing: !!edit, ...edit || capabilities.editTask ? { workflowEditMaxChangesBytes: WORKFLOW_EDIT_MAX_CHANGES_BYTES } : {}, concurrentExecutions: publishedLimit, sharedWorkspaceConcurrency: true, codeStepSelection: true, nestedWorkflows: 1, ...capabilities.archive ? { pageHistoryArchive: 1 } : {}, ...capabilities.reviewHistory ? { pageHistoryReview: 1 } : {}, ...capabilities.pageSelection ? { pageSelection: 1 } : {}, ...capabilities.pages ? { pageCreation: 1, pageCreationRecovery: 1 } : {}, ...capabilities.managePage ? { pageManagement: 1 } : {}, ...capabilities.sharing ? { workflowSharing: 1 } : {} });
   write(descriptor, hostDescriptor());
   let closed = false;
   let failure, polling, pagePolling;
@@ -19319,16 +21465,16 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
   };
   const checkDescriptor = () => {
     check();
-    const previous = read(descriptor);
+    const previous = read3(descriptor);
     if (previous.protocol !== 1 || previous.owner !== lease.token || previous.pid !== process.pid) throw new Error("CLI host identity changed");
   };
-  const receipt = (id2, value2) => {
-    const file = path42.join(directory3, id2 + ".receipt");
-    return replace(file, { protocol: 1, owner: lease.token, id: id2, ...value2 }, () => {
+  const receipt = (id3, value2) => {
+    const file = path51.join(directory3, id3 + ".receipt");
+    return replace(file, { protocol: 1, owner: lease.token, id: id3, ...value2 }, () => {
       check();
-      if (fs36.existsSync(file)) {
-        const previous = read(file);
-        if (previous.protocol !== 1 || previous.owner !== lease.token || previous.id !== id2) throw new Error("CLI receipt identity changed");
+      if (fs44.existsSync(file)) {
+        const previous = read3(file);
+        if (previous.protocol !== 1 || previous.owner !== lease.token || previous.id !== id3) throw new Error("CLI receipt identity changed");
       }
     });
   };
@@ -19339,12 +21485,12 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
     for (const execution of active.values()) execution.controller.abort();
     (_a = capabilities.pages) == null ? void 0 : _a.close();
     check();
-    if (fs36.existsSync(descriptor)) {
+    if (fs44.existsSync(descriptor)) {
       checkDescriptor();
-      fs36.unlinkSync(descriptor);
+      fs44.unlinkSync(descriptor);
     }
   };
-  const fail = () => {
+  const fail2 = () => {
     failure || (failure = new Error("CLI receipt publication failed; inspect status and receipt; do not launch again"));
     try {
       close();
@@ -19369,70 +21515,83 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
       }
     }
     if (closed) return;
-    for (const execution of active.values()) if (fs36.existsSync(path42.join(directory3, execution.id + ".cancel"))) {
-      read(path42.join(directory3, execution.id + ".cancel"));
+    for (const execution of active.values()) if (fs44.existsSync(path51.join(directory3, execution.id + ".cancel"))) {
+      read3(path51.join(directory3, execution.id + ".cancel"));
       execution.controller.abort();
     }
-    for (const name of fs36.readdirSync(directory3)) {
+    for (const name of fs44.readdirSync(directory3)) {
       if (!name.endsWith(".request")) continue;
-      const id2 = name.slice(0, -8);
-      if (!uuid3.test(id2)) continue;
-      if (seen.has(id2) || fs36.existsSync(path42.join(directory3, id2 + ".receipt"))) continue;
-      seen.add(id2);
+      const id3 = name.slice(0, -8);
+      if (!uuid3.test(id3)) continue;
+      if (seen.has(id3) || fs44.existsSync(path51.join(directory3, id3 + ".receipt"))) continue;
+      seen.add(id3);
       let request2;
       try {
-        request2 = read(path42.join(directory3, name));
+        request2 = read3(path51.join(directory3, name));
       } catch (error) {
-        await receipt(id2, { status: "rejected", error: (error == null ? void 0 : error.code) === "CLI_SIZE" ? error.message : "Invalid CLI request" });
+        await receipt(id3, { status: "rejected", error: (error == null ? void 0 : error.code) === "CLI_SIZE" ? error.message : "Invalid CLI request" });
         continue;
       }
       if ((request2 == null ? void 0 : request2.command) === "edit-workflow" || (request2 == null ? void 0 : request2.command) === "edit-task") {
         const error = workflowEditSizeError(request2);
         if (error) {
-          await receipt(id2, { status: "rejected", error });
+          await receipt(id3, { status: "rejected", error });
           continue;
         }
       }
-      if (!request2 || request2.protocol !== 1 || request2.owner !== lease.token || request2.id !== id2 || !validCommand(request2) || !Number.isFinite(request2.expiresAt) || request2.expiresAt < Date.now() || request2.expiresAt > Date.now() + 6e4 || fs36.existsSync(path42.join(directory3, id2 + ".cancel"))) {
-        await receipt(id2, { status: "rejected", error: "Expired, cancelled or invalid CLI request" });
+      if (!request2 || request2.protocol !== 1 || request2.owner !== lease.token || request2.id !== id3 || !validCommand(request2) || !Number.isFinite(request2.expiresAt) || request2.expiresAt < Date.now() || request2.expiresAt > Date.now() + 6e4 || fs44.existsSync(path51.join(directory3, id3 + ".cancel"))) {
+        await receipt(id3, { status: "rejected", error: "Expired, cancelled or invalid CLI request" });
         continue;
       }
       if (closed) return;
+      const archival = request2.command === "page-history-archive", historyReview = request2.command === "review-page-history" || archival;
+      if (archival && !capabilities.archive) {
+        await receipt(id3, { status: "rejected", error: "History archive unavailable" });
+        continue;
+      }
+      if (historyReview && !capabilities.reviewHistory) {
+        await receipt(id3, { status: "rejected", error: "Loaded AutoOC does not support history review" });
+        continue;
+      }
+      if (historyReview && active.size || [...active.values()].some((entry) => entry.definition === "history-review")) {
+        await receipt(id3, { status: "rejected", error: "History review requires the exclusive current owner; wait for pending CLI work" });
+        continue;
+      }
       const sharing = request2.command === "share-workflows";
       const pageManagement = request2.command === "review-page" || request2.command === "page-action", reading = request2.command === "review-page" || sharing;
       if (sharing && !capabilities.sharing) {
-        await receipt(id2, { status: "rejected", error: "Loaded AutoOC does not support shared workflows; reload a compatible plugin" });
+        await receipt(id3, { status: "rejected", error: "Loaded AutoOC does not support shared workflows; reload a compatible plugin" });
         continue;
       }
       if (pageManagement && !capabilities.managePage) {
-        await receipt(id2, { status: "rejected", error: "Loaded AutoOC does not support page management; reload a compatible plugin" });
+        await receipt(id3, { status: "rejected", error: "Loaded AutoOC does not support page management; reload a compatible plugin" });
         continue;
       }
       if (request2.command === "create-page" && !capabilities.pages) {
-        await receipt(id2, { status: "rejected", error: "Loaded AutoOC does not support page creation" });
+        await receipt(id3, { status: "rejected", error: "Loaded AutoOC does not support page creation" });
         continue;
       }
       if (request2.pageId && !capabilities.pageSelection) {
-        await receipt(id2, { status: "rejected", error: "Loaded AutoOC does not support page selection; reload the updated plugin." });
+        await receipt(id3, { status: "rejected", error: "Loaded AutoOC does not support page selection; reload the updated plugin." });
         continue;
       }
-      const definition = JSON.stringify(pageManagement ? [request2.command, request2.request.pageId, request2.request.kind || request2.request.action] : request2.command === "create-page" ? ["create-page", request2.request.requestId] : [request2.pageId || "main", request2.taskId ? "task" : "workflow", request2.taskId || request2.workflowId]);
+      const definition = historyReview ? "history-review" : JSON.stringify(pageManagement ? [request2.command, request2.request.pageId, request2.request.kind || request2.request.action] : request2.command === "create-page" ? ["create-page", request2.request.requestId] : [request2.pageId || "main", request2.taskId ? "task" : "workflow", request2.taskId || request2.workflowId]);
       const duplicate = [...active.values()].some((e) => e.definition === definition);
       const limit = concurrencySettings(getConcurrency()).maxConcurrentExecutions;
       const executing = [...active.values()].filter((e) => !e.reading);
       const editing = request2.command === "edit-workflow" || request2.command === "edit-task" || request2.command === "page-action";
       const busy = duplicate && request2.command !== "create-page" ? "AutoOC is already executing this CLI definition" : reading ? void 0 : request2.command !== "create-page" && limit > 0 && executing.length >= limit ? `Concurrent execution limit reached (${limit})` : executing.some((e) => e.editing) || editing && executing.length ? "Catalog and page mutations require exclusive execution" : void 0;
       if (busy) {
-        await receipt(id2, { status: "rejected", error: busy });
+        await receipt(id3, { status: "rejected", error: busy });
         continue;
       }
-      const execution = { id: id2, controller: new AbortController(), editing, reading, definition, done: void 0 };
-      active.set(id2, execution);
+      const execution = { id: id3, controller: new AbortController(), editing, reading, definition, done: void 0 };
+      active.set(id3, execution);
       let checkpoint;
       const receivedAt = Date.now();
       const submittedAt = Number.isFinite(request2.submittedAt) && request2.submittedAt <= receivedAt && request2.submittedAt >= request2.expiresAt - 6e4 ? request2.submittedAt : request2.expiresAt - 3e4;
       const timing = { submittedAt, receivedAt, queueMs: Math.max(0, receivedAt - submittedAt) };
-      const publish2 = (value2) => receipt(id2, { timing, ...value2, updatedAt: Date.now() });
+      const publish2 = (value2) => receipt(id3, { timing, ...value2, updatedAt: Date.now() });
       const accepted = publish2({ status: "accepted" });
       execution.done = (async () => {
         let publications = Promise.resolve();
@@ -19440,8 +21599,20 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
         try {
           await accepted;
           if (closed) throw new Error("CLI host closed before execution");
-          if (Date.now() >= request2.expiresAt || fs36.existsSync(path42.join(directory3, id2 + ".cancel"))) {
+          if (Date.now() >= request2.expiresAt || fs44.existsSync(path51.join(directory3, id3 + ".cancel"))) {
             await publish2({ status: "rejected", error: "Expired or cancelled before execution" });
+            return;
+          }
+          if (archival) {
+            const result = await capabilities.archive(request2);
+            if (!validArchiveResult(request2, result)) throw new Error("Invalid archive result");
+            await publish2({ status: "completed", archiveResult: result });
+            return;
+          }
+          if (historyReview) {
+            const result = await capabilities.reviewHistory(request2.request);
+            if (!validPageHistoryReviewResult(result, request2.request)) throw new Error("Invalid history review result");
+            await publish2({ status: "completed", historyReviewResult: result });
             return;
           }
           if (request2.command === "create-page") {
@@ -19467,7 +21638,7 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
             await publish2({ status: "completed", editResult: result });
             return;
           }
-          await withExecutionTiming(root, { requestId: id2, runId: request2.runId, queueMs: timing.queueMs }, async (context) => {
+          await withExecutionTiming(root, { requestId: id3, runId: request2.runId, queueMs: timing.queueMs }, async (context) => {
             const result = await execute(request2, execution.controller.signal, (state, presentation) => {
               if (!acceptingProgress) return Promise.resolve();
               const next = executionSummary(state, presentation);
@@ -19486,13 +21657,14 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
           acceptingProgress = false;
           await publications.catch(() => {
           });
+          const archiveError = archival && error instanceof Error && ["Preparation pending: explicit recovery required", "Stale or blocked native review", "Stale archive plan", "Preparation evidence mismatch", "Preparation preimage mismatch", "Archive identity mismatch", "Git or catalog changed"].includes(error.message) ? error.message : void 0;
           try {
-            await publish2({ status: "failed", checkpoint, error: pageManagement && error instanceof PageManagementError ? error.message : request2.command === "edit-workflow" || request2.command === "edit-task" ? "Workflow edit failed; keep Obsidian open and inspect this request" : executionAdmissionDiagnostic(error) || "Plugin execution or receipt publication failed; inspect the recorded request and run; do not launch again" });
+            await publish2({ status: "failed", checkpoint, error: archiveError || (pageManagement && error instanceof PageManagementError ? error.message : request2.command === "edit-workflow" || request2.command === "edit-task" ? "Workflow edit failed; keep Obsidian open and inspect this request" : executionAdmissionDiagnostic(error) || "Plugin execution or receipt publication failed; inspect the recorded request and run; do not launch again") });
           } catch (e) {
-            fail();
+            fail2();
           }
         } finally {
-          if (active.get(id2) === execution) active.delete(id2);
+          if (active.get(id3) === execution) active.delete(id3);
         }
       })();
       await accepted.catch(() => {
@@ -19500,7 +21672,7 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
     }
     if (!closed && capabilities.pages && !pagePolling) {
       pagePolling = capabilities.pages.poll().catch(() => {
-        fail();
+        fail2();
       }).finally(() => {
         pagePolling = void 0;
       });
@@ -19510,7 +21682,7 @@ function createPluginRequestHost(lease, execute, edit, getConcurrency = () => ({
     if (failure) return Promise.reject(failure);
     if (polling) return polling;
     polling = pollOnce().catch(() => {
-      fail();
+      fail2();
       throw failure;
     }).finally(() => {
       polling = void 0;
@@ -19533,7 +21705,11 @@ function validPageManagementResult(result, command) {
   return (result == null ? void 0 : result.command) === command.command && result.pageId === command.request.pageId && (command.command === "review-page" ? result.kind === command.request.kind && /^[a-f0-9]{64}$/.test(result.reviewHash) && !!result.review && result.applied === void 0 : result.action === command.request.action && result.applied === true);
 }
 
+// main.ts
+init_execution_failure();
+
 // opencode-script.ts
+init_opencode_profile();
 function buildOpenCodeScript(options) {
   const { pidFile, secretEnv, safeCwd, gitCmds, bin, model, effectiveAgent, effectiveTask, promptFile, outFile, errFile, doneFile, taskCwd } = options;
   let launchScript;
@@ -19613,13 +21789,16 @@ function buildOpenCodeScript(options) {
   return launchScript;
 }
 
+// main.ts
+init_opencode_profile();
+
 // opencode2-catalog.ts
 function parseChoices(kind, output) {
   const choices = /* @__PURE__ */ new Map();
   if (kind === "models") {
     for (const line of output.split(/\r?\n/)) {
-      const id2 = line.trim();
-      if (/^[^/\s]+\/\S+$/.test(id2)) choices.set(id2, id2);
+      const id3 = line.trim();
+      if (/^[^/\s]+\/\S+$/.test(id3)) choices.set(id3, id3);
     }
   } else {
     const agents = JSON.parse(output);
@@ -19636,22 +21815,22 @@ var OpenCode2Catalog = class {
     this.lists = /* @__PURE__ */ new Map();
     this.pending = /* @__PURE__ */ new Map();
   }
-  choices(path54, cwd, kind) {
-    return this.lists.get(JSON.stringify([path54, cwd, kind])) || [];
+  choices(path63, cwd, kind) {
+    return this.lists.get(JSON.stringify([path63, cwd, kind])) || [];
   }
-  refresh(path54, cwd, kind) {
-    const key = JSON.stringify([path54, cwd, kind]);
+  refresh(path63, cwd, kind) {
+    const key = JSON.stringify([path63, cwd, kind]);
     const pending = this.pending.get(key);
     if (pending) return pending;
-    const request2 = this.discover(path54, cwd, kind, this.lists.get(key)).then((choices) => {
+    const request2 = this.discover(path63, cwd, kind, this.lists.get(key)).then((choices) => {
       this.lists.set(key, choices);
       return choices;
     }).finally(() => this.pending.delete(key));
     this.pending.set(key, request2);
     return request2;
   }
-  async discover(path54, cwd, kind, previous) {
-    const bin = resolveInteractiveCli("opencode2", path54);
+  async discover(path63, cwd, kind, previous) {
+    const bin = resolveInteractiveCli("opencode2", path63);
     if (!bin) throw new Error("Set the OpenCode 2 CLI executable in AutoOC Settings.");
     await assertOpenCode2(bin);
     const args = kind === "models" ? ["models"] : ["debug", "agents"];
@@ -19659,7 +21838,7 @@ var OpenCode2Catalog = class {
     try {
       let choices = [];
       for (const waitMs of [0, 1e3, 1200, 1800]) {
-        if (waitMs) await new Promise((resolve19) => setTimeout(resolve19, waitMs));
+        if (waitMs) await new Promise((resolve23) => setTimeout(resolve23, waitMs));
         choices = await query();
         if (choices.length && (previous == null ? void 0 : previous.length) === choices.length && choices.every((choice, i) => choice.value === previous[i].value && choice.label === previous[i].label)) break;
         previous = choices;
@@ -19765,21 +21944,21 @@ function addOpenCode2CatalogList(root, kind, catalog, location, refreshed) {
 function createSettingsLayout(root, expanded, selectedEngine) {
   root.addClass("auto-oc-settings");
   const navigation = root.createEl("nav", { cls: "auto-oc-settings-navigation", attr: { "aria-label": "Settings sections" } });
-  const section = (parent, id2, title, description, open = true) => {
+  const section = (parent, id3, title, description, open = true) => {
     var _a;
     const details = parent.createEl("details", { cls: "auto-oc-settings-section" });
-    details.open = (_a = expanded.get(id2)) != null ? _a : open;
+    details.open = (_a = expanded.get(id3)) != null ? _a : open;
     const summary3 = details.createEl("summary", { text: title });
-    details.addEventListener("toggle", () => expanded.set(id2, details.open));
+    details.addEventListener("toggle", () => expanded.set(id3, details.open));
     const body = details.createDiv("auto-oc-settings-section-body");
     if (description) body.createEl("p", { text: description, cls: "setting-item-description" });
     return { details, summary: summary3, body };
   };
-  const top = (id2, title, description) => {
-    const item = section(root, id2, title, description);
+  const top = (id3, title, description) => {
+    const item = section(root, id3, title, description);
     navigation.createEl("button", { text: title, attr: { type: "button" } }).onclick = () => {
       item.details.open = true;
-      expanded.set(id2, true);
+      expanded.set(id3, true);
       item.summary.focus();
       item.summary.scrollIntoView({ block: "start" });
     };
@@ -19788,8 +21967,8 @@ function createSettingsLayout(root, expanded, selectedEngine) {
   const general = top("general", "General", "Defaults for new work. Existing tasks keep their engine and overrides.");
   const harnesses = top("harnesses", "Harnesses", "Each CLI keeps its own executable, authentication and supported capabilities. Expand a harness to configure it.");
   const engines = {};
-  for (const [id2, label] of [["opencode", "OpenCode 1"], ["opencode2", "OpenCode 2"], ["codex", "Codex CLI"], ["copilot", "GitHub Copilot CLI"], ["claude", "Claude Code \xB7 interactive CLI"]]) {
-    engines[id2] = section(harnesses, id2, label, "", id2 === selectedEngine).body;
+  for (const [id3, label] of [["opencode", "OpenCode 1"], ["opencode2", "OpenCode 2"], ["codex", "Codex CLI"], ["copilot", "GitHub Copilot CLI"], ["claude", "Claude Code \xB7 interactive CLI"]]) {
+    engines[id3] = section(harnesses, id3, label, "", id3 === selectedEngine).body;
   }
   const terminals = top("terminals", "Terminals", "Shared terminal destination and support for manual sessions and interactive CLI tasks.");
   const execution = top("execution", "Execution", "Scheduling/execution limits do not add permissions or stop work already running.");
@@ -19800,8 +21979,9 @@ function createSettingsLayout(root, expanded, selectedEngine) {
 }
 
 // cli-workflow-adapters.ts
-var fs37 = __toESM(require("fs"));
-var path43 = __toESM(require("path"));
+var fs45 = __toESM(require("fs"));
+var path52 = __toESM(require("path"));
+init_opencode_profile();
 
 // command-output.ts
 function normalizeCommandOutput(text3) {
@@ -20023,7 +22203,7 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
     const agent = task.agent || (major === 2 ? definition.settings.defaultOpencode2Agent : definition.settings.defaultAgent) || "build";
     if (task.useRalphLoop) prompt = "/ralph-loop " + prompt;
     if (task.interactiveTerminal) {
-      if (path43.isAbsolute(bin) && !fs37.existsSync(bin)) return { succeeded: false, output: "[interactive OpenCode executable is unavailable; nothing was launched]" };
+      if (path52.isAbsolute(bin) && !fs45.existsSync(bin)) return { succeeded: false, output: "[interactive OpenCode executable is unavailable; nothing was launched]" };
       if ((terminal == null ? void 0 : terminal.destination) === "integrated") {
         if (!terminal.launch) throw new Error("Integrated CLI tasks require a loaded Obsidian terminal host. No external terminal was started.");
         await terminal.launch({
@@ -20040,8 +22220,8 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
       }
       if ((terminal == null ? void 0 : terminal.destination) === "shared-external") {
         if (process.platform !== "win32") throw new Error("Shared external terminal requires Windows and Windows Terminal (wt.exe).");
-        await new Promise((resolve19, reject) => openOpencodeCliLongPromptWindows(bin, taskCwd, {}, model, task.forceModel ? "" : agent, prompt, {
-          onLaunched: resolve19,
+        await new Promise((resolve23, reject) => openOpencodeCliLongPromptWindows(bin, taskCwd, {}, model, task.forceModel ? "" : agent, prompt, {
+          onLaunched: resolve23,
           onError: reject,
           opencodeMajor: major,
           signal,
@@ -20049,28 +22229,28 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
         }));
         return { succeeded: true, output: "[opened shared external OpenCode CLI; interactive task result is not observed]" };
       }
-      await new Promise((resolve19, reject) => {
-        const options = { onLaunched: resolve19, onError: reject, linuxTerminal: definition.settings.linuxTerminal, opencodeMajor: major };
+      await new Promise((resolve23, reject) => {
+        const options = { onLaunched: resolve23, onError: reject, linuxTerminal: definition.settings.linuxTerminal, opencodeMajor: major };
         if (process.platform === "win32") openOpencodeCliLongPromptWindows(bin, taskCwd, {}, model, task.forceModel ? "" : agent, prompt, options);
         else openOpencodeCli(bin, taskCwd, {}, openCodeInteractiveArgs(major, model, task.forceModel ? "" : agent, prompt), options);
       });
       return { succeeded: true, output: "[opened interactive OpenCode CLI with preloaded prompt; interactive task result is not observed]" };
     }
     const folder = createAuxiliaryDirectory(taskCwd, "runtime");
-    const outFile = path43.join(folder, "stdout.txt"), errFile = path43.join(folder, "stderr.txt"), doneFile = path43.join(folder, "done.txt");
-    const pidFile = path43.join(folder, "process.pid"), promptFile = path43.join(folder, "instruction.txt"), full = path43.join(folder, "input.txt");
-    const scriptFile = path43.join(folder, "launch" + scriptExt());
+    const outFile = path52.join(folder, "stdout.txt"), errFile = path52.join(folder, "stderr.txt"), doneFile = path52.join(folder, "done.txt");
+    const pidFile = path52.join(folder, "process.pid"), promptFile = path52.join(folder, "instruction.txt"), full = path52.join(folder, "input.txt");
+    const scriptFile = path52.join(folder, "launch" + scriptExt());
     let handle;
     let known = false, launchAttempted = false;
     try {
-      fs37.writeFileSync(full, prompt, { encoding: "utf8", mode: 384 });
-      fs37.writeFileSync(promptFile, `Read the complete task prompt and workflow context from the workspace file at ${full} and follow it exactly.`, { encoding: "utf8", mode: 384 });
+      fs45.writeFileSync(full, prompt, { encoding: "utf8", mode: 384 });
+      fs45.writeFileSync(promptFile, `Read the complete task prompt and workflow context from the workspace file at ${full} and follow it exactly.`, { encoding: "utf8", mode: 384 });
       const script = buildOpenCodeScript({ pidFile, secretEnv: {}, safeCwd: taskCwd.replace(/'/g, "''"), gitCmds: "", bin, model, effectiveAgent: agent, effectiveTask: task, promptFile, outFile, errFile, doneFile, taskCwd, major });
       if (process.platform === "win32") writeUtf8BomFile(scriptFile, script);
-      else fs37.writeFileSync(scriptFile, script, { mode: 384 });
+      else fs45.writeFileSync(scriptFile, script, { mode: 384 });
       launchAttempted = true;
       const launched = handle = launchHidden(scriptFile, pidFile);
-      const result = await new Promise((resolve19, reject) => {
+      const result = await new Promise((resolve23, reject) => {
         let ended = false;
         const finish = (error) => {
           if (ended) return;
@@ -20084,7 +22264,7 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
           finish(new Error("OpenCode interrupted; effects require reconciliation"));
         };
         const started = Date.now(), timeout = Number(definition.settings.taskTimeoutSeconds) * 1e3;
-        const read2 = (file) => fs37.existsSync(file) ? decodeCommandBuffer(fs37.readFileSync(file)) : "";
+        const read4 = (file) => fs45.existsSync(file) ? decodeCommandBuffer(fs45.readFileSync(file)) : "";
         let lastOutput = "", nextOutputAt = 0;
         const timer = setInterval(() => {
           var _a;
@@ -20093,20 +22273,20 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
               abort();
               return;
             }
-            const completed = fs37.existsSync(doneFile);
+            const completed = fs45.existsSync(doneFile);
             if (!completed && (!(interaction == null ? void 0 : interaction.onOutput) || Date.now() < nextOutputAt)) return;
-            const output = formatTaskOutput(read2(outFile), read2(errFile));
+            const output = formatTaskOutput(read4(outFile), read4(errFile));
             if (output !== lastOutput) {
               lastOutput = output;
               (_a = interaction == null ? void 0 : interaction.onOutput) == null ? void 0 : _a.call(interaction, output);
             }
             nextOutputAt = Date.now() + 500;
             if (!completed) return;
-            const exit = fs37.readFileSync(doneFile, "utf8").replace(/^\uFEFF/, "").trim();
+            const exit = fs45.readFileSync(doneFile, "utf8").replace(/^\uFEFF/, "").trim();
             if (!/^-?\d+$/.test(exit)) throw new Error("Invalid OpenCode completion marker");
             known = true;
             finish();
-            resolve19({ succeeded: exit === "0", output: output || "(no output)" });
+            resolve23({ succeeded: exit === "0", output: output || "(no output)" });
           } catch (error) {
             finish(error);
           }
@@ -20124,9 +22304,9 @@ function createOpenCodeWorkflowAdapter(definition, vault, terminal) {
 }
 
 // release-update.ts
-var fs38 = __toESM(require("fs"));
-var path44 = __toESM(require("path"));
-var import_crypto28 = require("crypto");
+var fs46 = __toESM(require("fs"));
+var path53 = __toESM(require("path"));
+var import_crypto37 = require("crypto");
 var RELEASE_FILES = ["main.js", "manifest.json", "styles.css", "autooc-cli.cjs", "autooc-runtime.cjs", "skills/autooc-runtime/SKILL.md"];
 var RELEASE_DESCRIPTOR = "release-integrity.json";
 function verifyRelease(files2, expectedVersion) {
@@ -20136,7 +22316,7 @@ function verifyRelease(files2, expectedVersion) {
     throw new Error("Incomplete or incompatible AutoOC release");
   }
   for (const file of RELEASE_FILES) {
-    if (!Buffer.isBuffer(files2[file]) || (0, import_crypto28.createHash)("sha256").update(files2[file]).digest("hex") !== descriptor.sha256[file]) {
+    if (!Buffer.isBuffer(files2[file]) || (0, import_crypto37.createHash)("sha256").update(files2[file]).digest("hex") !== descriptor.sha256[file]) {
       throw new Error(`Release integrity mismatch: ${file}`);
     }
   }
@@ -20153,28 +22333,28 @@ async function downloadRelease(baseUrl, version, fetcher = fetch) {
   verifyRelease(files2, version);
   return files2;
 }
-function regularPath2(root, relative15, create = false) {
+function regularPath2(root, relative18, create = false) {
   let current = root;
-  const parts = relative15.split("/");
+  const parts = relative18.split("/");
   for (let i = 0; i < parts.length; i++) {
-    current = path44.join(current, parts[i]);
+    current = path53.join(current, parts[i]);
     let stat;
     try {
-      stat = fs38.lstatSync(current);
+      stat = fs46.lstatSync(current);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
     if (stat && (stat.isSymbolicLink() || (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1))) {
-      throw new Error(`Unsafe release destination: ${relative15}`);
+      throw new Error(`Unsafe release destination: ${relative18}`);
     }
-    if (!stat && i < parts.length - 1 && create) fs38.mkdirSync(current);
+    if (!stat && i < parts.length - 1 && create) fs46.mkdirSync(current);
   }
   return current;
 }
 function hasCompleteInstalledRelease(directory3, version) {
   try {
-    const root = fs38.realpathSync(directory3);
-    const files2 = Object.fromEntries([...RELEASE_FILES, RELEASE_DESCRIPTOR].map((name) => [name, fs38.readFileSync(regularPath2(root, name))]));
+    const root = fs46.realpathSync(directory3);
+    const files2 = Object.fromEntries([...RELEASE_FILES, RELEASE_DESCRIPTOR].map((name) => [name, fs46.readFileSync(regularPath2(root, name))]));
     verifyRelease(files2, version);
     return true;
   } catch (e) {
@@ -20183,10 +22363,10 @@ function hasCompleteInstalledRelease(directory3, version) {
 }
 async function hasCompleteInstalledReleaseAsync(directory3, version) {
   try {
-    const root = fs38.realpathSync(directory3), files2 = {};
+    const root = fs46.realpathSync(directory3), files2 = {};
     for (const name of [...RELEASE_FILES, RELEASE_DESCRIPTOR]) {
       const file = regularPath2(root, name);
-      files2[name] = await fs38.promises.readFile(file);
+      files2[name] = await fs46.promises.readFile(file);
       regularPath2(root, name);
     }
     verifyRelease(files2, version);
@@ -20198,61 +22378,63 @@ async function hasCompleteInstalledReleaseAsync(directory3, version) {
 function installRelease(options) {
   const { files: files2, version, lease } = options;
   verifyRelease(files2, version);
-  const directory3 = fs38.realpathSync(options.directory);
-  if (fs38.lstatSync(options.directory).isSymbolicLink() || path44.join(directory3, "runtime") !== lease.directory) throw new Error("Update lease belongs to another installation");
+  const directory3 = fs46.realpathSync(options.directory);
+  if (fs46.lstatSync(options.directory).isSymbolicLink() || path53.join(directory3, "runtime") !== lease.directory) throw new Error("Update lease belongs to another installation");
   lease.assertOwned();
-  const marker = path44.join(lease.directory, "update-pending.json");
-  if (fs38.existsSync(marker)) throw new Error("Previous update requires recovery");
+  const marker = path53.join(lease.directory, "update-pending.json");
+  if (fs46.existsSync(marker)) throw new Error("Previous update requires recovery");
   assertPackageMaintenanceSafe(directory3);
-  const names2 = [...RELEASE_FILES, RELEASE_DESCRIPTOR];
-  for (const name of names2) regularPath2(directory3, name);
-  const backup = path44.join(lease.directory, `update-backup-${(0, import_crypto28.randomUUID)()}`);
-  fs38.mkdirSync(backup);
+  const names4 = [...RELEASE_FILES, RELEASE_DESCRIPTOR];
+  for (const name of names4) regularPath2(directory3, name);
+  const backup = path53.join(lease.directory, `update-backup-${(0, import_crypto37.randomUUID)()}`);
+  fs46.mkdirSync(backup);
   const previous = /* @__PURE__ */ new Map();
-  for (const name of names2) {
+  for (const name of names4) {
     const source = regularPath2(directory3, name);
-    const bytes = fs38.existsSync(source) ? fs38.readFileSync(source) : void 0;
+    const bytes = fs46.existsSync(source) ? fs46.readFileSync(source) : void 0;
     previous.set(name, bytes);
     if (bytes) {
-      const target = path44.join(backup, name);
-      fs38.mkdirSync(path44.dirname(target), { recursive: true });
-      fs38.writeFileSync(target, bytes, { flag: "wx" });
+      const target = path53.join(backup, name);
+      fs46.mkdirSync(path53.dirname(target), { recursive: true });
+      fs46.writeFileSync(target, bytes, { flag: "wx" });
     }
   }
-  const record = { schemaVersion: 1, version, backup: path44.basename(backup), files: names2, absent: names2.filter((name) => !previous.has(name) || previous.get(name) === void 0) };
-  fs38.writeFileSync(path44.join(backup, "recovery.json"), JSON.stringify(record));
-  const fd = fs38.openSync(marker, "wx");
+  const record = { schemaVersion: 1, version, backup: path53.basename(backup), files: names4, absent: names4.filter((name) => !previous.has(name) || previous.get(name) === void 0) };
+  fs46.writeFileSync(path53.join(backup, "recovery.json"), JSON.stringify(record));
+  const fd = fs46.openSync(marker, "wx");
   try {
-    fs38.writeFileSync(fd, JSON.stringify(record));
-    fs38.fsyncSync(fd);
+    fs46.writeFileSync(fd, JSON.stringify(record));
+    fs46.fsyncSync(fd);
   } finally {
-    fs38.closeSync(fd);
+    fs46.closeSync(fd);
   }
   const written = [];
   try {
-    for (const name of names2) {
+    for (const name of names4) {
       lease.assertOwned();
       const target = regularPath2(directory3, name, true);
       written.push(name);
-      fs38.writeFileSync(target, files2[name]);
+      fs46.writeFileSync(target, files2[name]);
     }
-    const installed = Object.fromEntries(names2.map((name) => [name, fs38.readFileSync(regularPath2(directory3, name))]));
+    const installed = Object.fromEntries(names4.map((name) => [name, fs46.readFileSync(regularPath2(directory3, name))]));
     verifyRelease(installed, version);
-    fs38.unlinkSync(marker);
-    return { version, backup, installed: names2 };
+    fs46.unlinkSync(marker);
+    return { version, backup, installed: names4 };
   } catch (error) {
     for (const name of written.reverse()) {
       const target = regularPath2(directory3, name);
       const bytes = previous.get(name);
-      if (bytes !== void 0) fs38.writeFileSync(target, bytes);
-      else if (fs38.existsSync(target)) fs38.unlinkSync(target);
+      if (bytes !== void 0) fs46.writeFileSync(target, bytes);
+      else if (fs46.existsSync(target)) fs46.unlinkSync(target);
     }
-    fs38.unlinkSync(marker);
+    fs46.unlinkSync(marker);
     throw error;
   }
 }
 
 // panel-catalog.ts
+init_settings_writer();
+init_cooperative_json();
 async function readPanelCatalog(file) {
   var _a;
   const text3 = await readSettingsTextAsync(file);
@@ -20279,547 +22461,45 @@ async function readPanelCatalog(file) {
 }
 
 // main.ts
+init_execution_idle();
 var import_obsidian13 = require("obsidian");
 var os9 = __toESM(require("os"));
-var fs50 = __toESM(require("fs"));
-var path53 = __toESM(require("path"));
+var fs59 = __toESM(require("fs"));
+var path62 = __toESM(require("path"));
 var crypto2 = __toESM(require("crypto"));
+init_page_creation();
+init_page_history_source();
+init_page_history_review();
 
-// workflow-handoff.ts
-function extractSection(output, title) {
-  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = output.match(
-    new RegExp(`(?:^|\\r?\\n)## ${escaped}\\s*(?:\\r?\\n)+([\\s\\S]*?)(?=(?:\\r?\\n){2}---(?:\\r?\\n){2}## |$)`)
-  );
-  return match ? match[1].trim() : "";
-}
-function extractContextForHandoff(output) {
-  const cleaned = output;
-  if (!cleaned) return "";
-  const response = cleaned.startsWith("## Response\n") || cleaned.startsWith("## Response\r\n") ? extractSection(cleaned, "Response") : "";
-  const touchedFiles = extractSection(cleaned, "Touched files");
-  const parts = [];
-  if (response) {
-    parts.push(`PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
+// page-history-archive.ts
+var fs55 = __toESM(require("fs"));
+var path60 = __toESM(require("path"));
+var import_crypto39 = require("crypto");
+init_installed_workflow_location();
+init_catalog_transaction();
+init_page_history_review();
+init_page_history_barrier();
+init_page_creation();
 
-${response}`);
-    if (touchedFiles) {
-      parts.push(`DIAGNOSTIC ONLY \u2014 touched files (do not re-read unless the current task explicitly asks):
+// standalone-pages.ts
+init_page_creation();
+init_page_history_barrier();
 
-${touchedFiles}`);
-    }
-  } else {
-    const primary = cleaned;
-    parts.push(`PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
-
-${primary}`);
-  }
-  return parts.join("\n\n");
-}
-function workflowTaskPrompt(prompt, workflow, previous) {
-  if (!workflow.handoffOutput || !previous) return prompt;
-  const previousStep = workflow.steps.find((s) => s.id === previous.stepId);
-  const sourceLine = previousStep ? `Source: step "${previousStep.name || previous.stepId}" (${previousStep.stepKind}${previousStep.taskId ? ` -> task ${previousStep.taskId}` : ""})` : `Source: step ${previous.stepId}`;
-  const cleanOutput = (previousStep == null ? void 0 : previousStep.stepKind) === "code" ? `PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
-
-${previous.output}` : extractContextForHandoff(String(previous.output || ""));
-  const contextBlock = [
-    "",
-    "=== WORKFLOW HANDOFF CONTEXT ===",
-    sourceLine,
-    "The previous step's output below is the PRIMARY INPUT for this task.",
-    "Touched files are DIAGNOSTIC ONLY \u2014 do not re-read them unless this task explicitly asks.",
-    "",
-    cleanOutput || String(previous.output || "").trim(),
-    "=== END WORKFLOW HANDOFF CONTEXT ==="
-  ].join("\n");
-  return `${prompt}
-${contextBlock}`;
-}
-
-// codex-execution.ts
-async function executeCodexTask(client, request2) {
-  var _a;
-  if (!((_a = request2.prompt) == null ? void 0 : _a.trim())) throw new Error("Codex task prompt is empty");
-  return await client.run(
-    request2.prompt,
-    request2.model || void 0,
-    request2.reasoningEffort || void 0,
-    request2.interactive ? "on-request" : "never"
-  );
-}
-
-// code-runtime.ts
-function executeCode(options) {
-  var _a;
-  const fs51 = require("fs");
-  const path54 = require("path");
-  const vm2 = require("vm");
-  const vaultBase = options.vaultBase;
-  const defaultCwd = options.cwd;
-  const resolveInVault = (p) => {
-    const root = fs51.realpathSync(vaultBase);
-    const resolved = path54.resolve(root, p || ".");
-    if (resolved !== root && !resolved.startsWith(root + path54.sep)) {
-      throw new Error(`Path escapes vault: ${p}`);
-    }
-    let current = root;
-    for (const component of path54.relative(root, resolved).split(path54.sep).filter(Boolean)) {
-      current = path54.join(current, component);
-      try {
-        if (fs51.lstatSync(current).isSymbolicLink()) throw new Error("Linked vault paths are unsupported");
-      } catch (error) {
-        if (error.code === "ENOENT") break;
-        throw error;
-      }
-    }
-    return resolved;
-  };
-  const readText = (p) => fs51.readFileSync(p, "utf8");
-  const writeText = (p, content) => {
-    fs51.mkdirSync(path54.dirname(p), { recursive: true });
-    fs51.writeFileSync(p, String(content), "utf8");
-    return p;
-  };
-  const sandbox = {
-    input: (_a = options.input) != null ? _a : "",
-    outputs: options.outputs || {},
-    String,
-    Number,
-    Boolean,
-    Array,
-    Object,
-    JSON,
-    Math,
-    Date,
-    RegExp,
-    console: { log: options.log || (() => {
-    }) }
-  };
-  if (options.codeAllowVault) {
-    sandbox.vault = {
-      basePath: vaultBase,
-      resolve: (p) => resolveInVault(p),
-      read: (p) => readText(resolveInVault(p)),
-      write: (p, content) => {
-        var _a2;
-        const full = writeText(resolveInVault(p), content);
-        (_a2 = options.onVaultMutation) == null ? void 0 : _a2.call(options, { path: full, operation: "write" });
-        return full;
-      },
-      append: (p, content) => {
-        var _a2;
-        const full = resolveInVault(p);
-        fs51.mkdirSync(path54.dirname(full), { recursive: true });
-        fs51.appendFileSync(full, String(content), "utf8");
-        (_a2 = options.onVaultMutation) == null ? void 0 : _a2.call(options, { path: full, operation: "append" });
-        return full;
-      },
-      exists: (p) => fs51.existsSync(resolveInVault(p)),
-      list: (p = ".") => fs51.readdirSync(resolveInVault(p))
-    };
-  }
-  if (options.codeAllowFiles) {
-    sandbox.files = {
-      cwd: defaultCwd,
-      resolve: (p) => path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p || "."),
-      read: (p) => readText(path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p)),
-      write: (p, content) => writeText(path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p), content),
-      append: (p, content) => {
-        const full = path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p);
-        fs51.mkdirSync(path54.dirname(full), { recursive: true });
-        fs51.appendFileSync(full, String(content), "utf8");
-        return full;
-      },
-      exists: (p) => fs51.existsSync(path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p)),
-      list: (p = ".") => fs51.readdirSync(path54.isAbsolute(p) ? path54.resolve(p) : path54.resolve(defaultCwd, p))
-    };
-  }
-  if (options.codeAllowTerminal) {
-    const { execSync } = require("child_process");
-    sandbox.terminal = {
-      run: (command, options2 = {}) => execSync(String(command), {
-        cwd: options2.cwd ? path54.isAbsolute(options2.cwd) ? options2.cwd : path54.resolve(defaultCwd, options2.cwd) : defaultCwd,
-        timeout: Math.min(Math.max(options2.timeoutMs || 3e4, 1e3), 6e5),
-        encoding: "utf8",
-        windowsHide: true
-      })
-    };
-  }
-  if (options.exposePaths === false) {
-    if (sandbox.vault) {
-      delete sandbox.vault.basePath;
-      delete sandbox.vault.resolve;
-    }
-    if (sandbox.files) {
-      delete sandbox.files.cwd;
-      delete sandbox.files.resolve;
-    }
-  }
-  const inputVar = options.codeInputVar || "input";
-  const outputVar = options.codeOutputVar || "output";
-  const preamble = `var ${inputVar} = input; var ${outputVar} = "";`;
-  const result = vm2.runInNewContext(preamble + "\n" + options.code + "\n;" + outputVar, sandbox, { timeout: 9e5 });
-  return String(result == null ? "" : result);
-}
-var CodeExecutionError = class extends Error {
-};
-function codeNodeExecutable() {
-  if (!process.versions.electron) return process.execPath;
-  const fs51 = require("fs");
-  const path54 = require("path");
-  const directories = (process.env.PATH || process.env.Path || "").split(path54.delimiter).map((directory3) => directory3.trim().replace(/^"|"$/g, "")).filter((directory3) => path54.isAbsolute(directory3));
-  if (process.platform === "win32") {
-    for (const base2 of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
-      if (base2 && path54.isAbsolute(base2)) directories.push(path54.join(base2, "nodejs"));
-    }
-  } else directories.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin");
-  for (const directory3 of directories) {
-    const file = path54.join(directory3, process.platform === "win32" ? "node.exe" : "node");
-    try {
-      if (fs51.statSync(file).isFile()) {
-        fs51.accessSync(file, fs51.constants.X_OK);
-        return file;
-      }
-    } catch (e) {
-    }
-  }
-  throw new Error("Code tasks need Node.js 18 or later. Install Node.js and restart Obsidian, then try again.");
-}
-async function executeCodeAsync(options, signal) {
-  var _a, _b;
-  if (signal == null ? void 0 : signal.aborted) throw new Error("Code execution stopped; external effects may be unconfirmed");
-  const { log, onVaultMutation } = options;
-  const data = {
-    vaultBase: options.vaultBase,
-    cwd: options.cwd,
-    code: options.code,
-    input: options.input,
-    outputs: options.outputs,
-    codeInputVar: options.codeInputVar,
-    codeOutputVar: options.codeOutputVar,
-    codeAllowVault: options.codeAllowVault,
-    codeAllowFiles: options.codeAllowFiles,
-    codeAllowTerminal: options.codeAllowTerminal,
-    exposePaths: options.exposePaths
-  };
-  const workerSource = `
-    const {parentPort, workerData} = require('worker_threads');
-    const execute = ${executeCode.toString()};
-    try {
-      const output = execute({...workerData,
-        log: (...args) => parentPort.postMessage({type:'log', text:args.map(String).join(' ')}),
-        onVaultMutation: mutation => parentPort.postMessage({type:'mutation', mutation})});
-      parentPort.postMessage({type:'result', output});
-    } catch(error) { parentPort.postMessage({type:'error', text:String(error),
-      name: typeof error?.name === 'string' ? error.name : 'Error',
-      message: typeof error?.message === 'string' ? error.message : String(error)}); }
-  `;
-  const source = `
-    if (Number(process.versions.node.split('.')[0]) < 18) throw Error('Code tasks need Node.js 18 or later');
-    const {Worker} = require('worker_threads');
-    process.on('disconnect', () => process.exit(1));
-    const send = message => { if (process.connected) process.send(message); else process.exit(1); };
-    process.once('message', data => {
-      const worker = new Worker(${JSON.stringify(workerSource)}, {eval:true,workerData:data});
-      let finished = false;
-      const finish = message => {
-        if (finished) return; finished = true;
-        if (process.connected) process.send(message, () => process.exit(0)); else process.exit(1);
-      };
-      worker.on('message', message => message.type === 'result' || message.type === 'error' ? finish(message) : send(message));
-      worker.once('error', () => finish({type:'runner-error'}));
-      worker.once('exit', () => { if (!finished) finish({type:'runner-error'}); });
-    });
-    send({type:'ready'});
-  `;
-  const { spawn: spawn8 } = require("child_process");
-  const child = spawn8(codeNodeExecutable(), ["-e", source], {
-    cwd: options.cwd,
-    windowsHide: true,
-    detached: process.platform !== "win32",
-    // Electron and the installed Node can use different V8 serialization versions.
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-    serialization: "json"
-  });
-  let closed = false, diagnostic = "", startupTimer;
-  let resultTimer;
-  let resultTimedOut = false;
-  let dispatched = false, observedResult = false;
-  let killTimer;
-  let killer;
-  const closedPromise = new Promise((resolve19) => child.once("close", () => {
-    closed = true;
-    resolve19();
-  }));
-  (_a = child.stderr) == null ? void 0 : _a.on("data", (chunk) => {
-    diagnostic = (diagnostic + String(chunk)).slice(-2e3);
-  });
-  const stop = () => {
-    if (!child.pid || closed || child.exitCode !== null || child.signalCode !== null) return;
-    const fallback = () => {
-      try {
-        if (!closed) child.kill("SIGKILL");
-      } catch (e) {
-      }
-    };
-    const terminateTree = (signal == null ? void 0 : signal.aborted) || resultTimedOut || dispatched && !observedResult;
-    if (terminateTree && process.platform === "win32") {
-      const path54 = require("path");
-      const system = process.env.SystemRoot || "C:\\Windows";
-      killer = spawn8(path54.join(system, "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      killTimer = setTimeout(fallback, 2e3);
-      killer.on("error", () => {
-        clearTimeout(killTimer);
-        fallback();
-      });
-      killer.once("close", () => {
-        clearTimeout(killTimer);
-        fallback();
-      });
-    } else if (terminateTree && process.platform !== "win32") {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (e) {
-        fallback();
-      }
-    } else fallback();
-  };
-  let abort;
-  try {
-    return await new Promise((resolve19, reject) => {
-      let settled = false;
-      const fail = (error) => {
-        if (!settled) {
-          settled = true;
-          reject(error);
-        }
-      };
-      abort = () => fail(new Error("Code execution stopped; commands already started may still have effects"));
-      signal == null ? void 0 : signal.addEventListener("abort", abort, { once: true });
-      child.on("error", fail);
-      child.once("disconnect", () => fail(new Error("Code runner disconnected without a result; effects may be unconfirmed")));
-      child.once("close", (code) => fail(new Error(`Code runner exited without a result (${code}). ${diagnostic}`)));
-      startupTimer = setTimeout(() => fail(new Error("The code runner did not start. Check your Node.js installation.")), 3e4);
-      child.on("message", (message) => {
-        if (settled) return;
-        try {
-          if (message.type === "ready") {
-            if (dispatched) return;
-            dispatched = true;
-            clearTimeout(startupTimer);
-            resultTimer = setTimeout(() => {
-              resultTimedOut = true;
-              fail(new Error("Code runner result timed out; effects may be unconfirmed"));
-            }, 93e4);
-            child.send(data, (error) => {
-              if (error) fail(error);
-            });
-          } else if (message.type === "log") log == null ? void 0 : log(message.text);
-          else if (message.type === "mutation") onVaultMutation == null ? void 0 : onVaultMutation(message.mutation);
-          else if (message.type === "result") {
-            observedResult = true;
-            settled = true;
-            resolve19(message.output);
-          } else if (message.type === "runner-error") fail(new Error("Code worker ended without a result; effects may be unconfirmed"));
-          else if (message.type === "error") {
-            observedResult = true;
-            const error = new CodeExecutionError(message.message);
-            error.name = message.name;
-            error.toString = () => message.text;
-            fail(error);
-          }
-        } catch (error) {
-          fail(error);
-        }
-      });
-      if (signal == null ? void 0 : signal.aborted) abort();
-    });
-  } finally {
-    clearTimeout(startupTimer);
-    clearTimeout(resultTimer);
-    if (abort) signal == null ? void 0 : signal.removeEventListener("abort", abort);
-    try {
-      stop();
-    } catch (e) {
-    }
-    let closeTimer;
-    try {
-      await Promise.race([closedPromise, new Promise((resolve19) => {
-        closeTimer = setTimeout(resolve19, 3e3);
-      })]);
-    } finally {
-      clearTimeout(closeTimer);
-      clearTimeout(killTimer);
-      if (killer) {
-        try {
-          killer.kill();
-        } catch (e) {
-        }
-        killer.unref();
-      }
-    }
-    if (!closed) {
-      try {
-        if (child.connected) child.disconnect();
-      } catch (e) {
-      }
-      (_b = child.stderr) == null ? void 0 : _b.destroy();
-      child.unref();
-      throw new Error("Code runner termination is unconfirmed; inspect the existing run before continuing");
-    }
-  }
-}
-
-// code-task.ts
-function executeCodeTask(options) {
-  const code = options.code || options.prompt || "";
-  if (!code.trim()) throw new Error("Code task not launched: code is empty.");
-  return executeCode({ ...options, code, exposePaths: false });
-}
-
-// code-vault-mutations.ts
-async function runWithVaultMutations(factory, execute) {
-  const batch = factory == null ? void 0 : factory();
-  let result;
-  let failed = false;
-  let original;
-  try {
-    result = await execute(batch == null ? void 0 : batch.record);
-  } catch (error) {
-    failed = true;
-    original = error;
-  }
-  try {
-    await (batch == null ? void 0 : batch.flush());
-  } catch (refreshError) {
-    if (!failed) throw refreshError;
-    const combined = new Error(`${String(original)}; ${String(refreshError)}`);
-    combined.cause = original;
-    throw combined;
-  }
-  if (failed) throw original;
-  return result;
-}
-
-// obsidian-vault-refresh.ts
-var fs39 = __toESM(require("fs"));
-var path45 = __toESM(require("path"));
-var ObsidianVaultRefresh = class {
-  constructor(root, adapter, timeoutMs = 1e4) {
-    this.root = root;
-    this.adapter = adapter;
-    this.timeoutMs = timeoutMs;
-    this.stopped = false;
-    this.pending = /* @__PURE__ */ new Set();
-  }
-  dispose() {
-    this.stopped = true;
-    for (const cancel of this.pending) cancel();
-    this.pending.clear();
-  }
-  createBatch() {
-    const paths = /* @__PURE__ */ new Set();
-    return {
-      record: (mutation) => {
-        paths.add(mutation.path);
-      },
-      flush: async () => {
-        if (!paths.size) return;
-        const files2 = [...paths];
-        paths.clear();
-        try {
-          await this.reconcile(files2);
-        } catch (error) {
-          throw new Error(`Vault write persisted; Obsidian refresh not confirmed: ${String(error)}. Do not rerun Code to refresh.`);
-        }
-      }
-    };
-  }
-  relativeFile(file) {
-    if (!path45.isAbsolute(file)) throw new Error("Refresh path escapes vault");
-    if (process.platform === "win32") {
-      let current2 = path45.parse(file).root;
-      for (const part of file.slice(current2.length).split(/[\\/]/)) {
-        if (!part || part === "." || part === ".." || part.includes(":")) throw new Error("Invalid refresh path");
-        current2 = path45.join(current2, part);
-        if (fs39.lstatSync(current2).isSymbolicLink()) throw new Error("Linked refresh paths are unsupported");
-      }
-      file = physicalPath(file);
-    }
-    const root = physicalPath(this.root);
-    const relative15 = path45.relative(root, file);
-    if (!path45.isAbsolute(file) || !relative15 || relative15 === ".." || relative15.startsWith(".." + path45.sep) || path45.isAbsolute(relative15)) {
-      throw new Error("Refresh path escapes vault");
-    }
-    let current = root;
-    for (const part of relative15.split(path45.sep)) {
-      current = path45.join(current, part);
-      if (fs39.lstatSync(current).isSymbolicLink()) throw new Error("Linked refresh paths are unsupported");
-    }
-    return relative15.split(path45.sep).join("/");
-  }
-  async reconcile(files2) {
-    if (this.stopped) throw new Error("Plugin unloaded");
-    const adapter = this.adapter;
-    if (typeof (adapter == null ? void 0 : adapter.queue) !== "function" || typeof adapter.reconcileInternalFile !== "function") {
-      throw new Error("Obsidian adapter reconciliation is unavailable");
-    }
-    let expired = false;
-    let timer;
-    let cancel;
-    const stop = new Promise((_, reject) => {
-      cancel = () => {
-        expired = true;
-        reject(new Error("Plugin unloaded"));
-      };
-      this.pending.add(cancel);
-      timer = setTimeout(() => {
-        expired = true;
-        reject(new Error("Refresh timed out"));
-      }, this.timeoutMs);
-    });
-    const check = () => {
-      if (expired || this.stopped) throw new Error("Refresh cancelled");
-    };
-    const work = Promise.resolve().then(async () => {
-      let completed = false;
-      let failed = false;
-      let failure;
-      const queued = adapter.queue(async () => {
-        try {
-          for (const file of files2) {
-            check();
-            const relative15 = this.relativeFile(file);
-            if (relative15.split("/").some((part) => part.startsWith("."))) continue;
-            await adapter.reconcileInternalFile(relative15);
-            check();
-          }
-          completed = true;
-        } catch (error) {
-          failed = true;
-          failure = error;
-        }
-      });
-      await queued;
-      if (failed) throw failure;
-      if (!completed) throw new Error("Adapter queue did not confirm reconciliation");
-    });
-    try {
-      await Promise.race([work, stop]);
-    } finally {
-      expired = true;
-      if (timer) clearTimeout(timer);
-      this.pending.delete(cancel);
-    }
-  }
-};
+// installed-workflow-host.ts
+init_page_history_barrier();
+init_catalog_transaction();
+init_path_identity();
 
 // page-workflow.ts
-var fs45 = __toESM(require("fs"));
-var path50 = __toESM(require("path"));
+var fs51 = __toESM(require("fs"));
+init_page_history_barrier();
+var path57 = __toESM(require("path"));
+init_workflow_definition();
+init_workflow_nesting();
 
 // standalone-task.ts
+init_workflow_progress();
+init_cooperative_json();
 function standaloneTaskWorkflow(taskId) {
   if (!taskId) throw new Error("Explicit task identity required");
   return { id: `@task:${taskId}`, name: "Standalone task", steps: [{ id: "task", stepKind: "task", taskId }] };
@@ -20846,10 +22526,26 @@ function taskProjection(task, workflow, projected, checkpoint) {
   };
 }
 
+// page-workflow.ts
+init_path_identity();
+init_work_pages();
+init_settings_writer();
+init_catalog_transaction();
+init_installed_workflow_location();
+init_execution_lease();
+
 // code-workflow-host.ts
-var fs41 = __toESM(require("fs"));
+init_catalog_transaction();
+init_path_identity();
+var fs48 = __toESM(require("fs"));
+init_execution_lease();
+init_execution_journal();
+init_workflow_definition();
 
 // workflow-session.ts
+init_workflow_routing();
+init_workflow_definition();
+init_workflow_nesting();
 async function advanceWorkflowSession(journal, definition, host, options = {}) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
   const verified = prepareWorkflowDefinition(definition.workflow, definition.tasks, { ...definition.settings, workflows: definition.workflows });
@@ -20928,6 +22624,352 @@ async function advanceWorkflowSession(journal, definition, host, options = {}) {
   return journal.snapshot();
 }
 
+// code-runtime.ts
+function executeCode(options) {
+  var _a;
+  const fs60 = require("fs");
+  const path63 = require("path");
+  const vm2 = require("vm");
+  const vaultBase = options.vaultBase;
+  const defaultCwd = options.cwd;
+  const resolveInVault = (p) => {
+    const root = fs60.realpathSync(vaultBase);
+    const resolved = path63.resolve(root, p || ".");
+    if (resolved !== root && !resolved.startsWith(root + path63.sep)) {
+      throw new Error(`Path escapes vault: ${p}`);
+    }
+    let current = root;
+    for (const component of path63.relative(root, resolved).split(path63.sep).filter(Boolean)) {
+      current = path63.join(current, component);
+      try {
+        if (fs60.lstatSync(current).isSymbolicLink()) throw new Error("Linked vault paths are unsupported");
+      } catch (error) {
+        if (error.code === "ENOENT") break;
+        throw error;
+      }
+    }
+    return resolved;
+  };
+  const readText = (p) => fs60.readFileSync(p, "utf8");
+  const writeText = (p, content) => {
+    fs60.mkdirSync(path63.dirname(p), { recursive: true });
+    fs60.writeFileSync(p, String(content), "utf8");
+    return p;
+  };
+  const sandbox = {
+    input: (_a = options.input) != null ? _a : "",
+    outputs: options.outputs || {},
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    Math,
+    Date,
+    RegExp,
+    console: { log: options.log || (() => {
+    }) }
+  };
+  if (options.codeAllowVault) {
+    sandbox.vault = {
+      basePath: vaultBase,
+      resolve: (p) => resolveInVault(p),
+      read: (p) => readText(resolveInVault(p)),
+      write: (p, content) => {
+        var _a2;
+        const full = writeText(resolveInVault(p), content);
+        (_a2 = options.onVaultMutation) == null ? void 0 : _a2.call(options, { path: full, operation: "write" });
+        return full;
+      },
+      append: (p, content) => {
+        var _a2;
+        const full = resolveInVault(p);
+        fs60.mkdirSync(path63.dirname(full), { recursive: true });
+        fs60.appendFileSync(full, String(content), "utf8");
+        (_a2 = options.onVaultMutation) == null ? void 0 : _a2.call(options, { path: full, operation: "append" });
+        return full;
+      },
+      exists: (p) => fs60.existsSync(resolveInVault(p)),
+      list: (p = ".") => fs60.readdirSync(resolveInVault(p))
+    };
+  }
+  if (options.codeAllowFiles) {
+    sandbox.files = {
+      cwd: defaultCwd,
+      resolve: (p) => path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p || "."),
+      read: (p) => readText(path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p)),
+      write: (p, content) => writeText(path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p), content),
+      append: (p, content) => {
+        const full = path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p);
+        fs60.mkdirSync(path63.dirname(full), { recursive: true });
+        fs60.appendFileSync(full, String(content), "utf8");
+        return full;
+      },
+      exists: (p) => fs60.existsSync(path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p)),
+      list: (p = ".") => fs60.readdirSync(path63.isAbsolute(p) ? path63.resolve(p) : path63.resolve(defaultCwd, p))
+    };
+  }
+  if (options.codeAllowTerminal) {
+    const { execSync } = require("child_process");
+    sandbox.terminal = {
+      run: (command, options2 = {}) => execSync(String(command), {
+        cwd: options2.cwd ? path63.isAbsolute(options2.cwd) ? options2.cwd : path63.resolve(defaultCwd, options2.cwd) : defaultCwd,
+        timeout: Math.min(Math.max(options2.timeoutMs || 3e4, 1e3), 6e5),
+        encoding: "utf8",
+        windowsHide: true
+      })
+    };
+  }
+  if (options.exposePaths === false) {
+    if (sandbox.vault) {
+      delete sandbox.vault.basePath;
+      delete sandbox.vault.resolve;
+    }
+    if (sandbox.files) {
+      delete sandbox.files.cwd;
+      delete sandbox.files.resolve;
+    }
+  }
+  const inputVar = options.codeInputVar || "input";
+  const outputVar = options.codeOutputVar || "output";
+  const preamble = `var ${inputVar} = input; var ${outputVar} = "";`;
+  const result = vm2.runInNewContext(preamble + "\n" + options.code + "\n;" + outputVar, sandbox, { timeout: 9e5 });
+  return String(result == null ? "" : result);
+}
+var CodeExecutionError = class extends Error {
+};
+function codeNodeExecutable() {
+  if (!process.versions.electron) return process.execPath;
+  const fs60 = require("fs");
+  const path63 = require("path");
+  const directories = (process.env.PATH || process.env.Path || "").split(path63.delimiter).map((directory3) => directory3.trim().replace(/^"|"$/g, "")).filter((directory3) => path63.isAbsolute(directory3));
+  if (process.platform === "win32") {
+    for (const base2 of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+      if (base2 && path63.isAbsolute(base2)) directories.push(path63.join(base2, "nodejs"));
+    }
+  } else directories.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin");
+  for (const directory3 of directories) {
+    const file = path63.join(directory3, process.platform === "win32" ? "node.exe" : "node");
+    try {
+      if (fs60.statSync(file).isFile()) {
+        fs60.accessSync(file, fs60.constants.X_OK);
+        return file;
+      }
+    } catch (e) {
+    }
+  }
+  throw new Error("Code tasks need Node.js 18 or later. Install Node.js and restart Obsidian, then try again.");
+}
+async function executeCodeAsync(options, signal) {
+  var _a, _b;
+  if (signal == null ? void 0 : signal.aborted) throw new Error("Code execution stopped; external effects may be unconfirmed");
+  const { log, onVaultMutation } = options;
+  const data = {
+    vaultBase: options.vaultBase,
+    cwd: options.cwd,
+    code: options.code,
+    input: options.input,
+    outputs: options.outputs,
+    codeInputVar: options.codeInputVar,
+    codeOutputVar: options.codeOutputVar,
+    codeAllowVault: options.codeAllowVault,
+    codeAllowFiles: options.codeAllowFiles,
+    codeAllowTerminal: options.codeAllowTerminal,
+    exposePaths: options.exposePaths
+  };
+  const workerSource = `
+    const {parentPort, workerData} = require('worker_threads');
+    const execute = ${executeCode.toString()};
+    try {
+      const output = execute({...workerData,
+        log: (...args) => parentPort.postMessage({type:'log', text:args.map(String).join(' ')}),
+        onVaultMutation: mutation => parentPort.postMessage({type:'mutation', mutation})});
+      parentPort.postMessage({type:'result', output});
+    } catch(error) { parentPort.postMessage({type:'error', text:String(error),
+      name: typeof error?.name === 'string' ? error.name : 'Error',
+      message: typeof error?.message === 'string' ? error.message : String(error)}); }
+  `;
+  const source = `
+    if (Number(process.versions.node.split('.')[0]) < 18) throw Error('Code tasks need Node.js 18 or later');
+    const {Worker} = require('worker_threads');
+    process.on('disconnect', () => process.exit(1));
+    const send = message => { if (process.connected) process.send(message); else process.exit(1); };
+    process.once('message', data => {
+      const worker = new Worker(${JSON.stringify(workerSource)}, {eval:true,workerData:data});
+      let finished = false;
+      const finish = message => {
+        if (finished) return; finished = true;
+        if (process.connected) process.send(message, () => process.exit(0)); else process.exit(1);
+      };
+      worker.on('message', message => message.type === 'result' || message.type === 'error' ? finish(message) : send(message));
+      worker.once('error', () => finish({type:'runner-error'}));
+      worker.once('exit', () => { if (!finished) finish({type:'runner-error'}); });
+    });
+    send({type:'ready'});
+  `;
+  const { spawn: spawn8 } = require("child_process");
+  const child = spawn8(codeNodeExecutable(), ["-e", source], {
+    cwd: options.cwd,
+    windowsHide: true,
+    detached: process.platform !== "win32",
+    // Electron and the installed Node can use different V8 serialization versions.
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    serialization: "json"
+  });
+  let closed = false, diagnostic = "", startupTimer;
+  let resultTimer;
+  let resultTimedOut = false;
+  let dispatched = false, observedResult = false;
+  let killTimer;
+  let killer;
+  const closedPromise = new Promise((resolve23) => child.once("close", () => {
+    closed = true;
+    resolve23();
+  }));
+  (_a = child.stderr) == null ? void 0 : _a.on("data", (chunk) => {
+    diagnostic = (diagnostic + String(chunk)).slice(-2e3);
+  });
+  const stop = () => {
+    if (!child.pid || closed || child.exitCode !== null || child.signalCode !== null) return;
+    const fallback = () => {
+      try {
+        if (!closed) child.kill("SIGKILL");
+      } catch (e) {
+      }
+    };
+    const terminateTree = (signal == null ? void 0 : signal.aborted) || resultTimedOut || dispatched && !observedResult;
+    if (terminateTree && process.platform === "win32") {
+      const path63 = require("path");
+      const system = process.env.SystemRoot || "C:\\Windows";
+      killer = spawn8(path63.join(system, "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      killTimer = setTimeout(fallback, 2e3);
+      killer.on("error", () => {
+        clearTimeout(killTimer);
+        fallback();
+      });
+      killer.once("close", () => {
+        clearTimeout(killTimer);
+        fallback();
+      });
+    } else if (terminateTree && process.platform !== "win32") {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (e) {
+        fallback();
+      }
+    } else fallback();
+  };
+  let abort;
+  try {
+    return await new Promise((resolve23, reject) => {
+      let settled = false;
+      const fail2 = (error) => {
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      };
+      abort = () => fail2(new Error("Code execution stopped; commands already started may still have effects"));
+      signal == null ? void 0 : signal.addEventListener("abort", abort, { once: true });
+      child.on("error", fail2);
+      child.once("disconnect", () => fail2(new Error("Code runner disconnected without a result; effects may be unconfirmed")));
+      child.once("close", (code) => fail2(new Error(`Code runner exited without a result (${code}). ${diagnostic}`)));
+      startupTimer = setTimeout(() => fail2(new Error("The code runner did not start. Check your Node.js installation.")), 3e4);
+      child.on("message", (message) => {
+        if (settled) return;
+        try {
+          if (message.type === "ready") {
+            if (dispatched) return;
+            dispatched = true;
+            clearTimeout(startupTimer);
+            resultTimer = setTimeout(() => {
+              resultTimedOut = true;
+              fail2(new Error("Code runner result timed out; effects may be unconfirmed"));
+            }, 93e4);
+            child.send(data, (error) => {
+              if (error) fail2(error);
+            });
+          } else if (message.type === "log") log == null ? void 0 : log(message.text);
+          else if (message.type === "mutation") onVaultMutation == null ? void 0 : onVaultMutation(message.mutation);
+          else if (message.type === "result") {
+            observedResult = true;
+            settled = true;
+            resolve23(message.output);
+          } else if (message.type === "runner-error") fail2(new Error("Code worker ended without a result; effects may be unconfirmed"));
+          else if (message.type === "error") {
+            observedResult = true;
+            const error = new CodeExecutionError(message.message);
+            error.name = message.name;
+            error.toString = () => message.text;
+            fail2(error);
+          }
+        } catch (error) {
+          fail2(error);
+        }
+      });
+      if (signal == null ? void 0 : signal.aborted) abort();
+    });
+  } finally {
+    clearTimeout(startupTimer);
+    clearTimeout(resultTimer);
+    if (abort) signal == null ? void 0 : signal.removeEventListener("abort", abort);
+    try {
+      stop();
+    } catch (e) {
+    }
+    let closeTimer;
+    try {
+      await Promise.race([closedPromise, new Promise((resolve23) => {
+        closeTimer = setTimeout(resolve23, 3e3);
+      })]);
+    } finally {
+      clearTimeout(closeTimer);
+      clearTimeout(killTimer);
+      if (killer) {
+        try {
+          killer.kill();
+        } catch (e) {
+        }
+        killer.unref();
+      }
+    }
+    if (!closed) {
+      try {
+        if (child.connected) child.disconnect();
+      } catch (e) {
+      }
+      (_b = child.stderr) == null ? void 0 : _b.destroy();
+      child.unref();
+      throw new Error("Code runner termination is unconfirmed; inspect the existing run before continuing");
+    }
+  }
+}
+
+// code-vault-mutations.ts
+async function runWithVaultMutations(factory, execute) {
+  const batch = factory == null ? void 0 : factory();
+  let result;
+  let failed = false;
+  let original;
+  try {
+    result = await execute(batch == null ? void 0 : batch.record);
+  } catch (error) {
+    failed = true;
+    original = error;
+  }
+  try {
+    await (batch == null ? void 0 : batch.flush());
+  } catch (refreshError) {
+    if (!failed) throw refreshError;
+    const combined = new Error(`${String(original)}; ${String(refreshError)}`);
+    combined.cause = original;
+    throw combined;
+  }
+  if (failed) throw original;
+  return result;
+}
+
 // workflow-delay.ts
 function workflowDelay(value2 = 0, unit = "seconds") {
   if (!Number.isFinite(value2)) throw new Error("Invalid workflow delay");
@@ -20938,7 +22980,7 @@ function workflowDelay(value2 = 0, unit = "seconds") {
 }
 function waitForWorkflowDelay(milliseconds, signal) {
   if (!Number.isFinite(milliseconds) || milliseconds < 0) return Promise.reject(new Error("Invalid workflow delay"));
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve23, reject) => {
     let timer;
     let remaining = milliseconds;
     const cleanup = () => {
@@ -20958,7 +23000,7 @@ function waitForWorkflowDelay(milliseconds, signal) {
         if (remaining > 0) schedule();
         else {
           cleanup();
-          resolve19();
+          resolve23();
         }
       }, chunk);
     };
@@ -20971,8 +23013,63 @@ function waitForWorkflowDelay(milliseconds, signal) {
   });
 }
 
+// workflow-handoff.ts
+function extractSection(output, title) {
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = output.match(
+    new RegExp(`(?:^|\\r?\\n)## ${escaped}\\s*(?:\\r?\\n)+([\\s\\S]*?)(?=(?:\\r?\\n){2}---(?:\\r?\\n){2}## |$)`)
+  );
+  return match ? match[1].trim() : "";
+}
+function extractContextForHandoff(output) {
+  const cleaned = output;
+  if (!cleaned) return "";
+  const response = cleaned.startsWith("## Response\n") || cleaned.startsWith("## Response\r\n") ? extractSection(cleaned, "Response") : "";
+  const touchedFiles = extractSection(cleaned, "Touched files");
+  const parts = [];
+  if (response) {
+    parts.push(`PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
+
+${response}`);
+    if (touchedFiles) {
+      parts.push(`DIAGNOSTIC ONLY \u2014 touched files (do not re-read unless the current task explicitly asks):
+
+${touchedFiles}`);
+    }
+  } else {
+    const primary = cleaned;
+    parts.push(`PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
+
+${primary}`);
+  }
+  return parts.join("\n\n");
+}
+function workflowTaskPrompt(prompt, workflow, previous) {
+  if (!workflow.handoffOutput || !previous) return prompt;
+  const previousStep = workflow.steps.find((s) => s.id === previous.stepId);
+  const sourceLine = previousStep ? `Source: step "${previousStep.name || previous.stepId}" (${previousStep.stepKind}${previousStep.taskId ? ` -> task ${previousStep.taskId}` : ""})` : `Source: step ${previous.stepId}`;
+  const cleanOutput = (previousStep == null ? void 0 : previousStep.stepKind) === "code" ? `PRIMARY HANDOFF INPUT \u2014 use this as the main input for the current task:
+
+${previous.output}` : extractContextForHandoff(String(previous.output || ""));
+  const contextBlock = [
+    "",
+    "=== WORKFLOW HANDOFF CONTEXT ===",
+    sourceLine,
+    "The previous step's output below is the PRIMARY INPUT for this task.",
+    "Touched files are DIAGNOSTIC ONLY \u2014 do not re-read them unless this task explicitly asks.",
+    "",
+    cleanOutput || String(previous.output || "").trim(),
+    "=== END WORKFLOW HANDOFF CONTEXT ==="
+  ].join("\n");
+  return `${prompt}
+${contextBlock}`;
+}
+
 // workflow-recovery.ts
-async function reconcileWorkflowTask(journal, definition, read2, host) {
+init_workflow_definition();
+init_workflow_routing();
+init_workflow_nesting();
+async function reconcileWorkflowTask(journal, definition, read4, host) {
   const state = journal.snapshot();
   const verified = prepareWorkflowDefinition(definition.workflow, definition.tasks, { ...definition.settings, workflows: definition.workflows });
   const plan = workflowExecutionPlan(verified);
@@ -20980,7 +23077,7 @@ async function reconcileWorkflowTask(journal, definition, read2, host) {
   if (state.phase !== "in_flight") return state;
   const step = state.steps[state.steps.length - 1];
   if (!step.codexThreadId || !step.codexTurnId) throw new Error("Exact Codex identity is unavailable; manual reconciliation required");
-  const result = await read2(step.codexThreadId, step.codexTurnId);
+  const result = await read4(step.codexThreadId, step.codexTurnId);
   if (result.threadId !== step.codexThreadId || result.turnId !== step.codexTurnId) throw new Error("Recovery execution identity mismatch");
   if (!["completed", "failed", "interrupted"].includes(result.status)) return state;
   if (typeof result.output !== "string") throw new Error("Recovery output is unavailable");
@@ -21014,7 +23111,8 @@ async function reconcileWorkflowTask(journal, definition, read2, host) {
 }
 
 // workflow-branch.ts
-var path46 = __toESM(require("path"));
+init_path_identity();
+var path54 = __toESM(require("path"));
 var import_child_process14 = require("child_process");
 function validateBranchOptions(task) {
   var _a, _b;
@@ -21042,7 +23140,7 @@ function branchRepository(cwd, vault) {
   const directory3 = physicalPath(git2(physicalPath(cwd), ["rev-parse", "--show-toplevel"]));
   if (!isWithinPhysicalPath(vault, directory3)) throw new Error("Git repository is outside the selected vault");
   const metadata = physicalPath(git2(directory3, ["rev-parse", "--absolute-git-dir"]));
-  const common = physicalPath(path46.resolve(directory3, git2(directory3, ["rev-parse", "--git-common-dir"])));
+  const common = physicalPath(path54.resolve(directory3, git2(directory3, ["rev-parse", "--git-common-dir"])));
   if (!isWithinPhysicalPath(vault, metadata) || !isWithinPhysicalPath(vault, common)) throw new Error("Git metadata is outside the selected vault");
   return directory3;
 }
@@ -21082,17 +23180,19 @@ function verifyWorkflowBranch(journal, vault) {
 }
 
 // workflow-approval.ts
-var fs40 = __toESM(require("fs"));
-var path47 = __toESM(require("path"));
-var import_crypto29 = require("crypto");
-function responseFile(directory3, runId, token) {
+var fs47 = __toESM(require("fs"));
+var path55 = __toESM(require("path"));
+var import_crypto38 = require("crypto");
+init_execution_journal();
+init_execution_lease();
+function responseFile(directory3, runId2, token) {
   if (!/^[a-f0-9-]+$/.test(token)) throw new Error("Invalid approval identity");
-  return path47.join(directory3, `${runId}-${token}.approval.json`);
+  return path55.join(directory3, `${runId2}-${token}.approval.json`);
 }
-function answerWorkflowApproval(directory3, runId, token, approved) {
+function answerWorkflowApproval(directory3, runId2, token, approved) {
   var _a;
   if (typeof approved !== "boolean") throw new Error("Explicit approval decision required");
-  const state = readExecutionCheckpoint(directory3, runId), step = state.steps.slice(-1)[0];
+  const state = readExecutionCheckpoint(directory3, runId2), step = state.steps.slice(-1)[0];
   if (state.phase !== "in_flight" || ((_a = step == null ? void 0 : step.approval) == null ? void 0 : _a.token) !== token || step.result) throw new Error("Approval is no longer pending");
   const owner = readExecutionLeaseOwner(directory3);
   if (owner.token !== step.approval.ownerToken) throw new Error("Approval owner changed; reconcile execution");
@@ -21101,29 +23201,29 @@ function answerWorkflowApproval(directory3, runId, token, approved) {
   } catch (e) {
     throw new Error("Approval owner is unavailable; reconcile execution");
   }
-  fs40.writeFileSync(responseFile(directory3, runId, token), JSON.stringify({ runId, token, approved }), { encoding: "utf8", flag: "wx", mode: 384 });
-  return { runId, approval: token, decision: approved ? "approve" : "deny", recorded: true };
+  fs47.writeFileSync(responseFile(directory3, runId2, token), JSON.stringify({ runId: runId2, token, approved }), { encoding: "utf8", flag: "wx", mode: 384 });
+  return { runId: runId2, approval: token, decision: approved ? "approve" : "deny", recorded: true };
 }
 async function awaitWorkflowApproval(journal, directory3, request2, redact, signal, onCheckpoint) {
-  const token = (0, import_crypto29.randomUUID)(), runId = journal.snapshot().runId;
+  const token = (0, import_crypto38.randomUUID)(), runId2 = journal.snapshot().runId;
   const ownerToken = readExecutionLeaseOwner(directory3).token;
   await journal.recordApproval({ token, ownerToken, requestId: request2.requestId, kind: request2.kind, summary: redact(request2.summary) });
   await (onCheckpoint == null ? void 0 : onCheckpoint(journal.snapshot()));
-  const file = responseFile(directory3, runId, token);
-  const approved = await new Promise((resolve19, reject) => {
+  const file = responseFile(directory3, runId2, token);
+  const approved = await new Promise((resolve23, reject) => {
     const finish = (error, value2) => {
       clearInterval(timer);
       signal == null ? void 0 : signal.removeEventListener("abort", abort);
-      error ? reject(error) : resolve19(value2);
+      error ? reject(error) : resolve23(value2);
     };
     const abort = () => finish(new Error("Approval interrupted; execution requires reconciliation"));
     const timer = setInterval(() => {
       try {
-        if (!fs40.existsSync(file)) return;
-        const stat = fs40.lstatSync(file);
+        if (!fs47.existsSync(file)) return;
+        const stat = fs47.lstatSync(file);
         if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Invalid approval response file");
-        const response = JSON.parse(fs40.readFileSync(file, "utf8"));
-        if (response.runId !== runId || response.token !== token || typeof response.approved !== "boolean") throw new Error("Approval response identity mismatch");
+        const response = JSON.parse(fs47.readFileSync(file, "utf8"));
+        if (response.runId !== runId2 || response.token !== token || typeof response.approved !== "boolean") throw new Error("Approval response identity mismatch");
         finish(void 0, response.approved);
       } catch (e) {
         finish(new Error("Cannot read matching approval response"));
@@ -21138,6 +23238,8 @@ async function awaitWorkflowApproval(journal, directory3, request2, redact, sign
 }
 
 // code-workflow-host.ts
+init_workflow_nesting();
+init_execution_timing();
 function supportsSharedWorkflow(definition, tasks) {
   assertWorkflowDependencies(definition.workflow, definition.tasks, definition.workflows);
   return !definition.workflow.requiresAutoOCSecrets && !definition.tasks.some((task) => task.requiresAutoOCSecrets) && ![definition.workflow, ...definition.workflows || []].some((w) => w.steps.some((step) => !["code", "delay", "task", "workflow"].includes(step.stepKind || "task"))) && definition.tasks.every((task) => !!(tasks == null ? void 0 : tasks.supports(task)));
@@ -21223,9 +23325,9 @@ async function executeTimedWorkflow(options) {
     }
     const journal = await catalogTransaction(lease.directory + "/journal-admission", async () => {
       var _a2, _b2, _c2, _d2;
-      for (const file of fs41.readdirSync(lease.directory)) {
+      for (const file of fs48.readdirSync(lease.directory)) {
         if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
-        if (fs41.lstatSync(lease.directory + "/" + file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
+        if (fs48.lstatSync(lease.directory + "/" + file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
         const prior = readExecutionCheckpoint(lease.directory, file.slice(0, -5));
         if (prior.disposition && (prior.workflowId === definition.workflow.id || ((_a2 = options.dependentRunIds) == null ? void 0 : _a2.includes(prior.runId)))) {
           assertDispositionApplicable(lease.directory, prior);
@@ -21249,11 +23351,11 @@ async function executeTimedWorkflow(options) {
           throw new Error("Recovery requires a confirmed provider result and completed history");
         const pending = [failed2.stepId], visited = /* @__PURE__ */ new Set();
         while (pending.length) {
-          const id2 = pending.pop();
-          if (visited.has(id2)) continue;
-          visited.add(id2);
-          const i = steps.findIndex((s) => s.id === id2), step = steps[i];
-          if (!step || step.stepKind !== "code" || previous.some((s) => s.stepId === id2) || ((_b2 = plan.scopes.get(id2)) == null ? void 0 : _b2.boundary) || ((_c2 = definition.workflows) == null ? void 0 : _c2.length))
+          const id3 = pending.pop();
+          if (visited.has(id3)) continue;
+          visited.add(id3);
+          const i = steps.findIndex((s) => s.id === id3), step = steps[i];
+          if (!step || step.stepKind !== "code" || previous.some((s) => s.stepId === id3) || ((_b2 = plan.scopes.get(id3)) == null ? void 0 : _b2.boundary) || ((_c2 = definition.workflows) == null ? void 0 : _c2.length))
             throw new Error("Recovery route leaves the pending Code steps");
           const edges = step.transitions || [];
           if (edges.some((t) => t.mode === "eval")) throw new Error("Recovery cannot invoke a provider");
@@ -21416,8 +23518,20 @@ function createCodeWorkflowAdapter(vaultBase, workingDirectory = vaultBase, vaul
   };
 }
 
+// codex-execution.ts
+async function executeCodexTask(client, request2) {
+  var _a;
+  if (!((_a = request2.prompt) == null ? void 0 : _a.trim())) throw new Error("Codex task prompt is empty");
+  return await client.run(
+    request2.prompt,
+    request2.model || void 0,
+    request2.reasoningEffort || void 0,
+    request2.interactive ? "on-request" : "never"
+  );
+}
+
 // codex-workflow-adapter.ts
-var fs42 = __toESM(require("fs"));
+var fs49 = __toESM(require("fs"));
 function codexWorkflowAdapter(createClient, defaults = {}) {
   return {
     supports: (task) => task.taskKind === "codex" && (task.interactiveTerminal === void 0 || typeof task.interactiveTerminal === "boolean"),
@@ -21470,8 +23584,8 @@ function codexWorkflowAdapter(createClient, defaults = {}) {
 }
 function createCodexWorkflowAdapter(definition, vaultBase) {
   const directory3 = (task) => {
-    const cwd = fs42.realpathSync(task.workingDirectory || definition.settings.workingDirectory || vaultBase);
-    if (!fs42.statSync(cwd).isDirectory()) throw new Error("Codex working directory is unavailable");
+    const cwd = fs49.realpathSync(task.workingDirectory || definition.settings.workingDirectory || vaultBase);
+    if (!fs49.statSync(cwd).isDirectory()) throw new Error("Codex working directory is unavailable");
     return cwd;
   };
   const create = (task, callbacks) => {
@@ -21561,8 +23675,10 @@ Reply ONLY with YES or NO.`,
 }
 
 // workflow-preflight.ts
-var fs43 = __toESM(require("fs"));
-var path48 = __toESM(require("path"));
+var fs50 = __toESM(require("fs"));
+var path56 = __toESM(require("path"));
+init_path_identity();
+init_opencode_profile();
 function preflightInstalledWorkflow(definition, vault) {
   var _a, _b;
   assertWorkflowDependencies(definition.workflow, definition.tasks, definition.workflows);
@@ -21570,10 +23686,10 @@ function preflightInstalledWorkflow(definition, vault) {
   const checkDirectory = (value2) => {
     if (value2 !== void 0 && typeof value2 !== "string") throw new Error("Invalid working directory");
     const configured = value2 || root;
-    if (!path48.isAbsolute(configured)) throw new Error("Working directory must be absolute");
+    if (!path56.isAbsolute(configured)) throw new Error("Working directory must be absolute");
     const directory3 = physicalPath(configured);
     if (!isWithinPhysicalPath(root, directory3)) throw new Error("Working directory is outside the selected vault");
-    if (!fs43.statSync(directory3).isDirectory()) throw new Error("Working directory is unavailable");
+    if (!fs50.statSync(directory3).isDirectory()) throw new Error("Working directory is unavailable");
   };
   checkDirectory(definition.settings.workingDirectory);
   for (const item of [definition.workflow, ...definition.workflow.steps, ...(definition.workflows || []).flatMap((w) => [w, ...w.steps]), ...definition.tasks]) {
@@ -21599,31 +23715,9 @@ function preflightInstalledWorkflow(definition, vault) {
   }
 }
 
-// workflow-stop.ts
-var fs44 = __toESM(require("fs"));
-var path49 = __toESM(require("path"));
-var import_crypto30 = require("crypto");
-function readStopRequest(directory3, runId) {
-  if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
-  const file = path49.join(directory3, runId + ".stop.json");
-  try {
-    const stat = fs44.lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Invalid stop request file");
-  } catch (error) {
-    if (error.code === "ENOENT") return;
-    throw error;
-  }
-  let value2;
-  try {
-    value2 = JSON.parse(fs44.readFileSync(file, "utf8"));
-  } catch (e) {
-    throw new Error("Invalid stop request");
-  }
-  if (value2.schemaVersion !== 1 || value2.runId !== runId || !/^[a-f0-9-]+$/.test(value2.requestId || "")) throw new Error("Invalid stop request identity");
-  return value2.requestId;
-}
-
 // page-workflow.ts
+init_execution_journal();
+init_workflow_stop();
 var runtimeFields2 = /* @__PURE__ */ new Set(["status", "lastRun", "output", "currentStep", "runtimeExecution", "legacyExecution", "codeExecution", "lastCodexThreadId", "lastCodexTurnId", "pendingCodexApproval"]);
 var clean = (item) => Object.fromEntries(Object.entries(item).filter(([key]) => !runtimeFields2.has(key)));
 var interactivePageTask = (task) => task.taskKind === "cli" || task.interactiveTerminal === true;
@@ -21635,7 +23729,7 @@ function preparePageDefinition(config, page, sourceId, task) {
   const workflows = [root, ...workflowClosure(root, config.workflows)];
   const taskIds = new Set(workflows.flatMap((w) => w.steps).filter((s) => s.taskId && (!s.stepKind || s.stepKind === "task")).map((s) => s.taskId));
   const directory3 = physicalPath(page.directory);
-  const mappedId = (id2) => pageExecutionId(page.id, id2);
+  const mappedId = (id3) => pageExecutionId(page.id, id3);
   const tasks = config.tasks.filter((t) => taskIds.has(t.id)).map((t) => {
     if (t.workingDirectory && !isWithinPhysicalPath(directory3, t.workingDirectory)) throw new Error("Task '" + t.name + "' has a fixed folder outside this page. Edit its global folder explicitly to inherit the page.");
     if (t.branch || t.createBranch) throw new Error("This task changes Git branches. Use a workflow that works on the page's existing branch.");
@@ -21666,6 +23760,7 @@ async function runPageWorkflow(options) {
   var _a, _b, _c, _d;
   if (!options.pageId || options.pageId === "main" || options.stepId) throw new Error("Page execution requires a page and a complete task or workflow");
   const location = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
+  assertNoPageHistoryRotation(location.runtimeDirectory);
   const reader = options.catalogWriter || new SettingsWriter();
   ensureInstalledWorkflowRuntime(location);
   const owned = options.lease ? void 0 : acquireExecutionLease(location.runtimeDirectory);
@@ -21681,9 +23776,9 @@ async function runPageWorkflow(options) {
   if ((_b = options.signal) == null ? void 0 : _b.aborted) abort();
   let timer;
   try {
-    const definitions = path50.join(location.runtimeDirectory, "page-definitions");
-    if (fs45.existsSync(definitions) && fs45.lstatSync(definitions).isSymbolicLink()) throw new Error("Page definitions cannot be a link");
-    fs45.mkdirSync(definitions, { recursive: true });
+    const definitions = path57.join(location.runtimeDirectory, "page-definitions");
+    if (fs51.existsSync(definitions) && fs51.lstatSync(definitions).isSymbolicLink()) throw new Error("Page definitions cannot be a link");
+    fs51.mkdirSync(definitions, { recursive: true });
     const prepared = await catalogTransaction(location.configurationFile, async () => {
       var _a2;
       lease.assertOwned();
@@ -21701,9 +23796,9 @@ async function runPageWorkflow(options) {
       let definition2;
       if (options.resumeRunId) {
         if (!/^[a-f0-9-]+$/.test(options.resumeRunId)) throw new Error("Invalid page run identity");
-        const snapshotPath = path50.join(definitions, options.resumeRunId + ".json");
-        if (fs45.lstatSync(snapshotPath).isSymbolicLink()) throw new Error("Page definition cannot be a link");
-        const snapshot2 = JSON.parse(fs45.readFileSync(snapshotPath, "utf8"));
+        const snapshotPath = path57.join(definitions, options.resumeRunId + ".json");
+        if (fs51.lstatSync(snapshotPath).isSymbolicLink()) throw new Error("Page definition cannot be a link");
+        const snapshot2 = JSON.parse(fs51.readFileSync(snapshotPath, "utf8"));
         if (snapshot2.pageId !== page2.id || snapshot2.sourceId !== sourceId2 || snapshot2.task !== task2 || snapshot2.pageIdentity !== pageIdentityHash(page2)) throw new Error("Page execution context changed");
         definition2 = snapshot2.definition;
         const checkpoint = readExecutionCheckpoint(location.runtimeDirectory, options.resumeRunId);
@@ -21768,9 +23863,15 @@ async function runPageWorkflow(options) {
       onCheckpoint: async (checkpoint, timing) => {
         admission.bind(checkpoint);
         activeRunId = checkpoint.runId;
-        const snapshotPath = path50.join(definitions, checkpoint.runId + ".json");
-        if (!fs45.existsSync(snapshotPath)) {
-          await atomicSettingsWrite(snapshotPath, { pageId: page.id, sourceId, task, pageIdentity: pageIdentityHash(page), definition }, fs45.promises, void 0, timing);
+        const snapshotPath = path57.join(definitions, checkpoint.runId + ".json");
+        if (!fs51.existsSync(snapshotPath)) {
+          await atomicSettingsWrite(
+            snapshotPath,
+            { pageId: page.id, sourceId, task, pageIdentity: pageIdentityHash(page), definition },
+            fs51.promises,
+            async () => admission.assertOwned(lease, definition),
+            timing
+          );
         }
         await catalogTransaction(location.configurationFile, async (transaction) => {
           var _a2, _b2, _c2;
@@ -21797,9 +23898,9 @@ async function runPageWorkflow(options) {
           const next = { ...current, pageRuns: [...(current.pageRuns || []).filter((run2) => run2.runId !== row.runId), row] };
           const interactive = definition.tasks.some(interactivePageTask);
           if (interactive && checkpoint.phase === "in_flight" && !((_b2 = checkpoint.steps[checkpoint.steps.length - 1]) == null ? void 0 : _b2.result)) {
-            const id2 = "page-cli-" + checkpoint.runId;
-            if (!(current.pageTerminalClaims || []).some((claim) => claim.id === id2)) {
-              next.pageTerminalClaims = [...current.pageTerminalClaims || [], { id: id2, pageId: page.id, directory: page.directory, createdAt: (/* @__PURE__ */ new Date()).toISOString(), exclusive: admission.resources.exclusive }];
+            const id3 = "page-cli-" + checkpoint.runId;
+            if (!(current.pageTerminalClaims || []).some((claim) => claim.id === id3)) {
+              next.pageTerminalClaims = [...current.pageTerminalClaims || [], { id: id3, pageId: page.id, directory: page.directory, createdAt: (/* @__PURE__ */ new Date()).toISOString(), exclusive: admission.resources.exclusive }];
             }
           }
           await reader.save(location.configurationFile, () => next, void 0, timing);
@@ -21833,12 +23934,21 @@ async function runPageWorkflow(options) {
 }
 
 // installed-workflow-host.ts
-var fs47 = __toESM(require("fs"));
-var path52 = __toESM(require("path"));
+init_work_pages();
+var fs53 = __toESM(require("fs"));
+var path59 = __toESM(require("path"));
+init_settings_writer();
+init_workflow_definition();
+
+// workflow-catalog-progress.ts
+init_catalog_transaction();
+init_settings_writer();
+init_execution_journal();
+init_workflow_progress();
 
 // task-history.ts
-var fs46 = __toESM(require("fs"));
-var path51 = __toESM(require("path"));
+var fs52 = __toESM(require("fs"));
+var path58 = __toESM(require("path"));
 function taskElapsedSeconds(task, now = Date.now()) {
   var _a;
   const start = Date.parse(task.lastRun);
@@ -21846,14 +23956,14 @@ function taskElapsedSeconds(task, now = Date.now()) {
   return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.floor((end - start) / 1e3)) : void 0;
 }
 function regularDirectory3(directory3) {
-  if (!fs46.existsSync(directory3)) fs46.mkdirSync(directory3);
-  const stat = fs46.lstatSync(directory3);
+  if (!fs52.existsSync(directory3)) fs52.mkdirSync(directory3);
+  const stat = fs52.lstatSync(directory3);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Task history requires regular directories");
 }
 function persistTaskHistory(vault, workflow, checkpoint, settings) {
   var _a, _b;
   if (settings.logsEnabled === false) return;
-  const root = fs46.realpathSync(vault);
+  const root = fs52.realpathSync(vault);
   const touched = /* @__PURE__ */ new Set();
   for (const [index, observed] of checkpoint.steps.entries()) {
     const step = workflow.steps.find((item) => item.id === observed.stepId);
@@ -21861,12 +23971,12 @@ function persistTaskHistory(vault, workflow, checkpoint, settings) {
     if (!/^[a-zA-Z0-9_-]+$/.test(step.taskId)) throw new Error("Unsafe task history identity");
     let directory3 = root;
     for (const part of [".opencode", "logs", step.taskId]) {
-      directory3 = path51.join(directory3, part);
+      directory3 = path58.join(directory3, part);
       regularDirectory3(directory3);
     }
     const date = new Date(observed.startedAt), pad = (n) => String(n).padStart(2, "0");
     const timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, "0")}`;
-    const file = path51.join(directory3, `${timestamp}_${checkpoint.runId}_${String(index).padStart(6, "0")}.log`);
+    const file = path58.join(directory3, `${timestamp}_${checkpoint.runId}_${String(index).padStart(6, "0")}.log`);
     const content = `Run: ${checkpoint.runId}
 Step: ${observed.stepId}
 Status: ${observed.status}
@@ -21875,37 +23985,39 @@ Finished: ${observed.finishedAt || "unknown"}
 
 ${observed.output || "(no output)"}`;
     try {
-      fs46.writeFileSync(file, content, { encoding: "utf8", flag: "wx" });
+      fs52.writeFileSync(file, content, { encoding: "utf8", flag: "wx" });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const stat = fs46.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || fs46.readFileSync(file, "utf8") !== content) throw new Error("Task history conflicts with durable output");
+      const stat = fs52.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || fs52.readFileSync(file, "utf8") !== content) throw new Error("Task history conflicts with durable output");
     }
     touched.add(directory3);
   }
   for (const directory3 of touched) {
-    const files2 = fs46.readdirSync(directory3).filter((name) => name.endsWith(".log") && name !== "latest.log").sort();
+    const files2 = fs52.readdirSync(directory3).filter((name) => name.endsWith(".log") && name !== "latest.log").sort();
     const max = (_a = settings.maxLogsPerTask) != null ? _a : 50, days = (_b = settings.logRetentionDays) != null ? _b : 30;
     const retained = [];
     for (const name of files2) {
-      const file = path51.join(directory3, name), stat2 = fs46.lstatSync(file);
+      const file = path58.join(directory3, name), stat2 = fs52.lstatSync(file);
       if (!stat2.isFile() || stat2.isSymbolicLink()) throw new Error("Task history requires regular files");
       const match = name.match(/^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})/);
       const date = match ? Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}`) : NaN;
-      if (days > 0 && date < Date.now() - days * 864e5) fs46.unlinkSync(file);
+      if (days > 0 && date < Date.now() - days * 864e5) fs52.unlinkSync(file);
       else retained.push(name);
     }
-    while (max > 0 && retained.length > max) fs46.unlinkSync(path51.join(directory3, retained.shift()));
-    const latest = path51.join(directory3, "latest.log");
-    const stat = fs46.lstatSync(latest, { throwIfNoEntry: false });
+    while (max > 0 && retained.length > max) fs52.unlinkSync(path58.join(directory3, retained.shift()));
+    const latest = path58.join(directory3, "latest.log");
+    const stat = fs52.lstatSync(latest, { throwIfNoEntry: false });
     if (stat) {
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Task history latest must be a regular file");
     }
-    if (retained.length) fs46.writeFileSync(latest, fs46.readFileSync(path51.join(directory3, retained[retained.length - 1])));
+    if (retained.length) fs52.writeFileSync(latest, fs52.readFileSync(path58.join(directory3, retained[retained.length - 1])));
   }
 }
 
 // workflow-catalog-progress.ts
+init_workflow_nesting();
+init_execution_failure();
 async function persistWorkflowProgress(options) {
   return catalogTransaction(options.configurationFile, async (transaction) => {
     var _a, _b, _c;
@@ -22031,15 +24143,22 @@ async function persistWorkflowProgress(options) {
 }
 
 // installed-workflow-host.ts
+init_execution_lease();
+init_execution_journal();
+init_workflow_stop();
+init_workflow_progress();
+init_opencode_profile();
+init_installed_workflow_location();
 var preparingInstallations = /* @__PURE__ */ new Set();
 async function runInstalledWorkflow(options) {
   var _a, _b, _c, _d;
-  if (!path52.isAbsolute(options.vault) || !!options.workflowId === !!options.taskId) throw new Error("Explicit vault and exactly one workflow or task identity required");
+  if (!path59.isAbsolute(options.vault) || !!options.workflowId === !!options.taskId) throw new Error("Explicit vault and exactly one workflow or task identity required");
   if (options.stepId !== void 0 && (!options.workflowId || !options.stepId)) throw new Error("A code step requires its parent workflow identity");
   if (options.newExecution && (options.resumeRunId || options.reconcile)) throw new Error("New execution cannot also resume or reconcile");
   if (options.pageId && options.pageId !== "main") return runPageWorkflow(options);
   const location = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
   const { vault, configurationFile, runtimeDirectory } = location;
+  assertNoPageHistoryRotation(runtimeDirectory);
   if (options.lease) {
     options.lease.assertOwned();
     if (!samePhysicalPath(options.lease.directory, runtimeDirectory)) throw new Error("Lease belongs to another installation runtime");
@@ -22049,7 +24168,7 @@ async function runInstalledWorkflow(options) {
   let ownedLease;
   let admission;
   try {
-    if (!options.lease && fs47.existsSync(runtimeDirectory)) ownedLease = acquireExecutionLease(runtimeDirectory);
+    if (!options.lease && fs53.existsSync(runtimeDirectory)) ownedLease = acquireExecutionLease(runtimeDirectory);
     const reader = options.catalogWriter || new SettingsWriter();
     const prepared = await catalogTransaction(configurationFile, async () => {
       var _a2, _b2, _c2;
@@ -22104,7 +24223,7 @@ async function runInstalledWorkflow(options) {
       const dependentRunIds2 = [matches[0], ...config.tasks.filter((t) => selectedTasks.has(t.id)), ...config.workflows.filter((w) => selectedWorkflows.has(w.id))].map((item) => {
         var _a3;
         return (_a3 = item.runtimeExecution) == null ? void 0 : _a3.runId;
-      }).filter((id2) => typeof id2 === "string");
+      }).filter((id3) => typeof id3 === "string");
       return { definition: definition2, replaceCompletedRunId: replaceCompletedRunId2, dependentRunIds: dependentRunIds2, terminal: terminal2, historyPolicy: captureExecutionHistoryPolicy(config, location) };
     });
     const { definition, replaceCompletedRunId, dependentRunIds, terminal, historyPolicy } = prepared;
@@ -22202,14 +24321,708 @@ async function runInstalledWorkflow(options) {
   }
 }
 
+// standalone-pages.ts
+init_installed_workflow_location();
+init_execution_lease();
+init_execution_idle();
+init_settings_writer();
+init_catalog_transaction();
+init_work_pages();
+var fs54 = __toESM(require("fs"));
+init_workflow_definition();
+init_page_history_source();
+init_page_history_review();
+async function withPageHost(vault, action2, installationDirectory, exclusive) {
+  const location = resolveInstalledWorkflowLocation(vault, installationDirectory);
+  ensureInstalledWorkflowRuntime(location);
+  const lease = acquireExecutionLease(location.runtimeDirectory), writer = new SettingsWriter();
+  let host, timer;
+  let drainArchive;
+  let abort;
+  try {
+    let running = false, reserved = false, closed = false, pollFailure;
+    let historyObservation;
+    let preparationScope;
+    let preparationCatalog;
+    const runs2 = /* @__PURE__ */ new Set(), controller = new AbortController();
+    const run2 = async (options) => {
+      if (historyObservation) throw new Error("Standalone history observation excludes execution");
+      running = true;
+      try {
+        return await runInstalledWorkflow({
+          ...options,
+          lease,
+          catalogWriter: writer,
+          onCheckpoint: async (state, catalog, presentation, transaction) => {
+            var _a;
+            runs2.add(state.runId);
+            await ((_a = options.onCheckpoint) == null ? void 0 : _a.call(options, state, catalog, presentation, transaction));
+          }
+        });
+      } finally {
+        running = false;
+        runs2.clear();
+      }
+    };
+    const reserveHistory = () => {
+      const token = Symbol();
+      const assertHost = (held) => {
+        lease.assertOwned();
+        if (closed || pollFailure || controller.signal.aborted || running || writer.hasPendingWrites || reserved !== held || (held ? historyObservation !== token : !!historyObservation))
+          throw new Error("Standalone history observation requires the current idle owner");
+      };
+      assertHost(false);
+      const observation = executionCoordinator(lease).reserveHistoryObservation();
+      historyObservation = token;
+      reserved = true;
+      const assertCurrent = () => {
+        assertHost(true);
+        observation.assertCurrent();
+      };
+      return { assertCurrent, release: () => {
+        if (historyObservation === token) {
+          historyObservation = void 0;
+          reserved = false;
+        }
+        observation.release();
+      } };
+    };
+    const observeHistory = async (action3) => {
+      const observation = reserveHistory();
+      try {
+        const result = await action3(observation.assertCurrent);
+        observation.assertCurrent();
+        return result;
+      } finally {
+        observation.release();
+      }
+    };
+    const reviewSource = (requestId2) => observeHistory((assertCurrent) => inspectPageHistorySource(location.vault, requestId2, {
+      installationDirectory: location.installationDirectory,
+      assertCurrent
+    }));
+    const reviewHistory = (request2) => observeHistory(async (assertCurrent) => {
+      const settings = await writer.loadAsync(location.configurationFile);
+      assertCurrent();
+      return reviewPageHistory({
+        vault: location.vault,
+        installationDirectory: location.installationDirectory,
+        settings,
+        ownerToken: lease.token,
+        assertCurrent
+      }, request2);
+    });
+    const permitFor = (id3) => {
+      var _a;
+      return id3 !== void 0 && ((_a = exclusive == null ? void 0 : exclusive.permit) == null ? void 0 : _a.pageId) === id3 ? exclusive.permit : void 0;
+    };
+    const pages = createPageCreationService({
+      lease,
+      location,
+      continuationPermit: permitFor,
+      busy: () => running || reserved,
+      activeRuns: () => {
+        if (running && !runs2.size) throw new Error("Wait for the foreground execution identity before submitting page creation");
+        return [...runs2];
+      },
+      assertOpen: () => {
+        lease.assertOwned();
+        if (closed || pollFailure) throw new Error("Standalone page host is closed");
+      },
+      reserve: (scope) => {
+        if (running || reserved) throw new Error("Standalone work is active");
+        lease.assertOwned();
+        if (!scope) throw new Error("Page creation requires a resource scope");
+        preparationScope = { ...scope, vault: location.vault };
+        reserved = true;
+        return () => {
+          reserved = false;
+          preparationScope = void 0;
+          preparationCatalog = void 0;
+        };
+      },
+      assertPreparationCurrent: (scope) => {
+        lease.assertOwned();
+        if (closed || pollFailure || controller.signal.aborted || running || writer.hasPendingWrites || !reserved || !preparationScope || !preparationCatalog || scope.pageId !== preparationScope.pageId)
+          throw new Error("Page creation reservation is missing or changed");
+        assertPageCreationIdle(location.runtimeDirectory, preparationCatalog, preparationScope, permitFor(scope.pageId));
+      },
+      catalog: async () => {
+        const config = await writer.loadAsync(location.configurationFile);
+        if (!reserved || !preparationScope) throw new Error("Page creation reservation is missing");
+        assertPageCreationIdle(location.runtimeDirectory, config, preparationScope, permitFor(preparationScope.pageId));
+        preparationCatalog = config;
+        return config;
+      },
+      register: (page) => catalogTransaction(location.configurationFile, async () => {
+        const config = await writer.loadAsync(location.configurationFile);
+        lease.assertOwned();
+        if (!reserved || !preparationScope) throw new Error("Page creation reservation is missing");
+        const permit = permitFor(page.id);
+        assertPageCreationIdle(location.runtimeDirectory, config, preparationScope, permit);
+        await registerWorkPage(
+          config,
+          page,
+          () => writer.save(location.configurationFile, () => config, void 0, void 0, permit),
+          () => {
+            lease.assertOwned();
+            assertPageCreationIdle(location.runtimeDirectory, config, preparationScope, permit);
+          }
+        );
+        executionCoordinator(lease).catalogVersion = writer.confirmedVersion(location.configurationFile);
+      }),
+      launch: (selection, pageId, signal, onCheckpoint) => run2({ vault, installationDirectory: location.installationDirectory, ...selection, pageId, newExecution: true, redact: (s) => s, signal, onCheckpoint })
+    });
+    if (exclusive) {
+      drainArchive = () => pages.drain();
+      try {
+        return await action2(run2, pages, reviewSource, reviewHistory, lease, reserveHistory);
+      } finally {
+        closed = true;
+        pages.close();
+      }
+    }
+    host = createPluginRequestHost(lease, async () => {
+      throw new Error("This foreground owner accepts page preparation requests; use create-page with launch instead of recursive run");
+    }, void 0, () => ({}), { pages, reviewHistory });
+    timer = setInterval(() => {
+      void host.poll().catch((error) => {
+        pollFailure = error;
+        controller.abort();
+        host.close();
+      });
+    }, 50);
+    abort = () => {
+      controller.abort();
+      host.close();
+    };
+    process.on("SIGINT", abort);
+    process.on("SIGTERM", abort);
+    try {
+      const result = await action2((options) => run2({ ...options, signal: options.signal || controller.signal }), pages, reviewSource, reviewHistory, lease, reserveHistory);
+      if (pollFailure) throw pollFailure;
+      await host.poll();
+      await host.drain();
+      await pages.flush();
+      return result;
+    } finally {
+      closed = true;
+    }
+  } finally {
+    if (timer) clearInterval(timer);
+    if (abort) {
+      process.off("SIGINT", abort);
+      process.off("SIGTERM", abort);
+    }
+    host == null ? void 0 : host.close();
+    await (host == null ? void 0 : host.drain());
+    await (drainArchive == null ? void 0 : drainArchive());
+    await writer.drain();
+    lease.release();
+  }
+}
+function withStandaloneArchiveOwner(vault, action2, installationDirectory) {
+  const exclusive = {};
+  return withPageHost(vault, (_run, pages, _source, _review, lease, reserve) => action2(lease, pages, reserve, (permit) => {
+    if (exclusive.permit) throw new Error("Continuation permit already installed");
+    exclusive.permit = permit;
+  }), installationDirectory, exclusive);
+}
+
+// page-history-archive.ts
+init_work_pages();
+init_page_archive_permit();
+async function prepareArchivePageContinuation(vault, owner, sourceId, planHash, reviewHash2, current) {
+  need2(owner.install, "This owner does not support scoped archive continuation");
+  current();
+  owner.lease.assertOwned();
+  const grant = await acquireArchivePagePermit(vault, owner.lease, sourceId, planHash, reviewHash2, current);
+  try {
+    const record = readPageCreationRecords(owner.lease.directory).find((r) => r.requestId === grant.permit.requestId);
+    need2(record && record.pageId === grant.permit.pageId, "Missing accepted continuation");
+    owner.install(grant.permit);
+    await owner.pages.adoptAccepted(record.request, grant.permit.pageId, current);
+    let result;
+    return { permit: grant.permit, release: grant.release, flush: async () => {
+      assertNoPageHistoryRotation(owner.lease.directory, grant.permit);
+      if (result) return inspectPageCreation(owner.lease.directory, grant.permit.requestId);
+      await owner.pages.flush();
+      assertNoPageHistoryRotation(owner.lease.directory, grant.permit);
+      const observed = inspectPageCreation(owner.lease.directory, grant.permit.requestId);
+      need2(observed.status !== "queued", "Release archive observation before native flush");
+      result = observed;
+      return observed;
+    } };
+  } catch (error) {
+    grant.release();
+    throw error;
+  }
+}
+var need2 = (condition, reason) => {
+  if (!condition) throw new Error(reason);
+};
+var sha4 = (bytes) => (0, import_crypto39.createHash)("sha256").update(bytes).digest("hex");
+var digest6 = (o) => sha4(JSON.stringify(o));
+var regular = (p, max = 16 * 1024 * 1024) => {
+  const s = fs55.lstatSync(p);
+  need2(s.isFile() && s.nlink === 1 && s.size <= max && fs55.realpathSync(p) === p, "Unsafe archive input");
+  return fs55.readFileSync(p);
+};
+var dir = (p) => {
+  need2(fs55.realpathSync(p) === p && fs55.lstatSync(p).isDirectory(), "Unsafe archive directory");
+  return p;
+};
+var present2 = (p) => {
+  try {
+    fs55.lstatSync(p);
+    return true;
+  } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+};
+var sync2 = (p) => {
+  const fd = fs55.openSync(p, "r");
+  try {
+    fs55.fsyncSync(fd);
+  } finally {
+    fs55.closeSync(fd);
+  }
+};
+var write2 = (p, b) => {
+  fs55.writeFileSync(p, b, { flag: "wx", mode: 384 });
+  sync2(p);
+  sync2(path60.dirname(p));
+};
+var same3 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function inventory2(rt, exceptions) {
+  const rows = [], dirs = [];
+  let count = 0, total = 0;
+  const walk = (prefix) => {
+    for (const n of fs55.readdirSync(dir(path60.resolve(rt, prefix))).sort()) {
+      need2(++count <= 512, "Archive inventory too large");
+      const rel = prefix + n;
+      if (exceptions.has(rel)) continue;
+      const p = path60.join(rt, rel);
+      if (fs55.lstatSync(p).isDirectory()) {
+        need2(!prefix && (/^(?:timings|page-requests)$/.test(n) || /^cli-[a-f0-9-]{36}$/.test(n)), "Unsupported runtime directory");
+        dirs.push(rel);
+        walk(rel + "/");
+        continue;
+      }
+      need2(prefix === "timings/" ? /^timing-[a-f0-9-]{36}\.json$/.test(n) : prefix === "page-requests/" ? /^[a-f0-9]{64}\.json$/.test(n) : !prefix && /^(?:[a-f0-9-]{36}(?:\.stop)?\.json|disposition-[a-f0-9-]{36}-\d+\.snapshot|plugin-observation-[a-f0-9-]{36}\.proof)$/.test(n), "Unsupported runtime file");
+      const b = regular(p);
+      total += b.length;
+      need2(total <= 64 * 1024 * 1024, "Archive bytes exceed bound");
+      rows.push([rel, sha4(b)]);
+    }
+  };
+  walk("");
+  return { rows, dirs };
+}
+function identity2(p) {
+  const st = fs55.statSync(dir(p), { bigint: true });
+  return [p, String(st.dev), String(st.ino)];
+}
+async function gitBinding(repo, base2) {
+  const git3 = (...args) => gitIn(repo, args), common = path60.resolve(repo, await git3("rev-parse", "--git-common-dir"));
+  return digest6([
+    identity2(repo),
+    identity2(common),
+    await git3("show-ref"),
+    await git3("worktree", "list", "--porcelain", "-z"),
+    await git3("rev-parse", "--verify", "--end-of-options", base2 + "^{commit}"),
+    await git3("ls-files", "--stage", "-z"),
+    present2(repo + "/.gitignore") ? sha4(regular(repo + "/.gitignore")) : null
+  ]);
+}
+async function archivePageHistoryCommand(command, vault, q, owner) {
+  if ((command === "recover-page-archive" || command === "apply-page-archive") && process.platform === "linux" && validArchiveDecision(command, q)) {
+    const loc = resolveInstalledWorkflowLocation(vault, owner == null ? void 0 : owner.installationDirectory);
+    const { inspectPageHistoryArchive: inspectPageHistoryArchive2 } = await Promise.resolve().then(() => (init_page_history_archive_inspection(), page_history_archive_inspection_exports));
+    const seen = await inspectPageHistoryArchive2(vault, q.requestId, loc.installationDirectory);
+    const pending = (s) => s.archiveIntegrity === "verified" && (s.stage === "retiring" || s.stage === "retired") && !s.continuation && s.planHash === q.planHash && s.reviewHash === q.reviewHash;
+    const recovering = command === "recover-page-archive" && !!owner && pending(seen);
+    if ((recovering || command === "apply-page-archive" && seen.status === "no-archive") && readPageCreationRecords(loc.runtimeDirectory).some((r) => r.requestId === q.requestId && r.stage === "blocked")) {
+      const apply = async (held) => {
+        const initial = await inspectPageHistoryArchive2(loc.vault, q.requestId, loc.installationDirectory);
+        if (recovering) {
+          held.lease.assertOwned();
+          const archive = path60.join(loc.installationDirectory, "page-history-archive-" + sha4(q.requestId));
+          need2(pending(initial) && regular(path60.join(archive, "owner"), 4096).equals(
+            regular(path60.join(loc.runtimeDirectory, "execution.lock", "owner.json"), 4096)
+          ), "Recovery requires the exact retained owner");
+        } else need2(initial.status === "no-archive", "Archive changed before fresh apply; inspect the retained operation");
+        const receipt = await runArchivePageHistoryTransaction(command, loc.vault, q, held);
+        if (!receipt.created) return receipt;
+        return archivePageHistoryCommand("recover-page-archive", loc.vault, q, held);
+      };
+      return owner ? apply(owner) : withStandaloneArchiveOwner(loc.vault, (lease, pages, reserve, install) => apply({ lease, pages, reserve, install, installationDirectory: loc.installationDirectory }), loc.installationDirectory);
+    }
+    if (seen.stage === "registration-observed" || seen.stage === "finalized") {
+      need2(seen.archiveIntegrity === "verified" && seen.reviewHash === q.reviewHash && seen.planHash === q.planHash, "Archive decision changed");
+      const completed = seen.stage === "finalized", ar = path60.join(
+        loc.installationDirectory,
+        (completed ? "completed-page-history-" : "page-history-archive-") + sha4(q.requestId)
+      );
+      const plan = JSON.parse(regular(path60.join(ar, "plan"), 256 * 1024).toString());
+      need2(digest6(plan) === q.planHash && same3(plan.sel, { requestId: q.requestId, selectedRunIds: [...q.selectedRunIds].sort() }), "Archive selection changed");
+      const { sealArchiveReturn: sealArchiveReturn2, finishArchiveReturn: finishArchiveReturn2, inspectCompletedReturn: inspectCompletedReturn2 } = await Promise.resolve().then(() => (init_page_archive_finalize(), page_archive_finalize_exports));
+      if (!completed) {
+        if (!owner) return withStandaloneArchiveOwner(loc.vault, (lease, pages, reserve, install) => archivePageHistoryCommand(command, loc.vault, q, { lease, pages, reserve, install, installationDirectory: loc.installationDirectory }), loc.installationDirectory);
+        const obs = owner.reserve(), retained = { lease: owner.lease, installationDirectory: loc.installationDirectory, assertCurrent: obs.assertCurrent };
+        try {
+          await catalogTransaction(loc.configurationFile, async () => {
+            const seal = await sealArchiveReturn2(loc.vault, q.requestId, q.planHash, retained);
+            await finishArchiveReturn2(loc.vault, q.requestId, seal.sealHash, retained);
+          });
+        } finally {
+          obs.release();
+        }
+      }
+      const result = inspectCompletedReturn2(loc.vault, q.requestId, loc.installationDirectory);
+      need2(result.planHash === q.planHash && result.reviewHash === q.reviewHash, "Archive completion changed");
+      return { ...result, created: true };
+    }
+  }
+  if (command === "apply-page-archive" || command === "recover-page-archive") {
+    throw Object.assign(new Error("Page history archive application is unavailable: scoped continuation and restart recovery are not verified; preserve originals and use read-only inspection"), {
+      code: "PAGE_HISTORY_ARCHIVE_UNAVAILABLE"
+    });
+  }
+  return runArchivePageHistoryTransaction(command, vault, q, owner);
+}
+async function runArchivePageHistoryTransaction(command, vault, q, owner) {
+  need2(process.platform === "linux", "Archive is only validated on Linux");
+  const planning = command === "plan-page-archive", recovery = command === "recover-page-archive";
+  need2(validArchiveDecision(command, q), "Invalid archive decision");
+  const sel = { requestId: q.requestId, selectedRunIds: q.selectedRunIds };
+  need2(validPageHistoryReviewRequest(sel) && /^[a-f0-9]{64}$/.test(q.reviewHash) && (planning || /^[a-f0-9]{64}$/.test(q.planHash || "")) && Object.keys(q).length === (planning ? 3 : 4), "Invalid archive decision");
+  sel.selectedRunIds = [...sel.selectedRunIds].sort();
+  const loc = resolveInstalledWorkflowLocation(vault, owner == null ? void 0 : owner.installationDirectory), rt = loc.runtimeDirectory, bar = rt + "/page-history-rotation", ar = loc.installationDirectory + "/page-history-archive-" + sha4(q.requestId), sourceFile = "page-requests/" + sha4(q.requestId) + ".json", successor = "continue-" + sha4(q.requestId), target = rt + "/page-requests/" + sha4(successor) + ".json";
+  if (!owner) return withStandaloneArchiveOwner(
+    loc.vault,
+    (lease2, pages, reserve, install) => runArchivePageHistoryTransaction(command, loc.vault, q, { lease: lease2, pages, reserve, install, installationDirectory: loc.installationDirectory }),
+    loc.installationDirectory
+  );
+  if (!planning) need2(owner.install, "This owner does not support scoped archive continuation");
+  const lease = owner.lease;
+  need2(lease.directory === rt, "Archive owner location mismatch");
+  const ignored = () => /* @__PURE__ */ new Set(["execution.lock", ...owner ? ["cli-" + lease.token] : []]);
+  let answer, dispatch;
+  try {
+    const obs = owner.reserve();
+    const check = () => {
+      lease.assertOwned();
+      obs.assertCurrent();
+    };
+    try {
+      await catalogTransaction(loc.configurationFile, async () => {
+        check();
+        const locIdentity = [loc.vault, loc.installationDirectory, rt].map(identity2);
+        const original = readPageCreationRecords(rt).find((r) => r.requestId === q.requestId);
+        need2(original && original.stage === "blocked" && original.request.mode === "create" && !original.request.launch, "Unsupported source receipt");
+        const repo = original.request.repository, base2 = original.request.base, request2 = { ...original.request, requestId: successor };
+        const stablePage = q.reviewHash.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+        const checkSuccessor = () => {
+          const settings = JSON.parse(regular(loc.configurationFile).toString());
+          const pages = [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((r) => r.page)];
+          const destination = path60.join(repo, WORKTREE_FOLDER, stablePage);
+          need2(!pages.some((p) => p.id === stablePage) && !readPageCreationRecords(rt).some((r) => r.pageId === stablePage || r.requestId === successor) && !present2(destination), "Successor identity or worktree already reserved");
+          assertPageDirectoryAvailable({ ...settings, workPages: pages }, destination);
+        };
+        let plan, record;
+        const preparatory = present2(ar) && !present2(bar) && !present2(target);
+        if (!present2(ar) || preparatory) {
+          need2(!recovery || preparatory, "No retained archive to recover");
+          if (preparatory) {
+            need2(recovery, "Preparation pending: explicit recovery required");
+            dir(ar);
+            need2(fs55.readdirSync(ar).every((n) => ["plan", "bytes", "owner", "queued"].includes(n)), "Unexpected preparation evidence");
+          }
+          assertNoPageHistoryRotation(rt);
+          const recheck = async () => {
+            const live2 = await reviewPageHistory({ vault: loc.vault, installationDirectory: loc.installationDirectory, settings: (owner == null ? void 0 : owner.settings) || JSON.parse(regular(loc.configurationFile).toString()), ownerToken: lease.token, assertCurrent: check }, sel);
+            if (live2.status !== "reviewed" || live2.reviewHash !== q.reviewHash) throw new Error("Stale or blocked native review");
+            return live2;
+          };
+          const live = await recheck();
+          checkSuccessor();
+          const inv2 = inventory2(rt, ignored()), closure = new Set(live.closureRunIds);
+          const retire = inv2.rows.filter(([n]) => n === `plugin-observation-${lease.token}.proof` && (owner == null ? void 0 : owner.observationProof) === path60.join(rt, n) || [...closure].some((id3) => n === id3 + ".json" || n === id3 + ".stop.json" || n.startsWith("disposition-" + id3 + "-") || n.startsWith("timings/") && JSON.parse(regular(rt + "/" + n).toString()).runId === id3)).map(([n]) => n);
+          need2(retire.length > 0 && !present2(target), "Continuation already exists or no reviewed history");
+          plan = { v: 1, sel, reviewHash: q.reviewHash, locIdentity, catalog: sha4(regular(loc.configurationFile)), git: await gitBinding(repo, base2), ...inv2, retire, sourceFile, successor, stablePage };
+          const planHash = digest6(plan);
+          await recheck();
+          check();
+          if (planning) {
+            answer = { status: "planned", requestId: q.requestId, reviewHash: q.reviewHash, planHash, closureRuns: closure.size, files: inv2.rows.length, unknownEffectsPreserved: true };
+            return;
+          }
+          need2(q.planHash === planHash, "Stale archive plan");
+          if (!preparatory) {
+            fs55.mkdirSync(ar, { mode: 448 });
+            sync2(loc.installationDirectory);
+          }
+          const ensure = (p, b) => {
+            if (present2(p)) need2(regular(p).equals(Buffer.from(b)), "Preparation evidence mismatch");
+            else write2(p, b);
+          };
+          ensure(ar + "/plan", JSON.stringify(plan));
+          if (!present2(ar + "/bytes")) {
+            fs55.mkdirSync(ar + "/bytes", { mode: 448 });
+            sync2(ar);
+          }
+          dir(ar + "/bytes");
+          need2(fs55.readdirSync(ar + "/bytes").every((h) => inv2.rows.some(([, v]) => v === h) && sha4(regular(ar + "/bytes/" + h)) === h), "Preparation preimage mismatch");
+          for (const [n, h] of inv2.rows) {
+            check();
+            const b = regular(rt + "/" + n);
+            need2(sha4(b) === h, "Source changed before archive");
+            const p = ar + "/bytes/" + h;
+            if (!present2(p)) write2(p, b);
+            need2(sha4(regular(p)) === h, "Archived bytes changed");
+          }
+          record = present2(ar + "/queued") ? JSON.parse(regular(ar + "/queued").toString()) : queuedPageReceipt(request2, lease.token, [], stablePage);
+          ensure(ar + "/owner", regular(rt + "/execution.lock/owner.json"));
+          const expected = queuedPageReceipt(request2, lease.token, [], stablePage);
+          expected.createdAt = record.createdAt;
+          need2(same3(expected, record), "Preparation receipt mismatch");
+          ensure(ar + "/queued", JSON.stringify(record));
+          await recheck();
+          checkSuccessor();
+          check();
+          write2(bar, regular(ar + "/queued"));
+        } else {
+          need2(!planning, "Archive already initiated");
+          dir(ar);
+          plan = JSON.parse(regular(ar + "/plan").toString());
+          need2(q.planHash === digest6(plan) && q.reviewHash === plan.reviewHash && same3(plan.sel, sel) && same3(plan.locIdentity, locIdentity), "Archive identity mismatch");
+          record = JSON.parse(regular(ar + "/queued").toString());
+        }
+        need2(record.pageId === stablePage && record.requestId === successor && same3(record.request, JSON.parse(JSON.stringify(queuedPageReceipt(request2, record.owner, [], stablePage).request))) && record.stage === "queued" && same3(record.waitForRuns, []) && same3(Object.keys(record).sort(), Object.keys(queuedPageReceipt(request2, record.owner, [], stablePage)).sort()) && record.requestHash === queuedPageReceipt(request2, record.owner, [], stablePage).requestHash, "Invalid archived continuation");
+        dir(ar + "/bytes");
+        for (const [, h] of plan.rows) need2(sha4(regular(ar + "/bytes/" + h)) === h, "Archive integrity mismatch");
+        need2(sha4(regular(rt + "/" + sourceFile)) === new Map(plan.rows).get(sourceFile), "Original receipt changed");
+        if (!present2(bar)) {
+          const existing = readPageCreationRecords(rt).find((r) => r.requestId === successor);
+          need2(existing && existing.pageId === stablePage && existing.requestHash === record.requestHash, "Incomplete archive: preserve evidence");
+          answer = inspectPageCreation(rt, successor);
+          return;
+        }
+        need2(same3(regular(bar).toString(), regular(ar + "/queued").toString()), "Barrier identity mismatch");
+        const exceptions = ignored();
+        exceptions.add("page-history-rotation");
+        if (record.owner !== lease.token) {
+          need2(recovery, "Pending archive; explicit recover-page-archive required");
+          const old = "abandoned-lease-" + record.owner;
+          if (present2(rt + "/" + old)) {
+            dir(rt + "/" + old);
+            need2(same3(fs55.readdirSync(rt + "/" + old), ["owner.json"]) && sha4(regular(rt + "/" + old + "/owner.json")) === sha4(regular(ar + "/owner")), "Recovered owner changed");
+            exceptions.add(old);
+          }
+        }
+        need2(sha4(regular(loc.configurationFile)) === plan.catalog && await gitBinding(repo, base2) === plan.git, "Git or catalog changed");
+        const inv = inventory2(rt, exceptions), actual = new Map(inv.rows);
+        need2(same3(inv.dirs, plan.dirs) && inv.rows.every(([n, h]) => plan.rows.some(([name, v]) => name === n && v === h)), "Changed operational inventory");
+        const todo = plan.retire, absent = todo.filter((n) => !actual.has(n));
+        need2(same3(absent, todo.slice(0, absent.length)) && plan.rows.every(([n]) => actual.has(n) || absent.includes(n)), "Unexplained missing history");
+        checkSuccessor();
+        const hashes = new Map(plan.rows);
+        let unmarked = false;
+        for (const [i, n] of todo.entries()) {
+          const step = ar + "/step-" + i;
+          if (!present2(step)) {
+            need2(actual.has(n), "Missing pre-effect intent");
+            unmarked = true;
+            continue;
+          }
+          need2(!unmarked && regular(step).toString() === digest6([q.planHash, i, n, hashes.get(n)]), "Invalid retirement prefix");
+        }
+        for (let i = 0; i < todo.length; i++) {
+          check();
+          const n = todo[i], p = rt + "/" + n, h = new Map(plan.rows).get(n), step = ar + "/step-" + i, key = digest6([q.planHash, i, n, h]);
+          if (present2(step)) need2(regular(step).toString() === key, "Invalid retirement intent");
+          else {
+            need2(actual.has(n), "Missing pre-effect intent");
+            write2(step, key);
+          }
+          if (!actual.has(n)) continue;
+          need2(sha4(regular(p)) === h && sha4(regular(ar + "/bytes/" + h)) === h, "Preimage changed");
+          check();
+          fs55.unlinkSync(p);
+          sync2(path60.dirname(p));
+        }
+        check();
+        need2(!present2(target) && sha4(regular(loc.configurationFile)) === plan.catalog && await gitBinding(repo, base2) === plan.git, "Changed handoff dependencies");
+        const final = inventory2(rt, exceptions);
+        need2(same3(final.dirs, plan.dirs) && same3(final.rows, plan.rows.filter(([n]) => !todo.includes(n))), "Final inventory changed");
+        checkSuccessor();
+        check();
+        dir(path60.dirname(target));
+        need2(!present2(target), "Continuation collision");
+        const ack = await owner.pages.acceptArchiveReservation(q.requestId, request2, stablePage, sha4(regular(bar)), check);
+        need2(ack.status === "queued" && !ack.created && ack.pageId === stablePage && ack.requestId === successor, "Invalid native reservation receipt");
+        exceptions.add("page-requests/" + sha4(successor) + ".json");
+        need2(await gitBinding(repo, base2) === plan.git && sha4(regular(loc.configurationFile)) === plan.catalog && same3(inventory2(rt, exceptions), final), "Dependencies changed during durable acceptance");
+        check();
+        need2(same3(readPageCreationRecords(rt).find((r) => r.requestId === successor), record) && same3(inspectPageCreation(rt, successor), ack), "Native acceptance changed");
+        dispatch = await prepareArchivePageContinuation(loc.vault, owner, q.requestId, q.planHash, q.reviewHash, check);
+        check();
+        answer = ack;
+      });
+    } finally {
+      obs.release();
+    }
+    if (dispatch) answer = await dispatch.flush();
+    need2(answer, "Unresolved history archive");
+    return answer;
+  } finally {
+    dispatch == null ? void 0 : dispatch.release();
+  }
+}
+
+// main.ts
+init_work_pages();
+
+// code-task.ts
+function executeCodeTask(options) {
+  const code = options.code || options.prompt || "";
+  if (!code.trim()) throw new Error("Code task not launched: code is empty.");
+  return executeCode({ ...options, code, exposePaths: false });
+}
+
+// obsidian-vault-refresh.ts
+var fs56 = __toESM(require("fs"));
+var path61 = __toESM(require("path"));
+init_path_identity();
+var ObsidianVaultRefresh = class {
+  constructor(root, adapter, timeoutMs = 1e4) {
+    this.root = root;
+    this.adapter = adapter;
+    this.timeoutMs = timeoutMs;
+    this.stopped = false;
+    this.pending = /* @__PURE__ */ new Set();
+  }
+  dispose() {
+    this.stopped = true;
+    for (const cancel of this.pending) cancel();
+    this.pending.clear();
+  }
+  createBatch() {
+    const paths2 = /* @__PURE__ */ new Set();
+    return {
+      record: (mutation) => {
+        paths2.add(mutation.path);
+      },
+      flush: async () => {
+        if (!paths2.size) return;
+        const files2 = [...paths2];
+        paths2.clear();
+        try {
+          await this.reconcile(files2);
+        } catch (error) {
+          throw new Error(`Vault write persisted; Obsidian refresh not confirmed: ${String(error)}. Do not rerun Code to refresh.`);
+        }
+      }
+    };
+  }
+  relativeFile(file) {
+    if (!path61.isAbsolute(file)) throw new Error("Refresh path escapes vault");
+    if (process.platform === "win32") {
+      let current2 = path61.parse(file).root;
+      for (const part of file.slice(current2.length).split(/[\\/]/)) {
+        if (!part || part === "." || part === ".." || part.includes(":")) throw new Error("Invalid refresh path");
+        current2 = path61.join(current2, part);
+        if (fs56.lstatSync(current2).isSymbolicLink()) throw new Error("Linked refresh paths are unsupported");
+      }
+      file = physicalPath(file);
+    }
+    const root = physicalPath(this.root);
+    const relative18 = path61.relative(root, file);
+    if (!path61.isAbsolute(file) || !relative18 || relative18 === ".." || relative18.startsWith(".." + path61.sep) || path61.isAbsolute(relative18)) {
+      throw new Error("Refresh path escapes vault");
+    }
+    let current = root;
+    for (const part of relative18.split(path61.sep)) {
+      current = path61.join(current, part);
+      if (fs56.lstatSync(current).isSymbolicLink()) throw new Error("Linked refresh paths are unsupported");
+    }
+    return relative18.split(path61.sep).join("/");
+  }
+  async reconcile(files2) {
+    if (this.stopped) throw new Error("Plugin unloaded");
+    const adapter = this.adapter;
+    if (typeof (adapter == null ? void 0 : adapter.queue) !== "function" || typeof adapter.reconcileInternalFile !== "function") {
+      throw new Error("Obsidian adapter reconciliation is unavailable");
+    }
+    let expired = false;
+    let timer;
+    let cancel;
+    const stop = new Promise((_, reject) => {
+      cancel = () => {
+        expired = true;
+        reject(new Error("Plugin unloaded"));
+      };
+      this.pending.add(cancel);
+      timer = setTimeout(() => {
+        expired = true;
+        reject(new Error("Refresh timed out"));
+      }, this.timeoutMs);
+    });
+    const check = () => {
+      if (expired || this.stopped) throw new Error("Refresh cancelled");
+    };
+    const work = Promise.resolve().then(async () => {
+      let completed = false;
+      let failed = false;
+      let failure;
+      const queued = adapter.queue(async () => {
+        try {
+          for (const file of files2) {
+            check();
+            const relative18 = this.relativeFile(file);
+            if (relative18.split("/").some((part) => part.startsWith("."))) continue;
+            await adapter.reconcileInternalFile(relative18);
+            check();
+          }
+          completed = true;
+        } catch (error) {
+          failed = true;
+          failure = error;
+        }
+      });
+      await queued;
+      if (failed) throw failure;
+      if (!completed) throw new Error("Adapter queue did not confirm reconciliation");
+    });
+    try {
+      await Promise.race([work, stop]);
+    } finally {
+      expired = true;
+      if (timer) clearTimeout(timer);
+      this.pending.delete(cancel);
+    }
+  }
+};
+
+// main.ts
+init_execution_defaults();
+init_execution_lease();
+init_installed_workflow_location();
+init_workflow_definition();
+init_workflow_nesting();
+init_workflow_progress();
+
 // workflow-code-modals.ts
 var import_obsidian12 = require("obsidian");
-var fs48 = __toESM(require("fs"));
+var fs57 = __toESM(require("fs"));
+init_execution_journal();
 var CodeStepLogModal = class extends import_obsidian12.Modal {
-  constructor(app, title, read2) {
+  constructor(app, title, read4) {
     super(app);
     this.title = title;
-    this.read = read2;
+    this.read = read4;
   }
   onOpen() {
     this.contentEl.createEl("h2", { text: this.title });
@@ -22248,14 +25061,14 @@ var CodeStepHistoryModal = class extends import_obsidian12.Modal {
     const status2 = this.contentEl.createEl("p", { text: "Loading step history\u2026" });
     try {
       const rows = [];
-      const files2 = await fs48.promises.readdir(this.runtime).catch((error) => {
+      const files2 = await fs57.promises.readdir(this.runtime).catch((error) => {
         if (error.code === "ENOENT") return [];
         throw error;
       });
       for (const file of files2) {
         if (this.closed) return;
         if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
-        await new Promise((resolve19) => setTimeout(resolve19, 0));
+        await new Promise((resolve23) => setTimeout(resolve23, 0));
         const state = readExecutionCheckpoint(this.runtime, file.slice(0, -5));
         if (state.workflowId !== this.workflowId) continue;
         state.steps.forEach((step, index) => {
@@ -22287,40 +25100,46 @@ var CodeStepHistoryModal = class extends import_obsidian12.Modal {
   }
 };
 
+// main.ts
+init_execution_journal();
+
 // historical-execution-recovery.ts
-var fs49 = __toESM(require("fs"));
-var import_crypto31 = require("crypto");
+var fs58 = __toESM(require("fs"));
+var import_crypto40 = require("crypto");
+init_execution_journal();
+init_installed_workflow_location();
+init_catalog_transaction();
 function catalogEntries(catalog) {
   if (!Array.isArray(catalog.tasks) || !Array.isArray(catalog.workflows)) throw new Error("Catalog is unavailable; review cannot continue");
   return [...catalog.tasks, ...catalog.workflows, ...catalog.workflows.flatMap((w) => (w.steps || []).map((s) => s.codeExecution).filter(Boolean))];
 }
-function catalogReferencesRun(catalog, runId) {
+function catalogReferencesRun(catalog, runId2) {
   return catalogEntries(catalog).some((entry) => {
     var _a;
-    return ((_a = entry.runtimeExecution) == null ? void 0 : _a.runId) === runId;
+    return ((_a = entry.runtimeExecution) == null ? void 0 : _a.runId) === runId2;
   });
 }
-function assertUnboundHistoricalAttempt(catalog, runId) {
+function assertUnboundHistoricalAttempt(catalog, runId2) {
   const entries2 = catalogEntries(catalog);
-  if (catalogReferencesRun(catalog, runId)) throw new Error("This attempt is linked to a current item; use its recovery controls");
+  if (catalogReferencesRun(catalog, runId2)) throw new Error("This attempt is linked to a current item; use its recovery controls");
   if (entries2.some((entry) => {
     var _a;
     return entry.status === "running" || entry.pendingCodexApproval || ((_a = entry.legacyExecution) == null ? void 0 : _a.stopState);
   })) throw new Error("An execution may still be active; review it before closing this attempt");
 }
-function inspectHistoricalAttempt(location, workflowId, runId, catalog) {
-  assertUnboundHistoricalAttempt(catalog, runId);
-  const state = readExecutionCheckpoint(location.runtimeDirectory, runId);
+function inspectHistoricalAttempt(location, workflowId, runId2, catalog) {
+  assertUnboundHistoricalAttempt(catalog, runId2);
+  const state = readExecutionCheckpoint(location.runtimeDirectory, runId2);
   if (state.workflowId !== workflowId || !["ready", "in_flight"].includes(state.phase)) throw new Error("This unfinished attempt is no longer available; review again");
   return {
     ...dispositionLocation(location),
     workflowId,
-    runId,
+    runId: runId2,
     revision: state.revision,
     definitionHash: state.definitionHash,
     phase: state.phase,
     stepCount: state.steps.length,
-    checkpointHash: (0, import_crypto31.createHash)("sha256").update(JSON.stringify(state)).digest("hex")
+    checkpointHash: (0, import_crypto40.createHash)("sha256").update(JSON.stringify(state)).digest("hex")
   };
 }
 async function closeHistoricalAttempt(observed, lease, reason, acknowledgedUnknownEffects, assertHostIdle, beforeEffects) {
@@ -22328,8 +25147,8 @@ async function closeHistoricalAttempt(observed, lease, reason, acknowledgedUnkno
   return catalogTransaction(location.configurationFile, async () => {
     assertHostIdle();
     lease.assertOwned();
-    if (fs49.existsSync(location.configurationFile + ".write-lock") || fs49.existsSync(location.configurationFile + ".write-intent") || fs49.readdirSync(location.installationDirectory).some((n) => n.startsWith("data.json.") && n.endsWith(".tmp")) || fs49.readdirSync(location.runtimeDirectory).some((n) => n === "update-pending.json" || n.endsWith(".tmp") || n.endsWith(".write-lock"))) throw new Error("A write or update is pending; wait before reviewing this attempt");
-    const catalog = JSON.parse(fs49.readFileSync(location.configurationFile, "utf8"));
+    if (fs58.existsSync(location.configurationFile + ".write-lock") || fs58.existsSync(location.configurationFile + ".write-intent") || fs58.readdirSync(location.installationDirectory).some((n) => n.startsWith("data.json.") && n.endsWith(".tmp")) || fs58.readdirSync(location.runtimeDirectory).some((n) => n === "update-pending.json" || n.endsWith(".tmp") || n.endsWith(".write-lock"))) throw new Error("A write or update is pending; wait before reviewing this attempt");
+    const catalog = JSON.parse(fs58.readFileSync(location.configurationFile, "utf8"));
     const current = inspectHistoricalAttempt(location, observed.workflowId, observed.runId, catalog);
     if (JSON.stringify(current) !== JSON.stringify(observed)) throw new Error("The recorded attempt changed; open its review again");
     if (acknowledgedUnknownEffects !== true || typeof reason !== "string" || !reason.trim() || reason.length > 1e3) throw new Error("Confirm the unknown outcome and enter a reason of 1\u20131000 characters");
@@ -22349,8 +25168,11 @@ async function closeHistoricalAttempt(observed, lease, reason, acknowledgedUnkno
 }
 
 // main.ts
-var import_timers5 = require("timers");
+init_settings_writer();
+init_cooperative_json();
+var import_timers7 = require("timers");
 var import_perf_hooks7 = require("perf_hooks");
+init_workflow_routing();
 var PLUGIN_BUILD_VERSION = require_manifest().version;
 var stoppedLeaseOwners = (() => {
   const key = Symbol.for("autooc.stoppedLeaseOwners.v1");
@@ -22745,16 +25567,16 @@ async function copyTextToClipboard(text3) {
 var CLI_TASK_COMMAND_NOTICE = "Interactive CLI tasks use a provider-specific launcher and a private prompt file; no directly copyable command is available.";
 function getConfiguredAreaNames(settings) {
   var _a, _b;
-  const names2 = /* @__PURE__ */ new Set();
+  const names4 = /* @__PURE__ */ new Set();
   for (const task of settings.tasks) {
     const area = (_a = task.area) == null ? void 0 : _a.trim();
-    if (area) names2.add(area);
+    if (area) names4.add(area);
   }
   for (const workflow of settings.workflows) {
     const area = (_b = workflow.area) == null ? void 0 : _b.trim();
-    if (area) names2.add(area);
+    if (area) names4.add(area);
   }
-  return Array.from(names2).sort((a, b) => a.localeCompare(b));
+  return Array.from(names4).sort((a, b) => a.localeCompare(b));
 }
 function renderAreaSuggestions(container, areaInput, areaNames, onSelect) {
   const wrapper = container.createDiv("auto-oc-area-suggestions");
@@ -22914,7 +25736,7 @@ function parseMonthDays(input) {
   return [...new Set(days)].sort((a, b) => a - b);
 }
 function delay2(ms) {
-  return new Promise((resolve19) => window.setTimeout(resolve19, ms));
+  return new Promise((resolve23) => window.setTimeout(resolve23, ms));
 }
 function preventBackdropClose(modal) {
   const contentEl = modal.contentEl;
@@ -23100,19 +25922,19 @@ function nowTimeString() {
   return `${padTwo(now.getHours())}:${padTwo(now.getMinutes())}`;
 }
 function getOpencodeConfigPath() {
-  return path53.join(os9.homedir(), ".config", "opencode", "opencode.json");
+  return path62.join(os9.homedir(), ".config", "opencode", "opencode.json");
 }
 function getUvCandidates() {
   return [
-    path53.join(os9.homedir(), "AppData", "Local", "hermes", "bin", "uv.exe"),
-    path53.join(os9.homedir(), ".local", "bin", process.platform === "win32" ? "uv.exe" : "uv"),
-    path53.join(os9.homedir(), "AppData", "Roaming", "Python", "Scripts", "uv.exe")
+    path62.join(os9.homedir(), "AppData", "Local", "hermes", "bin", "uv.exe"),
+    path62.join(os9.homedir(), ".local", "bin", process.platform === "win32" ? "uv.exe" : "uv"),
+    path62.join(os9.homedir(), "AppData", "Roaming", "Python", "Scripts", "uv.exe")
   ];
 }
 function resolveUvBin() {
   for (const candidate of getUvCandidates()) {
     try {
-      if (fs50.existsSync(candidate)) return candidate;
+      if (fs59.existsSync(candidate)) return candidate;
     } catch (e) {
     }
   }
@@ -23263,10 +26085,10 @@ if __name__ == "__main__":
 `;
 }
 function getRalphStateFilePath(vaultBasePath) {
-  return path53.join(vaultBasePath, ".opencode", "ralph-loop.local.md");
+  return path62.join(vaultBasePath, ".opencode", "ralph-loop.local.md");
 }
 function getTaskLogDir(vaultBasePath, taskId) {
-  return path53.join(vaultBasePath, ".opencode", "logs", taskId);
+  return path62.join(vaultBasePath, ".opencode", "logs", taskId);
 }
 function formatTimestampForLog() {
   const now = /* @__PURE__ */ new Date();
@@ -23283,15 +26105,15 @@ function saveLogToFile(vaultBasePath, taskId, output) {
   if (!output || !output.trim()) return null;
   const logDir = getTaskLogDir(vaultBasePath, taskId);
   try {
-    fs50.mkdirSync(logDir, { recursive: true });
+    fs59.mkdirSync(logDir, { recursive: true });
   } catch (e) {
   }
   const timestamp = formatTimestampForLog();
-  const logFile = path53.join(logDir, `${timestamp}.log`);
+  const logFile = path62.join(logDir, `${timestamp}.log`);
   try {
-    fs50.writeFileSync(logFile, output, "utf8");
-    const latestFile = path53.join(logDir, "latest.log");
-    fs50.writeFileSync(latestFile, output, "utf8");
+    fs59.writeFileSync(logFile, output, "utf8");
+    const latestFile = path62.join(logDir, "latest.log");
+    fs59.writeFileSync(latestFile, output, "utf8");
     return logFile;
   } catch (e) {
     return null;
@@ -23300,10 +26122,10 @@ function saveLogToFile(vaultBasePath, taskId, output) {
 function getLogHistory(vaultBasePath, taskId) {
   const logDir = getTaskLogDir(vaultBasePath, taskId);
   try {
-    if (!fs50.existsSync(logDir)) return [];
-    const files2 = fs50.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log").sort().reverse();
+    if (!fs59.existsSync(logDir)) return [];
+    const files2 = fs59.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log").sort().reverse();
     return files2.map((f) => ({
-      file: path53.join(logDir, f),
+      file: path62.join(logDir, f),
       timestamp: formatLogFilenameTimestamp(f)
     }));
   } catch (e) {
@@ -23312,7 +26134,7 @@ function getLogHistory(vaultBasePath, taskId) {
 }
 function readLogFile(filePath) {
   try {
-    return formatLogContent(fs50.readFileSync(filePath, "utf8"));
+    return formatLogContent(fs59.readFileSync(filePath, "utf8"));
   } catch (e) {
     return "(error reading log file)";
   }
@@ -23321,13 +26143,13 @@ function cleanupOldLogs(vaultBasePath, taskId, maxLogs) {
   if (maxLogs <= 0) return;
   const logDir = getTaskLogDir(vaultBasePath, taskId);
   try {
-    if (!fs50.existsSync(logDir)) return;
-    const files2 = fs50.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log").sort();
+    if (!fs59.existsSync(logDir)) return;
+    const files2 = fs59.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log").sort();
     while (files2.length > maxLogs) {
       const oldFile = files2.shift();
       if (oldFile) {
         try {
-          fs50.unlinkSync(path53.join(logDir, oldFile));
+          fs59.unlinkSync(path62.join(logDir, oldFile));
         } catch (e) {
         }
       }
@@ -23339,9 +26161,9 @@ function cleanupLogsByAge(vaultBasePath, taskId, retentionDays) {
   if (retentionDays <= 0) return;
   const logDir = getTaskLogDir(vaultBasePath, taskId);
   try {
-    if (!fs50.existsSync(logDir)) return;
+    if (!fs59.existsSync(logDir)) return;
     const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1e3;
-    const files2 = fs50.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log");
+    const files2 = fs59.readdirSync(logDir).filter((f) => f.endsWith(".log") && f !== "latest.log");
     for (const f of files2) {
       const match = f.match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})\.log$/);
       if (match) {
@@ -23349,7 +26171,7 @@ function cleanupLogsByAge(vaultBasePath, taskId, retentionDays) {
         const fileDate = /* @__PURE__ */ new Date(`${y}-${m}-${d}T${h}:${min}:${s}`);
         if (fileDate.getTime() < cutoff) {
           try {
-            fs50.unlinkSync(path53.join(logDir, f));
+            fs59.unlinkSync(path62.join(logDir, f));
           } catch (e) {
           }
         }
@@ -23361,31 +26183,31 @@ function cleanupLogsByAge(vaultBasePath, taskId, retentionDays) {
 function clearTaskLogs(vaultBasePath, taskId) {
   const logDir = getTaskLogDir(vaultBasePath, taskId);
   try {
-    if (!fs50.existsSync(logDir)) return;
-    const files2 = fs50.readdirSync(logDir);
+    if (!fs59.existsSync(logDir)) return;
+    const files2 = fs59.readdirSync(logDir);
     for (const f of files2) {
       try {
-        fs50.unlinkSync(path53.join(logDir, f));
+        fs59.unlinkSync(path62.join(logDir, f));
       } catch (e) {
       }
     }
     try {
-      fs50.rmdirSync(logDir);
+      fs59.rmdirSync(logDir);
     } catch (e) {
     }
   } catch (e) {
   }
 }
 function clearAllLogs(vaultBasePath) {
-  const logsDir = path53.join(vaultBasePath, ".opencode", "logs");
+  const logsDir = path62.join(vaultBasePath, ".opencode", "logs");
   try {
-    if (!fs50.existsSync(logsDir)) return;
-    const dirs = fs50.readdirSync(logsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-    for (const dir of dirs) {
-      clearTaskLogs(vaultBasePath, dir);
+    if (!fs59.existsSync(logsDir)) return;
+    const dirs = fs59.readdirSync(logsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+    for (const dir2 of dirs) {
+      clearTaskLogs(vaultBasePath, dir2);
     }
     try {
-      fs50.rmdirSync(logsDir);
+      fs59.rmdirSync(logsDir);
     } catch (e) {
     }
   } catch (e) {
@@ -23393,7 +26215,7 @@ function clearAllLogs(vaultBasePath) {
 }
 function deleteSingleLogFile(filePath) {
   try {
-    fs50.unlinkSync(filePath);
+    fs59.unlinkSync(filePath);
   } catch (e) {
   }
 }
@@ -23546,9 +26368,74 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     const claim = (_a = this.settings.pageTerminalClaims) == null ? void 0 : _a.find((c) => c.id === page.claimId && c.pageId === page.pageId);
     if (claim) await this.releasePageTerminal(claim.id);
   }
+  /**
+   * Internal prerequisite for a future reviewed history plan, not archive/admission
+   * authority. Does not start execution effects or alter the observation proof.
+   * Persisted evidence, dependencies and resources still need a separate inventory.
+   */
+  reservePageHistoryObservation() {
+    const lease = this.pluginExecutionLease, token = Symbol();
+    const settings = captureJsonStructure(this.settings);
+    const assertHost = (reserved) => {
+      this.assertLifecycleOpen();
+      if (!lease || this.pluginExecutionLease !== lease) throw new Error("Page history observation requires the current owner");
+      lease.assertOwned();
+      if (!matchesJsonStructure(this.settings, settings)) throw new Error("Page history observation settings changed; repeat review");
+      if (this.pagePreparation !== reserved || (reserved ? this.pageHistoryObservation !== token : !!this.pageHistoryObservation) || this.startupPending || this.settingsPublicationState !== "ready" || this.settingsWriter.hasPendingWrites || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.sharedWorkflowExecutions.size || this.sharedWorkflowExecution || this.sharedCompletions.size || this.definitionStarts.size || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.pageTerminalOpening.size || this.pageBlockingSessions().length)
+        throw new Error("Page history observation requires an idle owner without local reservations or terminals");
+    };
+    assertHost(false);
+    const observation = executionCoordinator(lease).reserveHistoryObservation();
+    this.pageHistoryObservation = token;
+    this.pagePreparation = true;
+    return {
+      assertCurrent: () => {
+        assertHost(true);
+        observation.assertCurrent();
+      },
+      // In-memory cleanup only; an old handle cannot release a later observation.
+      release: () => {
+        if (this.pageHistoryObservation === token) {
+          this.pageHistoryObservation = void 0;
+          this.pagePreparation = false;
+        }
+        observation.release();
+      }
+    };
+  }
+  /** Internal source prerequisite only; a verified refusal is not archival eligibility. */
+  async inspectPageHistorySourceUnderOwner(requestId2) {
+    const observation = this.reservePageHistoryObservation();
+    try {
+      const location = this.selectedExecutionLocation();
+      const result = await inspectPageHistorySource(location.vault, requestId2, {
+        installationDirectory: location.installationDirectory,
+        assertCurrent: observation.assertCurrent
+      });
+      observation.assertCurrent();
+      return result;
+    } finally {
+      observation.release();
+    }
+  }
+  async reviewPageHistoryUnderOwner(request2) {
+    const observation = this.reservePageHistoryObservation();
+    try {
+      const location = this.selectedExecutionLocation();
+      return await reviewPageHistory({
+        vault: location.vault,
+        installationDirectory: location.installationDirectory,
+        settings: this.settings,
+        ownerToken: this.pluginExecutionLease.token,
+        assertCurrent: observation.assertCurrent
+      }, request2);
+    } finally {
+      observation.release();
+    }
+  }
   subscribePageReview(listener) {
     var _a, _b;
-    const stamp = () => {
+    const stamp4 = () => {
       var _a2, _b2, _c;
       return JSON.stringify([
         this.settings.workPages,
@@ -23564,9 +26451,9 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
         this.workflowEditPending
       ]);
     };
-    let previous = stamp();
+    let previous = stamp4();
     const changed = () => {
-      const next = stamp();
+      const next = stamp4();
       if (next !== previous) {
         previous = next;
         listener();
@@ -23592,12 +26479,12 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     if (this.updateInProgress || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecutions.size || ((_a = this.definitionStarts) == null ? void 0 : _a.size) || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size) throw new Error("Wait for active work before changing page configuration.");
     assertIdleCatalog(this.settings, assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory));
   }
-  reservePagePreparation(scope) {
+  reservePagePreparation(scope, permit) {
     var _a;
     if (!scope) this.assertPagesEditable();
     else {
       this.assertLifecycleOpen();
-      this.beginExecutionEffects();
+      this.beginExecutionEffects(permit);
       if (!this.pluginExecutionLease) throw new Error("This AutoOC instance must own execution before preparing pages.");
       this.pluginExecutionLease.assertOwned();
       if (this.updateInProgress || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecutions.size || ((_a = this.definitionStarts) == null ? void 0 : _a.size) || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size)
@@ -23606,20 +26493,20 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     if (scope) {
       const claims = [...this.settings.pageTerminalClaims || [], ...this.pageBlockingSessions().filter((row) => !row.claimId).map((row) => ({ id: row.id, pageId: row.pageId, directory: row.directory, createdAt: row.createdAt || "" }))];
       assertPagePreparationTerminals({ ...this.settings, pageTerminalClaims: claims }, scope);
-      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory, this.settings, { ...scope, vault: this.selectedExecutionLocation().vault });
+      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory, this.settings, { ...scope, vault: this.selectedExecutionLocation().vault }, permit);
     } else if (this.pageBlockingSessions().length) throw new Error("Confirm existing terminals have ended before preparing a worktree.");
     this.pagePreparation = true;
     return () => {
       this.pagePreparation = false;
     };
   }
-  assertPagePreparationCurrent(scope) {
+  assertPagePreparationCurrent(scope, permit) {
     this.assertLifecycleOpen();
     this.pluginExecutionLease.assertOwned();
     if (!this.pagePreparation) throw new Error("Page preparation reservation is missing");
     const claims = [...this.settings.pageTerminalClaims || [], ...this.pageBlockingSessions().filter((row) => !row.claimId).map((row) => ({ id: row.id, pageId: row.pageId, directory: row.directory, createdAt: row.createdAt || "" }))];
     assertPagePreparationTerminals({ ...this.settings, pageTerminalClaims: claims }, scope);
-    assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory, this.settings, { ...scope, vault: this.selectedExecutionLocation().vault });
+    assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory, this.settings, { ...scope, vault: this.selectedExecutionLocation().vault }, permit);
   }
   reservePageFinish(pageId) {
     this.assertPagesEditable();
@@ -23653,9 +26540,9 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   pageBlockingSessions(pageId) {
     var _a, _b;
     const sessions = ((_a = this.cliTerminals) == null ? void 0 : _a.sessions) || [], claims = this.settings.pageTerminalClaims || [];
-    const pageName = (id2) => {
+    const pageName = (id3) => {
       var _a2, _b2;
-      return id2 === "main" ? "Main workspace" : ((_b2 = (_a2 = this.settings.workPages) == null ? void 0 : _a2.find((p) => p.id === id2)) == null ? void 0 : _b2.name) || id2;
+      return id3 === "main" ? "Main workspace" : ((_b2 = (_a2 = this.settings.workPages) == null ? void 0 : _a2.find((p) => p.id === id3)) == null ? void 0 : _b2.name) || id3;
     };
     const rows = claims.map((claim) => {
       const session = sessions.find((s) => {
@@ -23685,11 +26572,11 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       if (row.pageId === pageId || !row.directory) return true;
       try {
         const proof = (_a2 = page.worktreeRemoval) == null ? void 0 : _a2.proof;
-        if (![row.directory, page.directory, ...proof ? [proof.directory, proof.repository, proof.commonDirectory, proof.gitDirectory] : []].every((directory3) => path53.isAbsolute(directory3))) return true;
-        if (proof && proof.directory === page.directory && !fs50.existsSync(page.directory)) {
+        if (![row.directory, page.directory, ...proof ? [proof.directory, proof.repository, proof.commonDirectory, proof.gitDirectory] : []].every((directory3) => path62.isAbsolute(directory3))) return true;
+        if (proof && proof.directory === page.directory && !fs59.existsSync(page.directory)) {
           if (samePhysicalPath(row.directory, proof.repository)) return false;
-          const relative15 = path53.relative(fs50.realpathSync(row.directory), proof.directory);
-          if (relative15 === ".." || relative15.startsWith(".." + path53.sep) || path53.isAbsolute(relative15)) return false;
+          const relative18 = path62.relative(fs59.realpathSync(row.directory), proof.directory);
+          if (relative18 === ".." || relative18.startsWith(".." + path62.sep) || path62.isAbsolute(relative18)) return false;
         }
         if (!directoriesOverlap(row.directory, page.directory)) return false;
         if (page.kind === "worktree" && independentGitWorkspaces(row.directory, page.directory)) return false;
@@ -23698,13 +26585,13 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       return true;
     });
   }
-  async openBlockingPageSession(id2, close = false) {
+  async openBlockingPageSession(id3, close = false) {
     this.assertLifecycleOpen();
-    const observed = this.pageBlockingSessions().find((row) => row.id === id2);
+    const observed = this.pageBlockingSessions().find((row) => row.id === id3);
     if ((observed == null ? void 0 : observed.sessionId) === void 0 || !this.cliTerminals) throw new Error("This session is no longer observed. Refresh the review; do not assume it ended.");
     this.cliTerminals.select(observed.sessionId);
     await this.cliTerminals.show();
-    const current = this.pageBlockingSessions().find((row) => row.id === id2);
+    const current = this.pageBlockingSessions().find((row) => row.id === id3);
     if ((current == null ? void 0 : current.sessionId) !== observed.sessionId || current.directory !== observed.directory) throw new Error("The terminal session changed. Refresh the review.");
     if (close) await this.cliTerminals.requestClose(observed.sessionId);
   }
@@ -23964,7 +26851,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     assertNoPageTerminal(this.settings, cwd, true);
     const claim = { id: crypto2.randomUUID(), pageId: pageId || "main", directory: cwd, createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     const runtime = this.selectedExecutionLocation().runtimeDirectory, coordinator = executionCoordinator(this.pluginExecutionLease);
-    for (const file of fs50.readdirSync(runtime)) {
+    for (const file of fs59.readdirSync(runtime)) {
       if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
       const checkpoint = readExecutionCheckpoint(runtime, file.slice(0, -5));
       assertDispositionApplicable(runtime, checkpoint);
@@ -24001,21 +26888,21 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       this.refreshOpenViews();
     }
   }
-  async confirmPageTerminal(id2) {
+  async confirmPageTerminal(id3) {
     this.assertLifecycleOpen();
-    if (this.pageTerminalState(id2) === "tracked") throw new Error("This terminal is still tracked. Stop and close it in the terminal panel first.");
+    if (this.pageTerminalState(id3) === "tracked") throw new Error("This terminal is still tracked. Stop and close it in the terminal panel first.");
     if (this.sharedWorkflowExecutions.size) throw new Error("Wait for workflow publication before releasing this terminal reservation.");
-    await this.releasePageTerminal(id2);
+    await this.releasePageTerminal(id3);
   }
-  async releasePageTerminal(id2) {
+  async releasePageTerminal(id3) {
     this.assertLifecycleOpen();
     await catalogTransaction(this.selectedExecutionLocation().configurationFile, async (transaction) => {
       this.assertLifecycleOpen();
       if (!this.pluginExecutionLease) throw new Error("This AutoOC instance must own execution before releasing a page terminal.");
       this.pluginExecutionLease.assertOwned();
       const previous = this.settings.pageTerminalClaims;
-      if (!(previous == null ? void 0 : previous.some((claim) => claim.id === id2))) return;
-      const claims = previous.filter((claim) => claim.id !== id2);
+      if (!(previous == null ? void 0 : previous.some((claim) => claim.id === id3))) return;
+      const claims = previous.filter((claim) => claim.id !== id3);
       this.settings.pageTerminalClaims = claims;
       try {
         await this.saveSettings(false, void 0, transaction);
@@ -24026,8 +26913,8 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     });
     this.refreshOpenViews();
   }
-  runWorkPage(pageId, sourceId, task, runId, reconcile = false) {
-    return this.runSharedWorkflow(task ? standaloneTaskWorkflow(sourceId).id : sourceId, runId, reconcile, !runId, task ? sourceId : void 0, void 0, void 0, pageId);
+  runWorkPage(pageId, sourceId, task, runId2, reconcile = false) {
+    return this.runSharedWorkflow(task ? standaloneTaskWorkflow(sourceId).id : sourceId, runId2, reconcile, !runId2, task ? sourceId : void 0, void 0, void 0, pageId);
   }
   stopWorkPage(run2) {
     return this.killWorkflow(run2.workflowId, run2.runId);
@@ -24067,10 +26954,10 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       if (this.settingsPublicationState !== "ready" || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending && !transaction) throw new Error("Wait for the current catalog save or maintenance before sharing workflows");
       if (!plan) return;
       if (this.updateInProgress || this.pagePreparation || this.bulkCatalogMutationInProgress || this.settingsPublicationState !== "ready") throw new Error("Wait for catalog maintenance to finish");
-      const selected = [...plan.changes, ...plan.dependents.map((id2) => ({ kind: "workflow", id: id2 }))];
+      const selected = [...plan.changes, ...plan.dependents.map((id3) => ({ kind: "workflow", id: id3 }))];
       for (const item of selected) {
-        const exists4 = (item.kind === "task" ? this.settings.tasks : this.settings.workflows).some((i) => i.id === item.id);
-        if (exists4 && this.getDefinitionStartState(item.kind, item.id, true) !== "available") throw new Error("An affected definition is running or needs execution review");
+        const exists5 = (item.kind === "task" ? this.settings.tasks : this.settings.workflows).some((i) => i.id === item.id);
+        if (exists5 && this.getDefinitionStartState(item.kind, item.id, true) !== "available") throw new Error("An affected definition is running or needs execution review");
         if ((_a = this.settings.pageRuns) == null ? void 0 : _a.some((r) => r.task === (item.kind === "task") && r.sourceId === item.id && (!["completed", "failed", "abandoned"].includes(r.phase) || r.uncertain))) throw new Error("An affected Page execution needs to finish or be reviewed");
       }
     };
@@ -24115,7 +27002,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
           this.settings,
           selection,
           action2,
-          (kind, id2) => this.getDefinitionStartState(kind, id2, true),
+          (kind, id3) => this.getDefinitionStartState(kind, id3, true),
           (validate) => this.saveSettings(false, validate, transaction)
         );
       } finally {
@@ -24219,11 +27106,11 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     this.sharedWorkflowExecutions.clear();
     if (value2) this.sharedWorkflowExecutions.set(value2.workflowId, value2);
   }
-  sharedExecution(workflowId, taskId, runId) {
+  sharedExecution(workflowId, taskId, runId2) {
     var _a;
     return [...((_a = this.sharedWorkflowExecutions) == null ? void 0 : _a.values()) || []].find((e) => {
       var _a2, _b;
-      if (workflowId && e.workflowId !== workflowId || runId && e.runId !== runId) return false;
+      if (workflowId && e.workflowId !== workflowId || runId2 && e.runId !== runId2) return false;
       if (!taskId || e.taskId === taskId) return true;
       const workflow = this.settings.workflows.find((w) => w.id === e.workflowId);
       if (!workflow) return false;
@@ -24258,24 +27145,24 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   // Releasing this UI's own reservation is safe when it only observed unchanged
   // historical runs. This does not reconcile them or authorize replay/recovery.
   journalSnapshot() {
-    const { runtime, names: names2 } = this.journalNames();
-    return JSON.stringify(names2.map((name) => {
+    const { runtime, names: names4 } = this.journalNames();
+    return JSON.stringify(names4.map((name) => {
       readExecutionCheckpoint(runtime, name.slice(0, -5));
-      return [name, fs50.readFileSync(path53.join(runtime, name), "utf8")];
+      return [name, fs59.readFileSync(path62.join(runtime, name), "utf8")];
     }));
   }
   journalNames() {
     const location = this.selectedExecutionLocation();
     const directory3 = location.installationDirectory, runtime = location.runtimeDirectory;
-    if (fs50.existsSync(path53.join(directory3, "data.json.write-lock")) || fs50.existsSync(path53.join(directory3, "data.json.write-intent")) || fs50.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) throw new Error("Unfinished configuration write");
-    const names2 = fs50.readdirSync(runtime).sort();
-    if (names2.some((name) => name === "update-pending.json" || name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished runtime write or update");
-    return { runtime, names: names2.filter((name) => /^[a-zA-Z0-9-]+\.json$/.test(name)) };
+    if (fs59.existsSync(path62.join(directory3, "data.json.write-lock")) || fs59.existsSync(path62.join(directory3, "data.json.write-intent")) || fs59.readdirSync(directory3).some((name) => name.startsWith("data.json.") && name.endsWith(".tmp"))) throw new Error("Unfinished configuration write");
+    const names4 = fs59.readdirSync(runtime).sort();
+    if (names4.some((name) => name === "update-pending.json" || name.endsWith(".tmp") || name.endsWith(".write-lock"))) throw new Error("Unfinished runtime write or update");
+    return { runtime, names: names4.filter((name) => /^[a-zA-Z0-9-]+\.json$/.test(name)) };
   }
   async journalSnapshotAsync() {
-    const { runtime, names: names2 } = this.journalNames();
+    const { runtime, names: names4 } = this.journalNames();
     const entries2 = [], observations = [];
-    for (const name of names2) {
+    for (const name of names4) {
       const { text: text3, assertUnchanged, assertCurrent } = await observeCheckpoint(runtime, name.slice(0, -5));
       entries2.push([name, text3]);
       observations.push({ assertUnchanged, assertCurrent });
@@ -24286,13 +27173,13 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     for (const part of encodeCapturedJson(captureJsonStructure(entries2, 0))) {
       parts.push(part);
       if (import_perf_hooks7.performance.now() >= deadline) {
-        await new Promise((resolve19) => (0, import_timers5.setImmediate)(resolve19));
+        await new Promise((resolve23) => (0, import_timers7.setImmediate)(resolve23));
         deadline = import_perf_hooks7.performance.now() + 4;
       }
     }
     for (const observation of observations) await observation.assertUnchanged();
     const current = this.journalNames();
-    if (current.runtime !== runtime || JSON.stringify(current.names) !== JSON.stringify(names2)) throw new Error("Observed execution state changed");
+    if (current.runtime !== runtime || JSON.stringify(current.names) !== JSON.stringify(names4)) throw new Error("Observed execution state changed");
     for (const observation of observations) observation.assertCurrent();
     this.assertLifecycleOpen();
     return parts.join("");
@@ -24306,7 +27193,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       if (this.executionAttempted || this.observedJournalSnapshot === void 0 || this.startupPending || this.sharedWorkflowExecution || this.runningProcesses.size || this.runningCodexClients.size || this.workflowDelayControllers.size || this.legacyAttempts.size || this.settingsWriter.hasPendingWrites || ((_a = this.cliRequestHost) == null ? void 0 : _a.hasPendingWork)) throw error;
       if (this.journalSnapshot() !== this.observedJournalSnapshot) throw error;
       const file = this.selectedExecutionLocation().configurationFile;
-      for (const settings of [this.settings, JSON.parse(fs50.readFileSync(file, "utf8"))]) {
+      for (const settings of [this.settings, JSON.parse(fs59.readFileSync(file, "utf8"))]) {
         if ([...settings.tasks || [], ...settings.workflows || []].some((entry) => entry.legacyExecution || entry.pendingCodexApproval)) throw error;
         assertIdleCatalog({
           tasks: (settings.tasks || []).filter((entry) => !entry.runtimeExecution),
@@ -24316,7 +27203,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     }
   }
   observationProofPath(token) {
-    return path53.join(this.selectedExecutionLocation(false).runtimeDirectory, "plugin-observation-" + token + ".proof");
+    return path62.join(this.selectedExecutionLocation(false).runtimeDirectory, "plugin-observation-" + token + ".proof");
   }
   async recordObservationProof() {
     const lease = this.pluginExecutionLease;
@@ -24324,30 +27211,33 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     const journalHash = await hashTextCooperatively(snapshot2);
     this.assertLifecycleOpen();
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     const file = this.observationProofPath(lease.token);
-    const fd = fs50.openSync(file, "wx", 384);
+    const fd = fs59.openSync(file, "wx", 384);
     try {
-      const identity2 = fs50.fstatSync(fd);
+      const identity3 = fs59.fstatSync(fd);
       const bytes = JSON.stringify({ schemaVersion: 1, token: lease.token, journalHash });
-      fs50.writeFileSync(fd, bytes);
-      await new Promise((resolve19, reject) => fs50.fsync(fd, (error) => error ? reject(error) : resolve19()));
+      fs59.writeFileSync(fd, bytes);
+      await new Promise((resolve23, reject) => fs59.fsync(fd, (error) => error ? reject(error) : resolve23()));
       lease.assertOwned();
       this.assertLifecycleOpen();
-      const current = fs50.lstatSync(file);
-      if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.ino !== identity2.ino || current.dev !== identity2.dev || current.size !== Buffer.byteLength(bytes) || fs50.readFileSync(file, "utf8") !== bytes || this.pluginExecutionLease !== lease || this.observedJournalSnapshot !== snapshot2) throw new Error("Observation proof identity changed");
+      const current = fs59.lstatSync(file);
+      if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.ino !== identity3.ino || current.dev !== identity3.dev || current.size !== Buffer.byteLength(bytes) || fs59.readFileSync(file, "utf8") !== bytes || this.pluginExecutionLease !== lease || this.observedJournalSnapshot !== snapshot2) throw new Error("Observation proof identity changed");
     } finally {
-      fs50.closeSync(fd);
+      fs59.closeSync(fd);
     }
     this.observationProof = file;
   }
-  beginExecutionEffects() {
+  beginExecutionEffects(permit) {
     this.assertLifecycleOpen();
+    assertNoPageHistoryRotation(this.selectedExecutionLocation().runtimeDirectory, permit);
     if (this.pagePreparation) throw new Error("Work page preparation is in progress. Finish or cancel it before starting work.");
     if (this.workflowEditPending) throw new Error("Workflow edit is being saved; wait briefly before starting execution");
     if (this.observationProof) {
+      if (permit && (this.observationProof !== this.observationProofPath(this.pluginExecutionLease.token) || fs59.existsSync(this.observationProof))) throw new Error("Current observation proof was not retired by the reviewed archive");
       this.pluginExecutionLease.assertOwned();
       const file = this.observationProof;
-      if (fs50.existsSync(file)) fs50.unlinkSync(file);
+      if (fs59.existsSync(file)) fs59.unlinkSync(file);
       this.observationProof = void 0;
     }
     this.executionAttempted = true;
@@ -24355,11 +27245,11 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   assertClosedObservation(token) {
     const location = this.selectedExecutionLocation(false);
     if (!hasCompleteInstalledRelease(location.installationDirectory, PLUGIN_BUILD_VERSION)) throw new Error("Installed package changed");
-    const file = this.observationProofPath(token), stat = fs50.lstatSync(file);
+    const file = this.observationProofPath(token), stat = fs59.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Invalid observation proof");
-    const proof = JSON.parse(fs50.readFileSync(file, "utf8"));
+    const proof = JSON.parse(fs59.readFileSync(file, "utf8"));
     if (proof.schemaVersion !== 1 || proof.token !== token || proof.journalHash !== require("crypto").createHash("sha256").update(this.journalSnapshot()).digest("hex")) throw new Error("Observed execution state changed");
-    const settings = JSON.parse(fs50.readFileSync(location.configurationFile, "utf8"));
+    const settings = JSON.parse(fs59.readFileSync(location.configurationFile, "utf8"));
     if ([...settings.tasks || [], ...settings.workflows || []].some((entry) => entry.legacyExecution || entry.pendingCodexApproval)) throw new Error("Execution requires reconciliation");
     assertIdleCatalog({
       tasks: (settings.tasks || []).filter((entry) => !entry.runtimeExecution),
@@ -24368,25 +27258,25 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   }
   async completeInstalledRelease() {
     const location = this.selectedExecutionLocation();
-    const manifestFile = path53.join(location.installationDirectory, "manifest.json");
-    const manifestStat = fs50.lstatSync(manifestFile);
+    const manifestFile = path62.join(location.installationDirectory, "manifest.json");
+    const manifestStat = fs59.lstatSync(manifestFile);
     if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.nlink !== 1) throw new Error("Unsafe installed plugin manifest");
-    const startingManifest = await fs50.promises.readFile(manifestFile);
+    const startingManifest = await fs59.promises.readFile(manifestFile);
     const installedManifest = JSON.parse(startingManifest.toString("utf8"));
     if (installedManifest.id !== "auto-oc" || installedManifest.id !== this.manifest.id || installedManifest.version !== PLUGIN_BUILD_VERSION) {
       throw new Error("Installed plugin manifest identity or version differs from the bundle");
     }
-    const mainFile = path53.join(location.installationDirectory, "main.js");
-    const stat = fs50.lstatSync(mainFile);
+    const mainFile = path62.join(location.installationDirectory, "main.js");
+    const stat = fs59.lstatSync(mainFile);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe installed plugin bundle");
-    const startingBundle = await fs50.promises.readFile(mainFile);
+    const startingBundle = await fs59.promises.readFile(mainFile);
     const completePackage = await hasCompleteInstalledReleaseAsync(location.installationDirectory, PLUGIN_BUILD_VERSION);
     const assertCatalog = await waitForInstalledCatalog(location.installationDirectory, () => {
       this.assertLifecycleOpen();
       this.selectedExecutionLocation();
       for (const [file, bytes] of [[manifestFile, startingManifest], [mainFile, startingBundle]]) {
-        const current = fs50.lstatSync(file);
-        if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || !fs50.readFileSync(file).equals(bytes)) {
+        const current = fs59.lstatSync(file);
+        if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || !fs59.readFileSync(file).equals(bytes)) {
           throw new Error("Installed plugin identity changed during startup");
         }
       }
@@ -24402,10 +27292,10 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     try {
       const files2 = await downloadRelease(`https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}`, PLUGIN_BUILD_VERSION);
       this.assertLifecycleOpen();
-      if (!files2["main.js"].equals(startingBundle) || !fs50.readFileSync(mainFile).equals(startingBundle)) {
+      if (!files2["main.js"].equals(startingBundle) || !fs59.readFileSync(mainFile).equals(startingBundle)) {
         throw new Error("Bootstrap revision differs from the starting plugin; retry with a coherent release");
       }
-      if (!files2["manifest.json"].equals(startingManifest) || !fs50.readFileSync(manifestFile).equals(startingManifest)) {
+      if (!files2["manifest.json"].equals(startingManifest) || !fs59.readFileSync(manifestFile).equals(startingManifest)) {
         throw new Error("Bootstrap manifest differs from the starting installation");
       }
       this.assertExecutionIdle();
@@ -24415,7 +27305,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       Object.assign(this.manifest, installedManifest);
       return assertCatalog;
     } finally {
-      this.updateInProgress = fs50.existsSync(path53.join(location.runtimeDirectory, "update-pending.json"));
+      this.updateInProgress = fs59.existsSync(path62.join(location.runtimeDirectory, "update-pending.json"));
     }
   }
   async onload() {
@@ -24425,7 +27315,8 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     try {
       try {
         const location = this.selectedExecutionLocation(false);
-        if (fs50.existsSync(location.configurationFile + ".write-intent")) {
+        assertNoPageHistoryRotation(location.runtimeDirectory);
+        if (fs59.existsSync(location.configurationFile + ".write-intent")) {
           if (!await hasCompleteInstalledReleaseAsync(location.installationDirectory, PLUGIN_BUILD_VERSION)) throw new Error("Interrupted settings recovery requires a complete verified package");
           this.settingsRecoveryPromise = recoverInterruptedSettingsWrite(location.installationDirectory, () => this.assertLifecycleOpen());
           try {
@@ -24438,11 +27329,15 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
         this.reservePluginExecution();
         const assertCatalog = await this.completeInstalledRelease();
         this.assertLifecycleOpen();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         await assertCatalog();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         await this.loadSettings();
         this.assertLifecycleOpen();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         this.observedJournalSnapshot = await this.journalSnapshotAsync();
         await this.recordObservationProof();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
       } catch (error) {
         if (this.startupRecoveryDisposed) throw error;
         this.startupPending = false;
@@ -24728,7 +27623,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
             return;
           }
           try {
-            fs50.lstatSync(path53.join(current.runtimeDirectory, "execution.lock"));
+            fs59.lstatSync(path62.join(current.runtimeDirectory, "execution.lock"));
             absentSince = void 0;
             return;
           } catch (error) {
@@ -24809,7 +27704,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   closedSessionRecovery() {
     try {
       const location = this.selectedExecutionLocation(false);
-      if (!hasCompleteInstalledRelease(location.installationDirectory, PLUGIN_BUILD_VERSION) || fs50.existsSync(path53.join(location.runtimeDirectory, "update-pending.json"))) return;
+      if (!hasCompleteInstalledRelease(location.installationDirectory, PLUGIN_BUILD_VERSION) || fs59.existsSync(path62.join(location.runtimeDirectory, "update-pending.json"))) return;
       assertPackageMaintenanceSafe(location.installationDirectory);
       const owner = readExecutionLeaseOwner(location.runtimeDirectory);
       try {
@@ -24820,7 +27715,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       }
       return () => {
         const current = this.selectedExecutionLocation(false);
-        if (!samePhysicalPath(current.runtimeDirectory, location.runtimeDirectory) || !hasCompleteInstalledRelease(current.installationDirectory, PLUGIN_BUILD_VERSION) || fs50.existsSync(path53.join(current.runtimeDirectory, "update-pending.json"))) throw new Error("Installation changed; retry loading AutoOC");
+        if (!samePhysicalPath(current.runtimeDirectory, location.runtimeDirectory) || !hasCompleteInstalledRelease(current.installationDirectory, PLUGIN_BUILD_VERSION) || fs59.existsSync(path62.join(current.runtimeDirectory, "update-pending.json"))) throw new Error("Installation changed; retry loading AutoOC");
         assertPackageMaintenanceSafe(current.installationDirectory);
         recoverExecutionLease(current.runtimeDirectory, owner.token);
       };
@@ -24835,9 +27730,9 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     var _a;
     const base2 = this.app.vault.adapter.basePath;
     if (!base2) throw new Error("AutoOC execution requires a local vault");
-    const configDir = this.app.vault.configDir, id2 = (_a = this.manifest) == null ? void 0 : _a.id;
-    if (!configDir || path53.isAbsolute(configDir) || !id2 || /[\\/:]/.test(id2)) throw new Error("Invalid selected installation");
-    const location = resolveInstalledWorkflowLocation(base2, `${configDir}/plugins/${id2}`);
+    const configDir = this.app.vault.configDir, id3 = (_a = this.manifest) == null ? void 0 : _a.id;
+    if (!configDir || path62.isAbsolute(configDir) || !id3 || /[\\/:]/.test(id3)) throw new Error("Invalid selected installation");
+    const location = resolveInstalledWorkflowLocation(base2, `${configDir}/plugins/${id3}`);
     if (this.pluginExecutionLease) {
       if (requireOwnership) this.pluginExecutionLease.assertOwned();
       if (!this.pluginExecutionLocation || !samePhysicalPath(location.installationDirectory, this.pluginExecutionLocation.installationDirectory) || !samePhysicalPath(this.pluginExecutionLease.directory, location.runtimeDirectory)) {
@@ -24917,9 +27812,12 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   startCliRequests() {
     this.assertLifecycleOpen();
     let creationScope;
+    let activeArchivePermit;
+    const permitFor = (id3) => id3 && (activeArchivePermit == null ? void 0 : activeArchivePermit.pageId) === id3 ? activeArchivePermit : void 0;
     const pages = createPageCreationService({
       lease: this.pluginExecutionLease,
       location: this.selectedExecutionLocation(),
+      continuationPermit: permitFor,
       assertOpen: () => {
         this.assertLifecycleOpen();
         if (this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.legacyAttempts.size || this.runningProcesses.size || this.runningCodexClients.size || this.workflowDelayControllers.size) throw new Error("Wait for maintenance or legacy work before submitting page creation");
@@ -24931,22 +27829,25 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
         return !!(this.pagePreparation || this.sharedWorkflowExecutions.size || ((_a = this.definitionStarts) == null ? void 0 : _a.size) || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.settingsWriter.hasPendingWrites);
       },
       reserve: (scope) => {
-        const release2 = this.reservePagePreparation(scope);
+        const release2 = this.reservePagePreparation(scope, permitFor(scope == null ? void 0 : scope.pageId));
         creationScope = scope;
         return () => {
           creationScope = void 0;
           release2();
         };
       },
+      assertPreparationCurrent: (scope) => this.assertPagePreparationCurrent(scope, permitFor(scope.pageId)),
       catalog: async () => {
-        await this.saveSettings(false);
+        if (creationScope && permitFor(creationScope.pageId)) this.assertPagePreparationCurrent(creationScope, permitFor(creationScope.pageId));
+        else await this.saveSettings(false);
         return this.settings;
       },
       register: async (page) => {
         if (!creationScope) throw new Error("Page preparation scope is missing");
         const scope = creationScope;
         await catalogTransaction(this.selectedExecutionLocation().configurationFile, async (transaction) => {
-          await registerWorkPage(this.settings, page, () => this.saveSettings(true, void 0, transaction), () => this.assertPagePreparationCurrent(scope));
+          const permit = permitFor(page.id);
+          await registerWorkPage(this.settings, page, () => this.saveSettings(true, void 0, transaction, void 0, permit), () => this.assertPagePreparationCurrent(scope, permit));
         });
         this.refreshOpenViews();
       },
@@ -24985,7 +27886,26 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       } finally {
         this.workflowEditPending = false;
       }
-    }, () => this.settings, { sharing: (request2) => this.sharingService().execute(request2), pageSelection: true, pages, managePage: async (command) => {
+    }, () => this.settings, { ...process.platform === "linux" ? { archive: async (cmd) => {
+      const loc = this.selectedExecutionLocation();
+      let installed;
+      try {
+        return await archivePageHistoryCommand(cmd.action, loc.vault, cmd.request, {
+          lease: this.pluginExecutionLease,
+          installationDirectory: loc.installationDirectory,
+          settings: this.settings,
+          observationProof: this.observationProof,
+          reserve: () => this.reservePageHistoryObservation(),
+          pages,
+          install: (permit) => {
+            if (activeArchivePermit) throw new Error("Archive continuation already installed");
+            activeArchivePermit = installed = permit;
+          }
+        });
+      } finally {
+        if (installed && activeArchivePermit === installed) activeArchivePermit = void 0;
+      }
+    } } : {}, reviewHistory: (request2) => this.reviewPageHistoryUnderOwner(request2), sharing: (request2) => this.sharingService().execute(request2), pageSelection: true, pages, managePage: async (command) => {
       this.assertLifecycleOpen();
       this.pluginExecutionLease.assertOwned();
       return managePage(this, command, (pageId) => this.pageFinishBlockers(pageId));
@@ -25011,11 +27931,11 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
   async runSharedWorkflow(workflowId, resumeRunId, reconcile = false, newExecution = false, taskId, external, stepId, pageId) {
     var _a;
     if (pageId === "main") pageId = void 0;
-    const kind = taskId ? "task" : "workflow", id2 = pageId ? pageExecutionId(pageId, taskId || workflowId, !!taskId) : taskId || workflowId;
-    if ((_a = this.definitionStarts) == null ? void 0 : _a.has(`${kind}:${id2}`)) throw new Error("A shared workflow is already executing; definition is already starting");
+    const kind = taskId ? "task" : "workflow", id3 = pageId ? pageExecutionId(pageId, taskId || workflowId, !!taskId) : taskId || workflowId;
+    if ((_a = this.definitionStarts) == null ? void 0 : _a.has(`${kind}:${id3}`)) throw new Error("A shared workflow is already executing; definition is already starting");
     const pending = this.withDefinitionStart(
       kind,
-      id2,
+      id3,
       (release2) => this.executeSharedWorkflow(workflowId, resumeRunId, reconcile, newExecution, taskId, external, release2, stepId, pageId)
     );
     this.sharedCompletions.add(pending);
@@ -25141,8 +28061,8 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       }
     }
   }
-  ownsExecution(workflowId, runId) {
-    return this.ownsSharedRun(workflowId, runId);
+  ownsExecution(workflowId, runId2) {
+    return this.ownsSharedRun(workflowId, runId2);
   }
   codeStepState(workflowId, stepId) {
     var _a;
@@ -25242,8 +28162,8 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       this.refreshOpenViews();
     }
   }
-  ownsSharedRun(workflowId, runId) {
-    if (!this.sharedExecution(workflowId, void 0, runId) || !this.pluginExecutionLease) return false;
+  ownsSharedRun(workflowId, runId2) {
+    if (!this.sharedExecution(workflowId, void 0, runId2) || !this.pluginExecutionLease) return false;
     try {
       this.pluginExecutionLease.assertOwned();
       return true;
@@ -25258,25 +28178,25 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
     if (!this.lifecycleStopped && live && (state == null ? void 0 : state.phase) === "in_flight" && task.status === "running" && live.taskId === task.id && live.runId === state.runId && live.workflowId === state.workflowId && live.stepIndex === state.steps.length - 1 && live.stepId === ((_c = state.steps[live.stepIndex]) == null ? void 0 : _c.stepId) && (binding == null ? void 0 : binding.runId) === live.runId && binding.stepIndex === live.stepIndex && binding.stepId === live.stepId) return live.output;
     return task.output || "";
   }
-  getDefinitionStartState(kind, id2, ignoreCatalogMutation = false) {
+  getDefinitionStartState(kind, id3, ignoreCatalogMutation = false) {
     var _a, _b;
     if (this.bulkCatalogMutationInProgress && !ignoreCatalogMutation) return "starting";
-    if ((_a = this.definitionStarts) == null ? void 0 : _a.has(`${kind}:${id2}`)) return "starting";
-    const item = kind === "task" ? this.settings.tasks.find((t) => t.id === id2) : this.settings.workflows.find((w) => w.id === id2);
+    if ((_a = this.definitionStarts) == null ? void 0 : _a.has(`${kind}:${id3}`)) return "starting";
+    const item = kind === "task" ? this.settings.tasks.find((t) => t.id === id3) : this.settings.workflows.find((w) => w.id === id3);
     if (!item) return "blocked";
-    if (kind === "task" ? this.isTaskActive(item) : this.isWorkflowExecuting(id2)) return "active";
+    if (kind === "task" ? this.isTaskActive(item) : this.isWorkflowExecuting(id3)) return "active";
     const binding = item.runtimeExecution;
     if (kind === "workflow" && item.steps.some((step) => {
       var _a2;
       const run2 = (_a2 = step.codeExecution) == null ? void 0 : _a2.runtimeExecution;
       return run2 && run2.phase !== "abandoned" && (run2.requiresReconciliation || !["completed", "failed"].includes(run2.phase) || run2.terminalUncertainty && !run2.disposition);
     })) return "blocked";
-    if (((_b = item.legacyExecution) == null ? void 0 : _b.stopState) || kind === "workflow" && this.hasUncertainLegacyTask(id2) || binding && (binding.requiresReconciliation || !["completed", "failed", "abandoned"].includes(binding.phase) || binding.phase !== "abandoned" && binding.terminalUncertainty && !binding.disposition)) return "blocked";
+    if (((_b = item.legacyExecution) == null ? void 0 : _b.stopState) || kind === "workflow" && this.hasUncertainLegacyTask(id3) || binding && (binding.requiresReconciliation || !["completed", "failed", "abandoned"].includes(binding.phase) || binding.phase !== "abandoned" && binding.terminalUncertainty && !binding.disposition)) return "blocked";
     return "available";
   }
-  definitionDisabledReason(kind, id2) {
-    if (kind === "task") return taskDisabledReason(this.settings.tasks.find((item) => item.id === id2));
-    const workflow = this.settings.workflows.find((item) => item.id === id2);
+  definitionDisabledReason(kind, id3) {
+    if (kind === "task") return taskDisabledReason(this.settings.tasks.find((item) => item.id === id3));
+    const workflow = this.settings.workflows.find((item) => item.id === id3);
     return workflow ? workflowDisabledReason(workflow, this.settings.tasks, this.settings.workflows) : void 0;
   }
   hasUncertainLegacyTask(workflowId) {
@@ -25286,12 +28206,12 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       return ((_a = task.legacyExecution) == null ? void 0 : _a.workflowId) === workflowId && !!task.legacyExecution.stopState && (workflow == null ? void 0 : workflow.steps.some((step) => (!step.stepKind || step.stepKind === "task") && step.taskId === task.id));
     });
   }
-  configureStartButton(button, kind, id2, compact) {
+  configureStartButton(button, kind, id3, compact) {
     button.setAttr("data-autooc-start-kind", kind);
-    button.setAttr("data-autooc-start-id", id2);
+    button.setAttr("data-autooc-start-id", id3);
     button.setAttr("data-autooc-start-compact", String(compact));
-    const state = this.getDefinitionStartState(kind, id2);
-    const disabledReason = this.definitionDisabledReason(kind, id2);
+    const state = this.getDefinitionStartState(kind, id3);
+    const disabledReason = this.definitionDisabledReason(kind, id3);
     const label = disabledReason || (state === "starting" ? "Iniciando\u2026" : state === "active" ? "Running\u2026" : state === "blocked" ? "Recovery required" : kind === "task" ? "Run" : "Run Workflow");
     button.disabled = !!disabledReason || state !== "available";
     button.textContent = disabledReason ? compact ? "\u25B6" : "Disabled" : state === "starting" ? "\u23F3 Iniciando\u2026" : compact ? "\u25B6" : `\u25B6 ${label}`;
@@ -25311,12 +28231,12 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       ));
     }
   }
-  async withDefinitionStart(kind, id2, execute, onBusy) {
+  async withDefinitionStart(kind, id3, execute, onBusy) {
     var _a, _b;
     this.assertLifecycleOpen();
     if (this.bulkCatalogMutationInProgress) throw new Error("Catalog changes are being saved. Try again shortly.");
     if (this.updateInProgress) throw new Error("Plugin update is in progress");
-    const key = `${kind}:${id2}`;
+    const key = `${kind}:${id3}`;
     this.definitionStarts || (this.definitionStarts = /* @__PURE__ */ new Map());
     if (this.definitionStarts.has(key)) return onBusy ? await onBusy() : void 0;
     const token = Symbol(key);
@@ -25328,7 +28248,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       this.refreshStartControls();
       return await execute(release2);
     } finally {
-      if (kind !== "task" || ((_b = (_a = this.legacyAttempts) == null ? void 0 : _a.get(id2)) == null ? void 0 : _b.releaseStart) !== release2) release2();
+      if (kind !== "task" || ((_b = (_a = this.legacyAttempts) == null ? void 0 : _a.get(id3)) == null ? void 0 : _b.releaseStart) !== release2) release2();
       try {
         this.refreshStartControls();
       } catch (e) {
@@ -25347,7 +28267,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
   }
   getMcpBridgePath() {
     const vaultBasePath = this.app.vault.adapter.basePath || ".";
-    return path53.join(vaultBasePath, ".obsidian", "plugins", "auto-oc", "mcp-bridge.json");
+    return path62.join(vaultBasePath, ".obsidian", "plugins", "auto-oc", "mcp-bridge.json");
   }
   async startMcpBridge() {
   }
@@ -25355,7 +28275,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
     const server = this.mcpBridgeServer;
     this.mcpBridgeServer = void 0;
     this.mcpBridgeToken = "";
-    if (server) await new Promise((resolve19) => server.close(() => resolve19()));
+    if (server) await new Promise((resolve23) => server.close(() => resolve23()));
   }
   findTaskByIdOrName(idOrName) {
     return this.settings.tasks.find((task) => task.id === idOrName || task.name === idOrName);
@@ -25829,7 +28749,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       this.settingsWritableCatalog = localFile ? { file: localFile, version: this.settingsWriter.confirmedVersion(localFile) } : void 0;
       this.settingsPublicationState = "ready";
     };
-    this.legacyOutputRedaction.load(path53.join((location == null ? void 0 : location.installationDirectory) || path53.resolve(vaultBasePath, ((_b = this.manifest) == null ? void 0 : _b.dir) || path53.join(this.app.vault.configDir || ".obsidian", "plugins", ((_c = this.manifest) == null ? void 0 : _c.id) || "auto-oc")), "secrets.vault.json"), tryGetSafeStorage());
+    this.legacyOutputRedaction.load(path62.join((location == null ? void 0 : location.installationDirectory) || path62.resolve(vaultBasePath, ((_b = this.manifest) == null ? void 0 : _b.dir) || path62.join(this.app.vault.configDir || ".obsidian", "plugins", ((_c = this.manifest) == null ? void 0 : _c.id) || "auto-oc")), "secrets.vault.json"), tryGetSafeStorage());
     for (const item of [...nextSettings.tasks, ...nextSettings.workflows, ...nextSettings.workflows.flatMap((w) => w.steps || [])]) {
       const error = autoOCDependencyError(item);
       if (error) new import_obsidian13.Notice(error);
@@ -25855,9 +28775,9 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       validateRecovery = () => {
         for (const observed2 of observations.values()) observed2.assertCurrent();
       };
-      const checkpointFor = async (runId) => {
-        if (!observations.has(runId)) observations.set(runId, await observeCheckpoint(runtime, runId));
-        return observations.get(runId).checkpoint;
+      const checkpointFor = async (runId2) => {
+        if (!observations.has(runId2)) observations.set(runId2, await observeCheckpoint(runtime, runId2));
+        return observations.get(runId2).checkpoint;
       };
       const recovered = [];
       for (const wf of nextSettings.workflows) {
@@ -26054,9 +28974,9 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
   }
   isRalphLoopEnabled() {
     const configPath = getOpencodeConfigPath();
-    if (!fs50.existsSync(configPath)) return false;
+    if (!fs59.existsSync(configPath)) return false;
     try {
-      const raw = fs50.readFileSync(configPath, "utf8");
+      const raw = fs59.readFileSync(configPath, "utf8");
       const data = JSON.parse(raw);
       return Array.isArray(data == null ? void 0 : data.plugin) && data.plugin.includes("opencode-ralph-loop");
     } catch (e) {
@@ -26065,14 +28985,14 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
   }
   async ensureRalphLoopPluginEnabled() {
     const configPath = getOpencodeConfigPath();
-    const configDir = path53.dirname(configPath);
-    if (!fs50.existsSync(configDir)) {
-      fs50.mkdirSync(configDir, { recursive: true });
+    const configDir = path62.dirname(configPath);
+    if (!fs59.existsSync(configDir)) {
+      fs59.mkdirSync(configDir, { recursive: true });
     }
     let data = {};
-    if (fs50.existsSync(configPath)) {
+    if (fs59.existsSync(configPath)) {
       try {
-        const raw = fs50.readFileSync(configPath, "utf8");
+        const raw = fs59.readFileSync(configPath, "utf8");
         data = raw.trim() ? JSON.parse(raw) : {};
       } catch (e) {
         throw new Error(`Could not read valid JSON from ${configPath}`);
@@ -26084,7 +29004,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
     }
     plugins.push("opencode-ralph-loop");
     data.plugin = plugins;
-    fs50.writeFileSync(configPath, `${JSON.stringify(data, null, 2)}
+    fs59.writeFileSync(configPath, `${JSON.stringify(data, null, 2)}
 `, "utf8");
     return { changed: true, configPath };
   }
@@ -26092,7 +29012,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
     const vaultBasePath = this.app.vault.adapter.basePath || ".";
     return {
       vaultBasePath,
-      mcpPath: path53.join(vaultBasePath, ".obsidian", "plugins", "auto-oc", "autooc-mcp.py")
+      mcpPath: path62.join(vaultBasePath, ".obsidian", "plugins", "auto-oc", "autooc-mcp.py")
     };
   }
   getAutoOcMcpConfigBlock(requireAvailableUv = false) {
@@ -26109,21 +29029,21 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
   }
   ensureAutoOcMcpServerFile() {
     const { mcpPath } = this.getAutoOcMcpPaths();
-    fs50.mkdirSync(path53.dirname(mcpPath), { recursive: true });
-    fs50.writeFileSync(mcpPath, getAutoOcMcpServerSource(), "utf8");
+    fs59.mkdirSync(path62.dirname(mcpPath), { recursive: true });
+    fs59.writeFileSync(mcpPath, getAutoOcMcpServerSource(), "utf8");
     return mcpPath;
   }
   async ensureAutoOcMcpEnabled() {
     const configPath = getOpencodeConfigPath();
-    const configDir = path53.dirname(configPath);
-    if (!fs50.existsSync(configDir)) {
-      fs50.mkdirSync(configDir, { recursive: true });
+    const configDir = path62.dirname(configPath);
+    if (!fs59.existsSync(configDir)) {
+      fs59.mkdirSync(configDir, { recursive: true });
     }
     const mcpPath = this.ensureAutoOcMcpServerFile();
     let data = {};
-    if (fs50.existsSync(configPath)) {
+    if (fs59.existsSync(configPath)) {
       try {
-        const raw = fs50.readFileSync(configPath, "utf8");
+        const raw = fs59.readFileSync(configPath, "utf8");
         data = raw.trim() ? JSON.parse(raw) : {};
       } catch (e) {
         throw new Error(`Could not read valid JSON from ${configPath}`);
@@ -26137,20 +29057,23 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       mcp["autooc-mcp"] = nextBlock;
       data.mcp = mcp;
       if (!data.$schema) data.$schema = "https://opencode.ai/config.json";
-      fs50.writeFileSync(configPath, `${JSON.stringify(data, null, 2)}
+      fs59.writeFileSync(configPath, `${JSON.stringify(data, null, 2)}
 `, "utf8");
     }
     return { changed, configPath, mcpPath };
   }
-  async saveSettings(refreshView = true, validate, transaction, timing) {
+  async saveSettings(refreshView = true, validate, transaction, timing, permit) {
     this.assertLifecycleOpen();
     const basePath = this.app.vault.adapter.basePath;
-    if (!basePath) return this.saveSettingsWithinTransaction(refreshView, validate, timing);
+    if (!basePath) {
+      if (permit) throw new Error("Archive registration requires a local vault");
+      return this.saveSettingsWithinTransaction(refreshView, validate, timing);
+    }
     return this.settingsWriter.trackTransaction(catalogTransaction(this.selectedExecutionLocation().configurationFile, async () => {
-      await this.saveSettingsWithinTransaction(refreshView, validate, timing);
+      await this.saveSettingsWithinTransaction(refreshView, validate, timing, permit);
     }, transaction));
   }
-  async saveSettingsWithinTransaction(refreshView = true, validate, timing) {
+  async saveSettingsWithinTransaction(refreshView = true, validate, timing, permit) {
     var _a;
     const basePath = this.app.vault.adapter.basePath;
     const file = basePath ? this.selectedExecutionLocation().configurationFile : void 0;
@@ -26164,7 +29087,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       await this.settingsWriter.save(file, () => {
         savedSettings = captureJsonStructure(this.settings);
         return this.settings;
-      }, validate, timing);
+      }, validate, timing, permit);
       this.settingsWritableCatalog = { file, version: this.settingsWriter.confirmedVersion(file) };
     } else {
       await this.saveData(this.settings);
@@ -26186,13 +29109,13 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
         this.assertLifecycleOpen();
         const vaultBasePath = this.app.vault.adapter.basePath || "";
         const location = ((_a = this.manifest) == null ? void 0 : _a.id) && vaultBasePath ? this.selectedExecutionLocation(false) : void 0;
-        const directory3 = (location == null ? void 0 : location.installationDirectory) || path53.resolve(vaultBasePath, ((_b = this.manifest) == null ? void 0 : _b.dir) || path53.join(this.app.vault.configDir || ".obsidian", "plugins", ((_c = this.manifest) == null ? void 0 : _c.id) || "auto-oc"));
-        this.legacyOutputRedaction.load(path53.join(directory3, "secrets.vault.json"), tryGetSafeStorage(), false);
+        const directory3 = (location == null ? void 0 : location.installationDirectory) || path62.resolve(vaultBasePath, ((_b = this.manifest) == null ? void 0 : _b.dir) || path62.join(this.app.vault.configDir || ".obsidian", "plugins", ((_c = this.manifest) == null ? void 0 : _c.id) || "auto-oc"));
+        this.legacyOutputRedaction.load(path62.join(directory3, "secrets.vault.json"), tryGetSafeStorage(), false);
         return this.legacyCredentialNoticeStatus();
       },
-      acknowledge: (id2) => {
+      acknowledge: (id3) => {
         this.assertLifecycleOpen();
-        this.legacyOutputRedaction.acknowledge(id2);
+        this.legacyOutputRedaction.acknowledge(id3);
       },
       onClosed
     }).open();
@@ -26230,7 +29153,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
   get panelAvailable() {
     return this.ready || !!this.startupError && !this.startupRecoveryDisposed;
   }
-  openBlockedExecutionsReview(runId) {
+  openBlockedExecutionsReview(runId2) {
     if (!this.panelAvailable) throw new Error("AutoOC is still loading or closing");
     new BlockedExecutionModal(
       this.app,
@@ -26247,7 +29170,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
         return true;
       },
       (error) => this.redactSecrets(String(error)),
-      runId
+      runId2
     ).open();
   }
   async confirmResetBlockedAttempt(inspection, attempt) {
@@ -26365,7 +29288,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       const files2 = await downloadRelease("https://raw.githubusercontent.com/" + GITHUB_REPO + "/" + GITHUB_BRANCH, targetVersion);
       await this.settingsWriter.drain();
       this.assertPackageUpdateIdle();
-      const pluginDir = path53.dirname(this.pluginExecutionLease.directory);
+      const pluginDir = path62.dirname(this.pluginExecutionLease.directory);
       installRelease({ directory: pluginDir, version: targetVersion, files: files2, lease: this.pluginExecutionLease });
       this.lifecycleStopped = true;
       this.ready = false;
@@ -26386,7 +29309,7 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
     } catch (error) {
       new import_obsidian13.Notice("AutoOC: update could not finish \u2014 " + String(error) + ". Your configuration is preserved; do not uninstall the plugin.", 12e3);
     } finally {
-      this.updateInProgress = !!this.pluginExecutionLease && fs50.existsSync(path53.join(this.pluginExecutionLease.directory, "update-pending.json"));
+      this.updateInProgress = !!this.pluginExecutionLease && fs59.existsSync(path62.join(this.pluginExecutionLease.directory, "update-pending.json"));
       if (maintenanceLease && this.pluginExecutionLease && !this.updateInProgress) {
         try {
           this.releasePluginExecution(false);
@@ -26434,13 +29357,13 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       const result = await createOpenCodeWorkflowAdapter(definition, cwd).execute(task, prompt);
       return { output: this.redactSecrets(result.output), exitCode: result.succeeded ? 0 : -1 };
     }
-    return new Promise((resolve19) => {
-      const fs51 = require("fs");
-      const path54 = require("path");
+    return new Promise((resolve23) => {
+      const fs60 = require("fs");
+      const path63 = require("path");
       const tmpDir = require("os").tmpdir();
       const evalId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      const outFile = path54.join(tmpDir, `autooc-eval-${evalId}.txt`);
-      const pidFile = path54.join(tmpDir, `autooc-eval-${evalId}.pid`);
+      const outFile = path63.join(tmpDir, `autooc-eval-${evalId}.txt`);
+      const pidFile = path63.join(tmpDir, `autooc-eval-${evalId}.pid`);
       const bin = resolveOpencodeBin(this.settings.opencodePath);
       const agent = this.getEffectiveAgent();
       const safeCwd = cwd.replace(/'/g, "''");
@@ -26450,15 +29373,15 @@ ${maintenance.failed.map((row) => row.reason).join("\n")}`, 15e3);
       const cleanup = (removeScript = true) => {
         hiddenProc == null ? void 0 : hiddenProc.cleanup(removeScript);
         try {
-          fs51.unlinkSync(scriptFile);
+          fs60.unlinkSync(scriptFile);
         } catch (e) {
         }
         try {
-          fs51.unlinkSync(outFile);
+          fs60.unlinkSync(outFile);
         } catch (e) {
         }
         try {
-          fs51.unlinkSync(pidFile);
+          fs60.unlinkSync(pidFile);
         } catch (e) {
         }
       };
@@ -26513,9 +29436,9 @@ DONE:%s
 %s' "$exit_code" "$combined" > ${shSingleQuoted(outFile)}`
         ].join("\n");
       }
-      const scriptFile = path54.join(tmpDir, `autooc-eval-${evalId}${scriptExt()}`);
+      const scriptFile = path63.join(tmpDir, `autooc-eval-${evalId}${scriptExt()}`);
       if (isWindows()) writeUtf8BomFile(scriptFile, launchScript);
-      else fs51.writeFileSync(scriptFile, launchScript, "utf8");
+      else fs60.writeFileSync(scriptFile, launchScript, "utf8");
       hiddenProc = launchHidden(scriptFile, pidFile);
       const startedAt = Date.now();
       const poll = setInterval(() => {
@@ -26525,18 +29448,18 @@ DONE:%s
           clearInterval(poll);
           hiddenProc == null ? void 0 : hiddenProc.kill();
           cleanup(true);
-          resolve19({ output: "evaluation timeout", exitCode: -1 });
+          resolve23({ output: "evaluation timeout", exitCode: -1 });
           return;
         }
-        if (!fs51.existsSync(outFile)) return;
+        if (!fs60.existsSync(outFile)) return;
         settled = true;
         clearInterval(poll);
-        const raw = fs51.readFileSync(outFile, "utf8");
+        const raw = fs60.readFileSync(outFile, "utf8");
         cleanup(true);
         const doneMatch = raw.match(/^[\s\S]*?\nDONE:(-?\d+)\n([\s\S]*)$/m);
         const exitCode = doneMatch ? parseInt(doneMatch[1], 10) : -1;
         const output = doneMatch ? doneMatch[2].trim() : raw.trim();
-        resolve19({ output: this.redactSecrets(normalizeCommandOutput(output)), exitCode });
+        resolve23({ output: this.redactSecrets(normalizeCommandOutput(output)), exitCode });
       }, 2e3);
     });
   }
@@ -26560,19 +29483,19 @@ DONE:%s
       if (!["completed", "failed", "abandoned"].includes(checkpoint.phase)) throw new Error("Shared execution must be reconciled before legacy reuse");
     }
     if (owner && ((_b = this.workflowRuntime) == null ? void 0 : _b.get(owner.workflowId)) !== owner.context) throw new Error("Workflow execution changed");
-    const identity2 = {
+    const identity3 = {
       kind: "legacy",
       token: require("crypto").randomUUID(),
       taskId: task.id,
       ...owner ? { workflowId: owner.workflowId, stepId: owner.stepId, stepIndex: owner.stepIndex } : {}
     };
-    const attempt = { identity: identity2, task: current, owner, cancelled: false };
+    const attempt = { identity: identity3, task: current, owner, cancelled: false };
     if (owner) {
       const workflow = this.settings.workflows.find((item) => item.id === owner.workflowId);
       if (workflow) (_c = workflow.legacyExecution) != null ? _c : workflow.legacyExecution = { token: require("crypto").randomUUID() };
     }
     this.legacyAttempts.set(task.id, attempt);
-    current.legacyExecution = { ...identity2, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+    current.legacyExecution = { ...identity3, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
     delete current.pendingCodexApproval;
     return attempt;
   }
@@ -26605,20 +29528,20 @@ DONE:%s
       if (callback) await callback(task, code);
     };
   }
-  async confirmTerminalDisposition(workflowId, runId) {
+  async confirmTerminalDisposition(workflowId, runId2) {
     this.assertLifecycleOpen();
-    const location = this.selectedExecutionLocation(), observed = inspectTerminalExecution({ vault: location.vault, installationDirectory: location.installationDirectory, runId });
+    const location = this.selectedExecutionLocation(), observed = inspectTerminalExecution({ vault: location.vault, installationDirectory: location.installationDirectory, runId: runId2 });
     if (observed.workflowId !== workflowId) throw new Error("Execution identity changed");
     const modal = new ConfirmModal(
       this.app,
       "Resolve historical uncertainty?",
-      `Workflow: ${workflowId}. Attempt: ${runId}. Revision: ${observed.revision}. Historical phase: ${observed.phase}. External outcome remains UNKNOWN. This records a human disposition only: it does not stop processes, verify termination, mark success, or execute steps. Review this exact attempt and enter your reason.`,
+      `Workflow: ${workflowId}. Attempt: ${runId2}. Revision: ${observed.revision}. Historical phase: ${observed.phase}. External outcome remains UNKNOWN. This records a human disposition only: it does not stop processes, verify termination, mark success, or execute steps. Review this exact attempt and enter your reason.`,
       true
     );
     if (!await modal.openAndWait()) return;
     this.assertLifecycleOpen();
     if (this.updateInProgress || !this.pluginExecutionLease || this.sharedWorkflowExecution || this.runningProcesses.size || this.runningCodexClients.size || this.workflowDelayControllers.size || this.legacyAttempts.size) throw new Error("An execution is still active; wait for it to finish");
-    const reservation = { workflowId, runId, controller: new AbortController() };
+    const reservation = { workflowId, runId: runId2, controller: new AbortController() };
     this.sharedWorkflowExecution = reservation;
     try {
       await this.saveSettings(false);
@@ -26632,9 +29555,9 @@ DONE:%s
   }
   async openHistoricalAttemptsReview() {
     this.assertLifecycleOpen();
-    const { runtime, names: names2 } = this.journalNames();
+    const { runtime, names: names4 } = this.journalNames();
     const rows = [];
-    for (const file of names2) {
+    for (const file of names4) {
       const { checkpoint } = await observeCheckpoint(runtime, file.slice(0, -5));
       this.assertLifecycleOpen();
       if (!["ready", "in_flight"].includes(checkpoint.phase) || catalogReferencesRun(this.settings, checkpoint.runId)) continue;
@@ -26642,26 +29565,26 @@ DONE:%s
       const workflow = this.settings.workflows.find((w) => w.id === checkpoint.workflowId);
       rows.push({ name: (task == null ? void 0 : task.name) || (workflow == null ? void 0 : workflow.name) || checkpoint.workflowId, runId: checkpoint.runId, workflowId: checkpoint.workflowId, phase: checkpoint.phase });
     }
-    new HistoricalAttemptsModal(this.app, rows, (workflowId, runId) => {
+    new HistoricalAttemptsModal(this.app, rows, (workflowId, runId2) => {
       try {
-        this.openHistoricalExecutionRecovery(workflowId, runId);
+        this.openHistoricalExecutionRecovery(workflowId, runId2);
       } catch (error) {
         new import_obsidian13.Notice(this.redactSecrets(String(error)));
       }
     }).open();
   }
-  openHistoricalExecutionRecovery(workflowId, runId) {
+  openHistoricalExecutionRecovery(workflowId, runId2) {
     this.assertLifecycleOpen();
     const location = this.selectedExecutionLocation();
-    const observed = inspectHistoricalAttempt(location, workflowId, runId, this.settings);
+    const observed = inspectHistoricalAttempt(location, workflowId, runId2, this.settings);
     const task = this.settings.tasks.find((t) => standaloneTaskWorkflow(t.id).id === workflowId);
     const workflow = this.settings.workflows.find((w) => w.id === workflowId);
     const snapshot2 = () => {
       try {
         this.assertLifecycleOpen();
-        const current = inspectHistoricalAttempt(this.selectedExecutionLocation(), workflowId, runId, this.settings);
+        const current = inspectHistoricalAttempt(this.selectedExecutionLocation(), workflowId, runId2, this.settings);
         if (JSON.stringify(current) !== JSON.stringify(observed)) return void 0;
-        return { name: `Older attempt: ${(task == null ? void 0 : task.name) || (workflow == null ? void 0 : workflow.name) || workflowId}`, status: "pending", runId, phase: observed.phase, owned: false };
+        return { name: `Older attempt: ${(task == null ? void 0 : task.name) || (workflow == null ? void 0 : workflow.name) || workflowId}`, status: "pending", runId: runId2, phase: observed.phase, owned: false };
       } catch (e) {
         return void 0;
       }
@@ -26675,7 +29598,7 @@ DONE:%s
           const modal = new ConfirmModal(
             this.app,
             "Close this old attempt?",
-            `Attempt: ${runId}. Revision: ${observed.revision}. Confirm only after checking that its original external process has ended. The outcome remains UNKNOWN. This preserves the current task or workflow and all history. It does not stop processes, undo effects or start another run. Enter why you are closing this attempt.`,
+            `Attempt: ${runId2}. Revision: ${observed.revision}. Confirm only after checking that its original external process has ended. The outcome remains UNKNOWN. This preserves the current task or workflow and all history. It does not stop processes, undo effects or start another run. Enter why you are closing this attempt.`,
             true
           );
           if (!await modal.openAndWait()) return false;
@@ -26685,17 +29608,17 @@ DONE:%s
             (_a = this.pluginExecutionLease) == null ? void 0 : _a.assertOwned();
             this.selectedExecutionLocation();
             if (!this.pluginExecutionLease || this.updateInProgress || this.workflowEditPending || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecution || this.runningProcesses.size || this.runningCodexClients.size || this.workflowDelayControllers.size || this.legacyAttempts.size || this.settingsWriter.hasPendingWrites || ((_b = this.cliRequestHost) == null ? void 0 : _b.hasPendingWork)) throw new Error("An execution, save or update is active; wait before closing this attempt");
-            assertUnboundHistoricalAttempt(this.settings, runId);
+            assertUnboundHistoricalAttempt(this.settings, runId2);
           };
           assertIdle();
-          const reservation = { workflowId, runId, controller: new AbortController() };
+          const reservation = { workflowId, runId: runId2, controller: new AbortController() };
           this.sharedWorkflowExecution = reservation;
           try {
             await closeHistoricalAttempt(observed, this.pluginExecutionLease, modal.reason, true, () => {
               this.assertLifecycleOpen();
               this.selectedExecutionLocation();
               if (this.sharedWorkflowExecution !== reservation || this.updateInProgress || this.workflowEditPending || this.bulkCatalogMutationInProgress || this.settingsWriter.hasPendingWrites) throw new Error("Recovery ownership changed; review again");
-              assertUnboundHistoricalAttempt(this.settings, runId);
+              assertUnboundHistoricalAttempt(this.settings, runId2);
             }, () => this.beginExecutionEffects());
           } finally {
             if (this.sharedWorkflowExecution === reservation) this.sharedWorkflowExecution = void 0;
@@ -27011,47 +29934,47 @@ DONE:%s
     const promptFile = require("path").join(tmpDir, `autooc-${task.id}-${attempt.identity.token}.prompt.txt`);
     const tmpFullPromptFile = require("path").join(tmpDir, `autooc-${task.id}-${attempt.identity.token}.full-prompt.txt`);
     let fullPromptFile = require("path").resolve(taskCwd, `.autooc-${task.id}-${attempt.identity.token}.full-prompt.txt`);
-    const fs51 = require("fs");
+    const fs60 = require("fs");
     try {
-      fs51.unlinkSync(outFile);
+      fs60.unlinkSync(outFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(errFile);
+      fs60.unlinkSync(errFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(doneFile);
+      fs60.unlinkSync(doneFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(pidFile);
+      fs60.unlinkSync(pidFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(promptFile);
+      fs60.unlinkSync(promptFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(fullPromptFile);
+      fs60.unlinkSync(fullPromptFile);
     } catch (e) {
     }
     try {
-      fs51.unlinkSync(tmpFullPromptFile);
+      fs60.unlinkSync(tmpFullPromptFile);
     } catch (e) {
     }
     if (preparedPrompt.length > SAFE_CLI_PROMPT_LENGTH || prompt.includes("WORKFLOW HANDOFF CONTEXT")) {
       try {
-        fs51.writeFileSync(fullPromptFile, prompt, "utf8");
+        fs60.writeFileSync(fullPromptFile, prompt, "utf8");
       } catch (e) {
         fullPromptFile = tmpFullPromptFile;
-        fs51.writeFileSync(fullPromptFile, prompt, "utf8");
+        fs60.writeFileSync(fullPromptFile, prompt, "utf8");
       }
       const location = fullPromptFile === tmpFullPromptFile ? "temp file" : "workspace file";
       const shortPrompt = `Read the complete task prompt and workflow context from the ${location} at ${fullPromptFile} and follow it exactly.`;
-      fs51.writeFileSync(promptFile, shortPrompt, "utf8");
+      fs60.writeFileSync(promptFile, shortPrompt, "utf8");
     } else {
-      fs51.writeFileSync(promptFile, preparedPrompt, "utf8");
+      fs60.writeFileSync(promptFile, preparedPrompt, "utf8");
     }
     const safeCwd = taskCwd.replace(/'/g, "''");
     let gitCmds = "";
@@ -27079,7 +30002,7 @@ if [ $? -eq 0 ]; then echo "Created branch $branch_name"; else git checkout "$sa
     const launchScript = buildOpenCodeScript({ pidFile, secretEnv, safeCwd, gitCmds, bin, model, effectiveAgent, effectiveTask, promptFile, outFile, errFile, doneFile, taskCwd, major: effectiveTask.taskKind === "opencode2" ? 2 : 1 });
     const scriptFile = require("path").join(tmpDir, `autooc-${task.id}-${attempt.identity.token}${scriptExt()}`);
     if (isWindows()) writeUtf8BomFile(scriptFile, launchScript);
-    else fs51.writeFileSync(scriptFile, launchScript, "utf8");
+    else fs60.writeFileSync(scriptFile, launchScript, "utf8");
     let hiddenProc;
     try {
       hiddenProc = launchHidden(scriptFile, pidFile);
@@ -27101,31 +30024,31 @@ if [ $? -eq 0 ]; then echo "Created branch $branch_name"; else git checkout "$sa
     const cleanupTempFiles = () => {
       hiddenProc.cleanup(true);
       try {
-        fs51.unlinkSync(promptFile);
+        fs60.unlinkSync(promptFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(fullPromptFile);
+        fs60.unlinkSync(fullPromptFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(tmpFullPromptFile);
+        fs60.unlinkSync(tmpFullPromptFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(outFile);
+        fs60.unlinkSync(outFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(errFile);
+        fs60.unlinkSync(errFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(doneFile);
+        fs60.unlinkSync(doneFile);
       } catch (e) {
       }
       try {
-        fs51.unlinkSync(pidFile);
+        fs60.unlinkSync(pidFile);
       } catch (e) {
       }
     };
@@ -27211,9 +30134,9 @@ if [ $? -eq 0 ]; then echo "Created branch $branch_name"; else git checkout "$sa
         new import_obsidian13.Notice(`AutoOC: \u23F1 "${task.name}" timed out.`);
         return;
       }
-      if (!fs51.existsSync(doneFile)) {
-        const stdout2 = fs51.existsSync(outFile) ? decodeCommandBuffer(fs51.readFileSync(outFile)) : "";
-        const stderr2 = fs51.existsSync(errFile) ? decodeCommandBuffer(fs51.readFileSync(errFile)) : "";
+      if (!fs60.existsSync(doneFile)) {
+        const stdout2 = fs60.existsSync(outFile) ? decodeCommandBuffer(fs60.readFileSync(outFile)) : "";
+        const stderr2 = fs60.existsSync(errFile) ? decodeCommandBuffer(fs60.readFileSync(errFile)) : "";
         const normalized2 = this.redactSecrets(formatTaskOutput(stdout2, stderr2));
         if (normalized2) {
           t.output = `${normalized2}
@@ -27230,9 +30153,9 @@ if [ $? -eq 0 ]; then echo "Created branch $branch_name"; else git checkout "$sa
       if (pollHandle) clearInterval(pollHandle);
       pollHandle = null;
       if (this.runningProcesses.get(task.id) === controller) this.runningProcesses.delete(task.id);
-      const stdout = fs51.existsSync(outFile) ? decodeCommandBuffer(fs51.readFileSync(outFile)) : "";
-      const stderr = fs51.existsSync(errFile) ? decodeCommandBuffer(fs51.readFileSync(errFile)) : "";
-      const exitCodeRaw = fs51.readFileSync(doneFile, "utf8").trim();
+      const stdout = fs60.existsSync(outFile) ? decodeCommandBuffer(fs60.readFileSync(outFile)) : "";
+      const stderr = fs60.existsSync(errFile) ? decodeCommandBuffer(fs60.readFileSync(errFile)) : "";
+      const exitCodeRaw = fs60.readFileSync(doneFile, "utf8").trim();
       cleanupTempFiles();
       if (shouldAbortBeforeFinalMutation(t)) return;
       const exitCode = /^-?\d+$/.test(exitCodeRaw) ? parseInt(exitCodeRaw, 10) : -1;
@@ -27641,14 +30564,14 @@ ${current.output}`;
     const binding = task.runtimeExecution;
     return binding ? { kind: "shared", taskId: task.id, runId: binding.runId, workflowId: binding.workflowId, stepId: binding.stepId, stepIndex: binding.stepIndex } : void 0;
   }
-  async killTask(id2, observed) {
+  async killTask(id3, observed) {
     var _a, _b, _c, _d, _e;
-    const task = this.settings.tasks.find((item) => item.id === id2);
-    const registered = (_a = this.legacyAttempts) == null ? void 0 : _a.get(id2);
+    const task = this.settings.tasks.find((item) => item.id === id3);
+    const registered = (_a = this.legacyAttempts) == null ? void 0 : _a.get(id3);
     const attempt = ((_b = task == null ? void 0 : task.legacyExecution) == null ? void 0 : _b.token) === (registered == null ? void 0 : registered.identity.token) ? registered : void 0;
     if ((observed == null ? void 0 : observed.kind) === "legacy" || attempt || (task == null ? void 0 : task.legacyExecution)) {
-      const keys = ["kind", "token", "taskId", "workflowId", "stepId", "stepIndex"];
-      if (!observed || observed.kind !== "legacy" || !attempt || !task || ((_c = task.legacyExecution) == null ? void 0 : _c.token) !== attempt.identity.token || !observed.token || observed.taskId !== id2 || keys.some((key) => observed[key] !== attempt.identity[key]) || attempt.owner && ((_d = this.workflowRuntime) == null ? void 0 : _d.get(attempt.owner.workflowId)) !== attempt.owner.context && !attempt.cancelled) {
+      const keys2 = ["kind", "token", "taskId", "workflowId", "stepId", "stepIndex"];
+      if (!observed || observed.kind !== "legacy" || !attempt || !task || ((_c = task.legacyExecution) == null ? void 0 : _c.token) !== attempt.identity.token || !observed.token || observed.taskId !== id3 || keys2.some((key) => observed[key] !== attempt.identity[key]) || attempt.owner && ((_d = this.workflowRuntime) == null ? void 0 : _d.get(attempt.owner.workflowId)) !== attempt.owner.context && !attempt.cancelled) {
         throw new Error("Task execution changed or is not owned here; refresh or reconcile before stopping.");
       }
       if (attempt.stopPromise) return attempt.stopPromise;
@@ -27666,7 +30589,7 @@ ${current.output}`;
         }
       }
       const handle = attempt.handle;
-      if (this.runningProcesses.get(id2) === handle) this.runningProcesses.delete(id2);
+      if (this.runningProcesses.get(id3) === handle) this.runningProcesses.delete(id3);
       const ownerWorkflow = attempt.owner ? this.settings.workflows.find((item) => item.id === attempt.owner.workflowId) : void 0;
       const ownerExecution = ownerWorkflow == null ? void 0 : ownerWorkflow.legacyExecution;
       attempt.stopPromise = (async () => {
@@ -27678,18 +30601,18 @@ ${current.output}`;
           metadata.stopState = "error";
           metadata.stopError = this.redactSecrets(String(error));
         }
-        if (((_a2 = this.legacyAttempts) == null ? void 0 : _a2.get(id2)) === attempt && task.legacyExecution === metadata) {
+        if (((_a2 = this.legacyAttempts) == null ? void 0 : _a2.get(id3)) === attempt && task.legacyExecution === metadata) {
           await this.saveSettings();
-          if (((_b2 = this.legacyAttempts) == null ? void 0 : _b2.get(id2)) !== attempt || task.legacyExecution !== metadata || (ownerWorkflow == null ? void 0 : ownerWorkflow.legacyExecution) !== ownerExecution) return "stop-requested";
+          if (((_b2 = this.legacyAttempts) == null ? void 0 : _b2.get(id3)) !== attempt || task.legacyExecution !== metadata || (ownerWorkflow == null ? void 0 : ownerWorkflow.legacyExecution) !== ownerExecution) return "stop-requested";
           new import_obsidian13.Notice(metadata.stopState === "error" ? `AutoOC: Stop request failed: ${metadata.stopError}. Outcome unconfirmed.` : "AutoOC: Stop requested; external outcome unconfirmed. Continuation disabled.");
         }
         return "stop-requested";
       })();
       return attempt.stopPromise;
     }
-    const binding = this.taskStopIdentity(task || { id: id2 });
-    const execution = this.sharedExecution(observed == null ? void 0 : observed.workflowId, void 0, observed == null ? void 0 : observed.runId) || this.sharedExecution(void 0, id2);
-    if (observed || binding || (execution == null ? void 0 : execution.taskId) === id2) {
+    const binding = this.taskStopIdentity(task || { id: id3 });
+    const execution = this.sharedExecution(observed == null ? void 0 : observed.workflowId, void 0, observed == null ? void 0 : observed.runId) || this.sharedExecution(void 0, id3);
+    if (observed || binding || (execution == null ? void 0 : execution.taskId) === id3) {
       if (observed && observed.kind !== "shared") throw new Error("Task execution changed or is not owned here");
       const checkpoint = execution == null ? void 0 : execution.checkpoint;
       const active = checkpoint == null ? void 0 : checkpoint.steps[checkpoint.steps.length - 1];
@@ -27700,8 +30623,8 @@ ${current.output}`;
       } catch (e) {
       }
       const sameBinding = observed && binding && Object.keys(observed).every((key) => observed[key] === binding[key]);
-      const referencesTask = (execution == null ? void 0 : execution.taskId) === id2 || (step == null ? void 0 : step.taskId) === id2 && (!step.stepKind || step.stepKind === "task");
-      if (!observed || observed.taskId !== id2 || !observed.runId || !observed.workflowId || !observed.stepId || !Number.isSafeInteger(observed.stepIndex) || !sameBinding || !execution || !checkpoint || !this.ownsSharedRun(observed.workflowId, observed.runId) || checkpoint.runId !== observed.runId || checkpoint.workflowId !== observed.workflowId || checkpoint.phase !== "in_flight" || checkpoint.nextStepId !== observed.stepId || (active == null ? void 0 : active.stepId) !== observed.stepId || active.status !== "in_flight" || checkpoint.steps.length - 1 !== observed.stepIndex || !referencesTask) {
+      const referencesTask = (execution == null ? void 0 : execution.taskId) === id3 || (step == null ? void 0 : step.taskId) === id3 && (!step.stepKind || step.stepKind === "task");
+      if (!observed || observed.taskId !== id3 || !observed.runId || !observed.workflowId || !observed.stepId || !Number.isSafeInteger(observed.stepIndex) || !sameBinding || !execution || !checkpoint || !this.ownsSharedRun(observed.workflowId, observed.runId) || checkpoint.runId !== observed.runId || checkpoint.workflowId !== observed.workflowId || checkpoint.phase !== "in_flight" || checkpoint.nextStepId !== observed.stepId || (active == null ? void 0 : active.stepId) !== observed.stepId || active.status !== "in_flight" || checkpoint.steps.length - 1 !== observed.stepIndex || !referencesTask) {
         throw new Error("Task execution changed or is not owned here; refresh or reconcile before stopping.");
       }
       if (!execution.controller.signal.aborted) {
@@ -27712,31 +30635,31 @@ ${current.output}`;
     }
     throw new Error("Task execution changed or is not owned here; refresh or reconcile before stopping.");
   }
-  async killWorkflow(id2, expectedRunId) {
+  async killWorkflow(id3, expectedRunId) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-    const shared = this.sharedExecution(id2);
+    const shared = this.sharedExecution(id3);
     if (expectedRunId && (shared == null ? void 0 : shared.runId) !== expectedRunId) throw new Error("Workflow execution changed; refresh before stopping");
     if (shared) {
       shared.controller.abort();
       return;
     }
-    const wf = this.settings.workflows.find((w) => w.id === id2);
+    const wf = this.settings.workflows.find((w) => w.id === id3);
     if (!wf) return;
-    const context = (_a = this.workflowRuntime) == null ? void 0 : _a.get(id2);
+    const context = (_a = this.workflowRuntime) == null ? void 0 : _a.get(id3);
     if (!context) return;
-    const startToken = (_b = this.definitionStarts) == null ? void 0 : _b.get(`workflow:${id2}`);
+    const startToken = (_b = this.definitionStarts) == null ? void 0 : _b.get(`workflow:${id3}`);
     const execution = wf.legacyExecution;
     const stepIndex = wf.currentStep, step = wf.steps[stepIndex];
     const attempt = (step == null ? void 0 : step.taskId) ? (_c = this.legacyAttempts) == null ? void 0 : _c.get(step.taskId) : void 0;
-    const owned = !!attempt && ((_d = attempt.owner) == null ? void 0 : _d.context) === context && attempt.identity.workflowId === id2 && attempt.identity.stepId === (step == null ? void 0 : step.id) && attempt.identity.stepIndex === stepIndex;
+    const owned = !!attempt && ((_d = attempt.owner) == null ? void 0 : _d.context) === context && attempt.identity.workflowId === id3 && attempt.identity.stepId === (step == null ? void 0 : step.id) && attempt.identity.stepIndex === stepIndex;
     wf.status = "failed";
-    (_e = this.workflowDelayControllers.get(id2)) == null ? void 0 : _e.abort();
+    (_e = this.workflowDelayControllers.get(id3)) == null ? void 0 : _e.abort();
     if (owned) await this.killTask(attempt.identity.taskId, { ...attempt.identity });
-    else if (((_f = this.workflowRuntime) == null ? void 0 : _f.get(id2)) === context) this.workflowRuntime.delete(id2);
-    if ((_g = this.workflowRuntime) == null ? void 0 : _g.has(id2)) return;
+    else if (((_f = this.workflowRuntime) == null ? void 0 : _f.get(id3)) === context) this.workflowRuntime.delete(id3);
+    if ((_g = this.workflowRuntime) == null ? void 0 : _g.has(id3)) return;
     await this.saveSettings();
-    if (wf.legacyExecution !== execution || ((_h = this.workflowRuntime) == null ? void 0 : _h.has(id2))) return;
-    if (((_i = this.definitionStarts) == null ? void 0 : _i.get(`workflow:${id2}`)) === startToken) (_j = this.definitionStarts) == null ? void 0 : _j.delete(`workflow:${id2}`);
+    if (wf.legacyExecution !== execution || ((_h = this.workflowRuntime) == null ? void 0 : _h.has(id3))) return;
+    if (((_i = this.definitionStarts) == null ? void 0 : _i.get(`workflow:${id3}`)) === startToken) (_j = this.definitionStarts) == null ? void 0 : _j.delete(`workflow:${id3}`);
     this.refreshStartControls();
     new import_obsidian13.Notice(`AutoOC: Workflow "${wf.name}" continuation stopped; external task outcome may be unconfirmed.`);
   }
@@ -27780,8 +30703,8 @@ ${current.output}`;
       if (i < dueWorkflows.length - 1) await delay2(DUE_LAUNCH_GAP_MS);
     }
   }
-  async deleteTask(id2) {
-    this.settings.tasks = this.settings.tasks.filter((t) => t.id !== id2);
+  async deleteTask(id3) {
+    this.settings.tasks = this.settings.tasks.filter((t) => t.id !== id3);
     await this.saveSettings();
   }
   async duplicateTask(task) {
@@ -27857,9 +30780,9 @@ ${[...result.skipped, ...result.failed].map((row) => `${row.runId}: ${row.reason
       throw error;
     }
   }
-  async clearTaskLogs(id2) {
+  async clearTaskLogs(id3) {
     const vaultBasePath = this.app.vault.adapter.basePath || ".";
-    clearTaskLogs(vaultBasePath, id2);
+    clearTaskLogs(vaultBasePath, id3);
     new import_obsidian13.Notice("Logs cleared for this task.");
   }
   async clearAllLogs() {
@@ -27878,12 +30801,12 @@ ${[...result.skipped, ...result.failed].map((row) => `${row.runId}: ${row.reason
       (other) => other.id !== workflowId && other.steps.some((step) => step.taskId === taskId)
     ));
   }
-  async deleteWorkflow(id2, deleteWorkflowTasks = false) {
-    const taskIdsToDelete = deleteWorkflowTasks ? this.workflowTaskIdsUsedOnlyBy(id2) : [];
+  async deleteWorkflow(id3, deleteWorkflowTasks = false) {
+    const taskIdsToDelete = deleteWorkflowTasks ? this.workflowTaskIdsUsedOnlyBy(id3) : [];
     if (taskIdsToDelete.length > 0) {
       this.settings.tasks = this.settings.tasks.filter((task) => !taskIdsToDelete.includes(task.id));
     }
-    this.settings.workflows = this.settings.workflows.filter((w) => w.id !== id2);
+    this.settings.workflows = this.settings.workflows.filter((w) => w.id !== id3);
     await this.saveSettings();
   }
   async duplicateWorkflow(workflow) {
@@ -27975,7 +30898,7 @@ ${[...result.skipped, ...result.failed].map((row) => `${row.runId}: ${row.reason
         title: "Export AutoOC tasks and workflows"
       });
       if (result.canceled || !result.filePath) return;
-      fs50.writeFileSync(result.filePath, json, "utf8");
+      fs59.writeFileSync(result.filePath, json, "utf8");
       const exported = JSON.parse(json);
       new import_obsidian13.Notice(
         `AutoOC: exported ${exported.tasks.length} task(s) and ${exported.workflows.length} workflow(s).`
@@ -28004,7 +30927,7 @@ ${[...result.skipped, ...result.failed].map((row) => `${row.runId}: ${row.reason
     };
   }
   async importFromFile(filePath) {
-    const raw = fs50.readFileSync(filePath, "utf8");
+    const raw = fs59.readFileSync(filePath, "utf8");
     const data = JSON.parse(raw);
     return this.importFromData(data);
   }
@@ -28596,14 +31519,14 @@ var AutoOCView = class extends import_obsidian13.ItemView {
     this.selectedWorkflowIds || (this.selectedWorkflowIds = /* @__PURE__ */ new Set());
     const tasks = new Set(this.plugin.settings.tasks.map((item) => item.id));
     const workflows = new Set(this.plugin.settings.workflows.map((item) => item.id));
-    for (const id2 of this.selectedTaskIds) if (!tasks.has(id2)) this.selectedTaskIds.delete(id2);
-    for (const id2 of this.selectedWorkflowIds) if (!workflows.has(id2)) this.selectedWorkflowIds.delete(id2);
+    for (const id3 of this.selectedTaskIds) if (!tasks.has(id3)) this.selectedTaskIds.delete(id3);
+    for (const id3 of this.selectedWorkflowIds) if (!workflows.has(id3)) this.selectedWorkflowIds.delete(id3);
     const selected = kind === "task" ? this.selectedTaskIds : this.selectedWorkflowIds;
     const bar = root.createDiv("auto-oc-bulk-toolbar");
     const all = bar.createEl("button", { text: "Select visible" });
     all.disabled = !visibleIds.length;
     all.onclick = () => {
-      for (const id2 of visibleIds) selected.add(id2);
+      for (const id3 of visibleIds) selected.add(id3);
       this.render();
     };
     const clear = bar.createEl("button", { text: "Clear selection" });
@@ -28632,7 +31555,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
     exportButton.onclick = () => new ExportModal(this.app, this.plugin, this.selectedTaskIds, this.selectedWorkflowIds).open();
     this.updateBulkToolbar = () => {
       const total = this.selectedTaskIds.size + this.selectedWorkflowIds.size;
-      const hidden = total - visibleIds.filter((id2) => selected.has(id2)).length;
+      const hidden = total - visibleIds.filter((id3) => selected.has(id3)).length;
       count.setText(`${this.selectedTaskIds.size} tasks + ${this.selectedWorkflowIds.size} workflows selected${hidden ? ` (${hidden} outside this list)` : ""}`);
       enable.disabled = disable.disabled = clear.disabled = area.disabled = remove.disabled = exportButton.disabled = total === 0;
     };
@@ -29030,9 +31953,9 @@ var AutoOCView = class extends import_obsidian13.ItemView {
   createDashboardAmbientLayer(map) {
     const ambient = map.createDiv("auto-oc-dashboard-ambient");
     const seededRandom = (seed) => {
-      let hash3 = 0;
-      for (let i = 0; i < seed.length; i++) hash3 = (hash3 << 5) - hash3 + seed.charCodeAt(i) | 0;
-      return Math.abs(hash3) % 1e3 / 1e3;
+      let hash4 = 0;
+      for (let i = 0; i < seed.length; i++) hash4 = (hash4 << 5) - hash4 + seed.charCodeAt(i) | 0;
+      return Math.abs(hash4) % 1e3 / 1e3;
     };
     for (let i = 0; i < 2; i++) {
       const ray = ambient.createDiv(`auto-oc-dashboard-ambient-ray${i === 1 ? " auto-oc-dashboard-ambient-ray-alt" : ""}`);
@@ -29104,9 +32027,9 @@ var AutoOCView = class extends import_obsidian13.ItemView {
   }
   render() {
     this.areaDashboard = void 0;
-    const pageExists = (id2) => {
+    const pageExists = (id3) => {
       var _a;
-      return id2 === "main" || ((_a = this.plugin.settings.workPages) == null ? void 0 : _a.some((page) => page.id === id2));
+      return id3 === "main" || ((_a = this.plugin.settings.workPages) == null ? void 0 : _a.some((page) => page.id === id3));
     };
     if (this.selectedWorkPage !== "general" && !pageExists(this.selectedWorkPage)) this.selectedWorkPage = "general";
     if (!pageExists(this.lastWorkPage)) this.lastWorkPage = "main";
@@ -29263,12 +32186,12 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       });
     }
   }
-  showWorkPage(id2) {
+  showWorkPage(id3) {
     this.currentTab = "dashboard";
-    this.selectedWorkPage = id2;
-    if (id2 !== "general") this.lastWorkPage = id2;
+    this.selectedWorkPage = id3;
+    if (id3 !== "general") this.lastWorkPage = id3;
     this.render();
-    if (id2 !== "general" && this.plugin.hasPageTerminal(id2)) void this.plugin.showPageTerminal(id2, false).catch((error) => new import_obsidian13.Notice(String(error)));
+    if (id3 !== "general" && this.plugin.hasPageTerminal(id3)) void this.plugin.showPageTerminal(id3, false).catch((error) => new import_obsidian13.Notice(String(error)));
   }
   renderDashboard(containerEl) {
     if (renderWorkPages(
@@ -29276,7 +32199,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       this.app,
       this.plugin,
       this.selectedWorkPage,
-      (id2) => this.showWorkPage(id2),
+      (id3) => this.showWorkPage(id3),
       (page) => openCliLauncher(this.app, this.plugin, void 0, page),
       (root, page) => this.renderAreaDashboard(root, page)
     )) return;
@@ -29356,7 +32279,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         this.plugin.settings.workflows,
         page.id,
         this.plugin.settings.pageRuns || [],
-        (workflowId, runId) => this.plugin.ownsExecution(workflowId, runId),
+        (workflowId, runId2) => this.plugin.ownsExecution(workflowId, runId2),
         (run2) => {
           const cached = progress.get(run2.runId);
           if ((cached == null ? void 0 : cached.revision) === run2.revision) return cached.value;
@@ -29371,7 +32294,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       ) : dashboardItems(
         this.plugin.settings.tasks,
         this.plugin.settings.workflows,
-        (workflowId, runId) => this.plugin.ownsExecution(workflowId, runId)
+        (workflowId, runId2) => this.plugin.ownsExecution(workflowId, runId2)
       ),
       open: (item) => page ? openPageItemControls(this.app, this.plugin, page.id, item, () => open(item)) : open(item),
       log: (item) => page ? showPageItemHistory(this.app, this.plugin, page.id, item, false) : showLog(item, false),
@@ -29585,8 +32508,8 @@ var AutoOCView = class extends import_obsidian13.ItemView {
     const binding = (_a = step.codeExecution) == null ? void 0 : _a.runtimeExecution;
     if (binding && !state.stop && binding.phase !== "abandoned" && (binding.requiresReconciliation || !["completed", "failed"].includes(binding.phase) || binding.terminalUncertainty && !binding.disposition)) {
       details.createEl("p", { text: "This step has an interrupted attempt or unconfirmed effects. Review its log and history before closing the attempt." });
-      const resolve19 = details.createEl("button", { text: "Review interrupted attempt" });
-      resolve19.onclick = async () => {
+      const resolve23 = details.createEl("button", { text: "Review interrupted attempt" });
+      resolve23.onclick = async () => {
         try {
           await this.plugin.resolveCodeStepAttempt(workflow.id, step.id);
         } catch (error) {
@@ -29608,13 +32531,13 @@ var AutoOCView = class extends import_obsidian13.ItemView {
     };
     addPreview("View code", step.code || "// Empty code step", true);
     addPreview("View output", state.output || "No output recorded for this step.");
-    const actions = details.createDiv("auto-oc-card-actions");
+    const actions2 = details.createDiv("auto-oc-card-actions");
     const detailRun = action2(
       "\u25B6 Run",
       "Run only this code step (empty input and outputs)",
       () => this.plugin.runCodeStepOnly(workflow.id, step.id),
       "auto-oc-btn-run",
-      actions
+      actions2
     );
     detailRun.disabled = run2.disabled;
     if (state.stop) action2(
@@ -29622,18 +32545,18 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       "Stop this step and its current execution",
       () => this.plugin.stopCodeStep(workflow.id, step.id, state.stop),
       "auto-oc-btn-stop",
-      actions
+      actions2
     );
     action2(state.stop ? "\u{1F4E1} Live Log" : "\u{1F4C4} Log", state.stop ? "Live log" : "Log", () => new CodeStepLogModal(
       this.app,
       entry.name,
       () => this.plugin.codeStepState(workflow.id, step.id)
-    ).open(), "auto-oc-btn-output", actions);
-    action2("\u{1F4DC} History", "History", () => this.plugin.openCodeStepHistory(workflow.id, step.id), "auto-oc-btn-history", actions);
-    const edit = actions.createEl("button", { text: "Edit Code", cls: "auto-oc-btn-edit" });
+    ).open(), "auto-oc-btn-output", actions2);
+    action2("\u{1F4DC} History", "History", () => this.plugin.openCodeStepHistory(workflow.id, step.id), "auto-oc-btn-history", actions2);
+    const edit = actions2.createEl("button", { text: "Edit Code", cls: "auto-oc-btn-edit" });
     edit.disabled = this.plugin.getDefinitionStartState("workflow", workflow.id) !== "available";
     edit.onclick = () => new EditWorkflowStepModal(this.app, this.plugin, workflow, step).open();
-    const open = actions.createEl("button", { text: "Open workflow" });
+    const open = actions2.createEl("button", { text: "Open workflow" });
     open.onclick = () => this.openWorkflowCodeEntry(workflow.id, step.id);
   }
   openWorkflowCodeEntry(workflowId, stepId) {
@@ -29726,23 +32649,23 @@ var AutoOCView = class extends import_obsidian13.ItemView {
     const detail = message.replace(/^Error: /, "");
     const previousRun = /^Previous execution requires continuation or reconciliation \(run ([^,\r\n]+), workflow ([^,\r\n]+), step [^)\r\n]*\)\. No new task was started\.$/.exec(detail);
     if (previousRun) {
-      const [, runId, workflowId] = previousRun;
+      const [, runId2, workflowId] = previousRun;
       const workflow = this.plugin.settings.workflows.find((entry) => {
         var _a;
-        return entry.id === workflowId && ((_a = entry.runtimeExecution) == null ? void 0 : _a.runId) === runId;
+        return entry.id === workflowId && ((_a = entry.runtimeExecution) == null ? void 0 : _a.runId) === runId2;
       });
       const blockingTask = this.plugin.settings.tasks.find((entry) => {
         var _a, _b;
-        return standaloneTaskWorkflow(entry.id).id === workflowId && ((_a = entry.runtimeExecution) == null ? void 0 : _a.workflowId) === workflowId && ((_b = entry.runtimeExecution) == null ? void 0 : _b.runId) === runId;
+        return standaloneTaskWorkflow(entry.id).id === workflowId && ((_a = entry.runtimeExecution) == null ? void 0 : _a.workflowId) === workflowId && ((_b = entry.runtimeExecution) == null ? void 0 : _b.runId) === runId2;
       });
       const target = workflow || blockingTask;
       if (target) {
-        const { snapshot: snapshot2, showDetails } = this.executionHelpContext(target, workflow ? "workflow" : "task", { runId, workflowId });
+        const { snapshot: snapshot2, showDetails } = this.executionHelpContext(target, workflow ? "workflow" : "task", { runId: runId2, workflowId });
         new ExecutionStatusHelpModal(this.app, snapshot2, showDetails, this.plugin.manifest.version, true).open();
         return;
       }
       try {
-        this.plugin.openHistoricalExecutionRecovery(workflowId, runId);
+        this.plugin.openHistoricalExecutionRecovery(workflowId, runId2);
         return;
       } catch (e) {
       }
@@ -29927,16 +32850,16 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         text: task.prompt.slice(0, 140) + (task.prompt.length > 140 ? "\u2026" : "")
       });
     }
-    const actions = details.createDiv("auto-oc-card-actions");
+    const actions2 = details.createDiv("auto-oc-card-actions");
     const terminalBinding = task.runtimeExecution;
     if (terminalBinding && !terminalBinding.disposition && (["ready", "in_flight"].includes(terminalBinding.phase) || terminalBinding.terminalUncertainty) && !this.plugin.ownsExecution(terminalBinding.workflowId, terminalBinding.runId)) {
-      actions.createEl("button", { text: "Resolve blocked execution\u2026" }).onclick = (e) => {
+      actions2.createEl("button", { text: "Resolve blocked execution\u2026" }).onclick = (e) => {
         e.stopPropagation();
         this.plugin.openBlockedExecutionsReview(terminalBinding.runId);
       };
     }
     if ((terminalBinding == null ? void 0 : terminalBinding.terminalUncertainty) && !terminalBinding.disposition && ["failed", "completed"].includes(terminalBinding.phase) && task.status !== "running") {
-      const dispose = actions.createEl("button", { text: "Resolve historical uncertainty" });
+      const dispose = actions2.createEl("button", { text: "Resolve historical uncertainty" });
       dispose.onclick = async (e) => {
         e.stopPropagation();
         try {
@@ -29947,7 +32870,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       };
     }
     if (((_n = task.runtimeExecution) == null ? void 0 : _n.workflowId) === standaloneTaskWorkflow(task.id).id && ["ready", "in_flight"].includes((_o = task.runtimeExecution) == null ? void 0 : _o.phase) && task.status !== "running" && !this.plugin.ownsExecution(task.runtimeExecution.workflowId, task.runtimeExecution.runId)) {
-      const abandon = actions.createEl("button", { text: "Abandon attempt", cls: "auto-oc-btn-stop" });
+      const abandon = actions2.createEl("button", { text: "Abandon attempt", cls: "auto-oc-btn-stop" });
       abandon.onclick = async (e) => {
         e.stopPropagation();
         try {
@@ -29957,7 +32880,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         }
       };
     }
-    const btnRun = actions.createEl("button", {
+    const btnRun = actions2.createEl("button", {
       text: task.status === "running" ? "\u23F3 Running\u2026" : "\u25B6 Run",
       cls: "auto-oc-btn-run"
     });
@@ -29971,7 +32894,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       }
     };
     if (task.status === "running") {
-      const btnStop = actions.createEl("button", {
+      const btnStop = actions2.createEl("button", {
         text: "\u23F9 Stop",
         cls: "auto-oc-btn-stop"
       });
@@ -29982,7 +32905,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       };
     }
     if (task.pendingCodexApproval) {
-      const approval = actions.createDiv("auto-oc-codex-approval");
+      const approval = actions2.createDiv("auto-oc-codex-approval");
       approval.createEl("span", { text: `Approval needed: ${task.pendingCodexApproval.summary}` });
       const approve = approval.createEl("button", { text: "\u2713 Approve", cls: "auto-oc-btn-run" });
       approve.onclick = async (e) => {
@@ -29995,7 +32918,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         await this.plugin.resolveCodexApproval(task.id, false);
       };
     }
-    const btnLog = actions.createEl("button", {
+    const btnLog = actions2.createEl("button", {
       text: task.status === "running" ? "\u{1F4E1} Live Log" : "\u{1F4C4} Log",
       cls: task.status === "running" ? "auto-oc-btn-log-live" : "auto-oc-btn-output"
     });
@@ -30005,7 +32928,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       e.stopPropagation();
       new LiveLogModal(this.app, task, this.plugin).open();
     };
-    const btnHistory = actions.createEl("button", {
+    const btnHistory = actions2.createEl("button", {
       text: "\u{1F4DC} History",
       cls: "auto-oc-btn-history"
     });
@@ -30017,7 +32940,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         new import_obsidian13.Notice(`AutoOC: could not open history \u2014 ${String(err)}`);
       }
     };
-    const btnCmd = actions.createEl("button", {
+    const btnCmd = actions2.createEl("button", {
       text: "\u{1F50D} Command",
       cls: "auto-oc-btn-cmd"
     });
@@ -30029,7 +32952,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       const cmd = this.plugin.buildCommand(task);
       new CommandPreviewModal(this.app, task.name, cmd).open();
     };
-    const btnEdit = actions.createEl("button", {
+    const btnEdit = actions2.createEl("button", {
       text: "\u270F\uFE0F Edit",
       cls: "auto-oc-btn-edit"
     });
@@ -30041,7 +32964,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         new import_obsidian13.Notice(`AutoOC: could not open task editor \u2014 ${String(err)}`);
       }
     };
-    const btnDuplicate = actions.createEl("button", {
+    const btnDuplicate = actions2.createEl("button", {
       text: "\u29C9 Duplicate",
       cls: "auto-oc-btn-duplicate"
     });
@@ -30050,7 +32973,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       await this.plugin.duplicateTask(task);
       this.render();
     };
-    const btnDelete = actions.createEl("button", {
+    const btnDelete = actions2.createEl("button", {
       text: "\u{1F5D1}",
       cls: "auto-oc-btn-delete"
     });
@@ -30307,8 +33230,8 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       if (!task) {
         if (step.stepKind === "workflow") {
           stepItem.createDiv("auto-oc-workflow-task-meta").createSpan({ text: "Runs the child workflow before continuing." });
-          const actions2 = stepItem.createDiv("auto-oc-workflow-task-actions");
-          const log = actions2.createEl("button", { text: "\u{1F4C4} Log", cls: "auto-oc-btn-output" });
+          const actions3 = stepItem.createDiv("auto-oc-workflow-task-actions");
+          const log = actions3.createEl("button", { text: "\u{1F4C4} Log", cls: "auto-oc-btn-output" });
           log.disabled = !step.output;
           log.onclick = (event) => {
             event.stopPropagation();
@@ -30448,16 +33371,16 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         schedMeta.createEl("span", { text: `\u{1F501} Every ${value2} ${unit}` });
       }
     }
-    const actions = details.createDiv("auto-oc-card-actions");
+    const actions2 = details.createDiv("auto-oc-card-actions");
     const durableExecution = workflow.runtimeExecution;
     if (durableExecution && !durableExecution.disposition && (["ready", "in_flight"].includes(durableExecution.phase) || durableExecution.terminalUncertainty) && !this.plugin.isWorkflowExecuting(workflow.id)) {
-      actions.createEl("button", { text: "Resolve blocked execution\u2026" }).onclick = (e) => {
+      actions2.createEl("button", { text: "Resolve blocked execution\u2026" }).onclick = (e) => {
         e.stopPropagation();
         this.plugin.openBlockedExecutionsReview(durableExecution.runId);
       };
     }
     if ((durableExecution == null ? void 0 : durableExecution.terminalUncertainty) && !durableExecution.disposition && ["failed", "completed"].includes(durableExecution.phase) && !this.plugin.isWorkflowExecuting(workflow.id)) {
-      const dispose = actions.createEl("button", { text: "Resolve historical uncertainty" });
+      const dispose = actions2.createEl("button", { text: "Resolve historical uncertainty" });
       dispose.onclick = async (e) => {
         e.stopPropagation();
         try {
@@ -30477,8 +33400,8 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       } catch (e) {
       }
       const uncertain = mode === "reconcile";
-      actions.createEl("span", { text: mode === "blocked" ? durableExecution.definitionChanged ? "The workflow definition changed. Review and reset this attempt, or restore the original definition to continue." : "Recovery blocked: saved evidence needs reconciliation." : uncertain ? "Previous step needs verification before continuing." : "Saved execution has pending steps." });
-      const recover = actions.createEl("button", { text: uncertain ? "Verify previous result" : "Resume saved execution" });
+      actions2.createEl("span", { text: mode === "blocked" ? durableExecution.definitionChanged ? "The workflow definition changed. Review and reset this attempt, or restore the original definition to continue." : "Recovery blocked: saved evidence needs reconciliation." : uncertain ? "Previous step needs verification before continuing." : "Saved execution has pending steps." });
+      const recover = actions2.createEl("button", { text: uncertain ? "Verify previous result" : "Resume saved execution" });
       recover.disabled = mode === "blocked";
       recover.onclick = async (e) => {
         e.stopPropagation();
@@ -30492,7 +33415,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         }
       };
     }
-    const btnRun = actions.createEl("button", {
+    const btnRun = actions2.createEl("button", {
       text: this.plugin.isWorkflowExecuting(workflow.id) ? "\u23F3 Running\u2026" : "\u25B6 Run Workflow",
       cls: "auto-oc-btn-run"
     });
@@ -30506,7 +33429,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       }
     };
     if (this.plugin.isWorkflowExecuting(workflow.id)) {
-      const btnStop = actions.createEl("button", {
+      const btnStop = actions2.createEl("button", {
         text: "\u23F9 Stop",
         cls: "auto-oc-btn-stop"
       });
@@ -30519,7 +33442,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
         await this.plugin.killWorkflow(workflow.id, (_a2 = workflow.runtimeExecution) == null ? void 0 : _a2.runId);
       };
     }
-    const btnEdit = actions.createEl("button", {
+    const btnEdit = actions2.createEl("button", {
       text: "\u270F\uFE0F Edit",
       cls: "auto-oc-btn-edit"
     });
@@ -30527,7 +33450,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       e.stopPropagation();
       new CreateWorkflowModal(this.app, this.plugin, workflow).open();
     };
-    const btnDuplicate = actions.createEl("button", {
+    const btnDuplicate = actions2.createEl("button", {
       text: "\u29C9 Duplicate",
       cls: "auto-oc-btn-duplicate"
     });
@@ -30536,7 +33459,7 @@ var AutoOCView = class extends import_obsidian13.ItemView {
       await this.plugin.duplicateWorkflow(workflow);
       this.render();
     };
-    const btnDelete = actions.createEl("button", {
+    const btnDelete = actions2.createEl("button", {
       text: "\u{1F5D1}",
       cls: "auto-oc-btn-delete"
     });
@@ -30580,8 +33503,8 @@ var ConfirmModal = class extends import_obsidian13.Modal {
   }
   openAndWait() {
     this.open();
-    return new Promise((resolve19) => {
-      this.resolve = resolve19;
+    return new Promise((resolve23) => {
+      this.resolve = resolve23;
     });
   }
   onOpen() {
@@ -32586,11 +35509,11 @@ var ImportModal = class extends import_obsidian13.Modal {
       this.updateImportButton();
     };
     textarea.oninput = parse4;
-    const actions = panel.createDiv("auto-oc-import-paste-actions");
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-    actions.style.marginTop = "8px";
-    const btnClear = actions.createEl("button", {
+    const actions2 = panel.createDiv("auto-oc-import-paste-actions");
+    actions2.style.display = "flex";
+    actions2.style.gap = "8px";
+    actions2.style.marginTop = "8px";
+    const btnClear = actions2.createEl("button", {
       text: "Clear",
       cls: "auto-oc-btn-secondary"
     });
@@ -32601,7 +35524,7 @@ var ImportModal = class extends import_obsidian13.Modal {
       this.renderPreview();
       this.updateImportButton();
     };
-    const btnFormat = actions.createEl("button", {
+    const btnFormat = actions2.createEl("button", {
       text: "Format JSON",
       cls: "auto-oc-btn-secondary"
     });
@@ -32699,7 +35622,7 @@ var ImportModal = class extends import_obsidian13.Modal {
     var _a, _b, _c, _d, _e, _f, _g, _h;
     if (!this.filePath) return;
     try {
-      const raw = fs50.readFileSync(this.filePath, "utf8");
+      const raw = fs59.readFileSync(this.filePath, "utf8");
       const data = JSON.parse(raw);
       this.validateExport(data);
       const result = this.validateExport(data);
@@ -33263,8 +36186,8 @@ var BranchSelectorModal = class extends import_obsidian13.Modal {
     this.branches = branches;
   }
   async open() {
-    return new Promise((resolve19) => {
-      this.resolveSelection = resolve19;
+    return new Promise((resolve23) => {
+      this.resolveSelection = resolve23;
       super.open();
     });
   }
@@ -33361,10 +36284,10 @@ var DiagnosticModal = class extends import_obsidian13.Modal {
       (_b = this.hiddenProc) == null ? void 0 : _b.cleanup(true);
     }
     this.hiddenProc = null;
-    const fs51 = require("fs");
+    const fs60 = require("fs");
     for (const file of this.tempFiles) {
       try {
-        fs51.unlinkSync(file);
+        fs60.unlinkSync(file);
       } catch (e) {
       }
     }
@@ -33391,17 +36314,17 @@ var DiagnosticModal = class extends import_obsidian13.Modal {
           new import_obsidian13.Notice("AutoOC: no model selected. Reload models in Settings.");
           return;
         }
-        const fs51 = require("fs");
-        const path54 = require("path");
+        const fs60 = require("fs");
+        const path63 = require("path");
         const osTmp = require("os").tmpdir();
-        const outFile = path54.join(osTmp, "autooc-diag.txt");
-        const pidFile = path54.join(osTmp, "autooc-diag.pid");
+        const outFile = path63.join(osTmp, "autooc-diag.txt");
+        const pidFile = path63.join(osTmp, "autooc-diag.pid");
         try {
-          fs51.unlinkSync(outFile);
+          fs60.unlinkSync(outFile);
         } catch (e) {
         }
         try {
-          fs51.unlinkSync(pidFile);
+          fs60.unlinkSync(pidFile);
         } catch (e) {
         }
         let launchScript;
@@ -33449,9 +36372,9 @@ DONE:" + $exitCode)`
 DONE:%s' "$combined" "$exit_code" > ${shSingleQuoted(outFile)}`
           ].join("\n");
         }
-        const scriptFile = path54.join(osTmp, `autooc-diag${scriptExt()}`);
+        const scriptFile = path63.join(osTmp, `autooc-diag${scriptExt()}`);
         if (isWindows()) writeUtf8BomFile(scriptFile, launchScript);
-        else fs51.writeFileSync(scriptFile, launchScript, "utf8");
+        else fs60.writeFileSync(scriptFile, launchScript, "utf8");
         this.tempFiles = [outFile, pidFile, scriptFile];
         if (this.logEl) this.logEl.textContent += `Script: ${scriptFile}
 
@@ -33464,13 +36387,13 @@ DONE:%s' "$combined" "$exit_code" > ${shSingleQuoted(outFile)}`
             if (this.logEl) this.logEl.textContent += "\n\n[timeout]";
             return;
           }
-          if (!fs51.existsSync(outFile)) {
+          if (!fs60.existsSync(outFile)) {
             if (this.logEl) this.logEl.textContent += ".";
             return;
           }
           if (this.pollHandle) clearInterval(this.pollHandle);
           this.pollHandle = null;
-          const raw = fs51.readFileSync(outFile, "utf8");
+          const raw = fs60.readFileSync(outFile, "utf8");
           this.cleanupDiagnostics(false);
           const doneMatch = raw.match(/\nDONE:(-?\d+)\s*$/);
           const output = doneMatch ? raw.slice(0, doneMatch.index).trim() : raw.trim();

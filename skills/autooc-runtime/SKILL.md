@@ -6,6 +6,47 @@ description: >-
 
 # AutoOC desde un agente
 
+## Recuperación de historial en Linux (candidata 1.7.37)
+
+Consult the actual installed `version` and `help`; published 1.7.36 does not
+provide the development history-review/archive API. `review-page-history`
+accepts a regular JSON request `{requestId,selectedRunIds:[runId,...]}` through
+`--vault ROOT --request ABSOLUTE_JSON`. It is owner-managed and read-only,
+returns digests and allowlisted diagnostics, and grants no creation authority.
+The experimental Linux `plan-page-archive` adds `reviewHash` to that JSON and
+returns a `planHash`; it does not persist consent or a plan.
+
+Para una solicitud `blocked` anterior a Git y sin lanzamiento, añade `planHash`
+al JSON revisado y ejecuta `apply-page-archive --vault ROOT --request ABSOLUTE_JSON`
+con la CLI de la instalación seleccionada y autorización para archivar. Repetir
+la decisión finalizada consulta la misma Page. Ante una respuesta incierta,
+inspecciona la solicitud y el archivo antes de volver a actuar.
+`recover-page-archive` con la misma decisión permite finalizar desde un registro
+nativo `created`; las interrupciones anteriores al registro pueden devolver
+`PAGE_HISTORY_ARCHIVE_UNAVAILABLE`. No las trates como permiso para crear de nuevo.
+Retained `page-history-archive-*` entries beside the runtime block ordinary
+mutations, even after a runtime marker disappears or an archive claims completion.
+Preserve all evidence; never remove archives/markers/leases, edit internal state
+or submit a fresh ID to bypass admission. Unknown effects remain unknown.
+Read-only inspection is not recovery, risk acceptance or completion evidence.
+
+Use development `inspect-page-archive --vault ROOT --request-id ORIGINAL_ID`
+to observe an interrupted prototype archive without acquiring/recovering a lease,
+publishing a mailbox, migrating settings, probing Git or replaying creation.
+`status:"observed"` reports bounded byte/provenance checks with stage
+`prepared|retiring|retired|reservation-observed|continuation-observed`.
+`reservation-observed` is the exact effect-free native queued receipt under the
+retained marker after recorded retirement; it does not dispatch, transfer
+ownership or open admission. Never remove the marker to consume that receipt.
+A native continuation summary
+is recorded state only (`recordedCreated`), never verified effects.
+`inspection-required` (exit 2) preserves incomplete/unsafe/changed evidence;
+`no-archive` is only absence for this ID, never proof of idle installation.
+All results retain `effectsVerified:false`, `authorizesCreation:false` and
+`recoveryAvailable:false`. Hash integrity is not consent or semantic eligibility.
+This is not a locked snapshot/full inventory. Do not recover ownership or replay
+from an observation; the owner-preserving apply/recovery protocol is unfinished.
+
 ## New Page admission with copied history (1.7.36 candidate)
 
 Use the selected installation's `version` and `help` before acting. Candidate

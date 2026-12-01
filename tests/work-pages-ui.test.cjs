@@ -99,6 +99,26 @@ test('New Page history diagnostics are allowlisted and unknown exceptions do not
     assert.equal(h.host.settings.workPages,undefined);
   }
 });
+for(const boundary of ['ignore','worktree'])test(`New Page forwards current admission into the ${boundary} effect helper`,async()=>{
+  const h=harness();h.host.settings.worktreesEnabled=true;h.host.settings.worktreeNoticeDismissed=['repo-key'];
+  let blocked=false,checked=false;
+  h.host.assertPagePreparationCurrent=()=>{
+    if(blocked){checked=true;throw new realCreation.exports.PageHistoryError('PAGE_HISTORY_DEPENDENCY');}
+  };
+  if(boundary==='ignore')h.helper.prepareWorktreeIgnore=async(preparation,assertCurrent)=>{
+    blocked=true;assert.equal(typeof assertCurrent,'function');assertCurrent();h.effects.push('unsafe-ignore');return preparation;
+  };
+  else h.helper.createPageWorktree=async(preparation,id,branch,base,assertCurrent)=>{
+    blocked=true;assert.equal(typeof assertCurrent,'function');assertCurrent();h.effects.push('unsafe-worktree');
+  };
+  const modal=h.create();h.field(modal,'Name','input').change('Synthetic');
+  h.field(modal,'Environment','select').change('create');h.field(modal,'New branch','input').change('feat/synthetic');
+  await h.button(modal,'Create page').onclick();
+  assert.equal(checked,true);assert.equal(h.host.settings.workPages,undefined);
+  assert.equal(h.effects.includes('unsafe-ignore'),false);assert.equal(h.effects.includes('unsafe-worktree'),false);
+  assert.ok(h.effects.includes('release'));assert.ok(!h.effects.includes('select'));
+  assert.ok(modal.contentEl.all().some(e=>/Historical work has a referenced binding/.test(e.text)));
+});
 
 test('real New Page submission creates one independent worktree beside a missing uncertain archive and renders conflicts',async t=>{
   const {execFileSync}=require('node:child_process'),os=require('node:os');

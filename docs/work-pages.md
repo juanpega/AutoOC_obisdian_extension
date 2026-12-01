@@ -1,5 +1,34 @@
 # Páginas y worktrees: recorrido de desarrollo
 
+## Development archive safety boundary
+
+The owner-managed history review is read-only. The integrated Linux archive
+prototype does not yet provide a verified scoped continuation and restart
+recovery protocol: `apply-page-archive` and `recover-page-archive` refuse before
+effects with `PAGE_HISTORY_ARCHIVE_UNAVAILABLE`. This is not a supported way to
+unblock Page creation. The review's `applyAvailable:false` remains accurate.
+
+Retained `page-history-archive-*` evidence beside the runtime closes ordinary
+mutation admission even without `runtime/page-history-rotation`. Empty,
+malformed, linked and committed-looking archives are not a history-cleared flag.
+Keep originals, unknown outcomes and old receipts intact; never delete internal
+archives, markers or leases to resume work. Read-only catalog/receipt inspection
+remains possible. Candidate packaging and native acceptance remain outstanding.
+
+For an interrupted prototype transaction, the development CLI exposes
+`inspect-page-archive --vault ROOT --request-id ORIGINAL_ID`. It reads bounded
+archive bytes/provenance even when startup is blocked, without acquiring ownership,
+migrating settings or replaying effects. Prepared/retiring/retired and a recorded
+continuation are observations, not verified Git or registration success.
+`reservation-observed` specifically identifies an exact native queued receipt
+under the retained marker after recorded retirement. It is not executable work,
+ownership transfer or permission to remove either persistent admission barrier.
+Incomplete/unsafe/changed evidence returns `inspection-required` (exit 2).
+The command always returns `effectsVerified:false`, `authorizesCreation:false`
+and `recoveryAvailable:false`; a matching archive hash never opens admission.
+It is not a locked snapshot or full installation inventory. Preserve the archive,
+original receipt and lease; apply/recovery remain unavailable.
+
 Funcionalidad del candidato 1.7.22. Una página conserva el contexto de trabajo:
 carpeta, rama cuando es un worktree, objetivo, definiciones vinculadas e historial.
 Las definiciones de Tasks y WorkFlows siguen siendo compartidas.
@@ -38,6 +67,34 @@ paths, migrate foreign decisions or use `recover-page-request` as a bypass.
 Operational recovery, release and existing-folder admission retain strict checks.
 Windows tests, plugin/DOM mocks and ZIP integrity are not native Ubuntu/Obsidian
 acceptance; candidate validation must identify the exact tested artifact hashes.
+
+The unfinished development CLI now also offers read-only
+`inspect-page-history --vault ROOT --request-id ORIGINAL_REQUEST_ID`.
+It reports each bounded run's fixed check/reason separately from the original
+recorded refusal, without changing that receipt. Missing identity and mapping
+leave independence unproven; incomplete inventories are explicit. This reads
+persisted evidence, not live-owner activity, and never authorizes creation.
+Absent and inconsistent retained mappings have separate fixed reasons; neither
+can be repaired by this command. Catalog/runtime write remnants or detected
+catalog/receipt/history-evidence changes produce an explicitly incomplete
+observation, not permission to remove evidence or retry creation. The bounded
+evidence comparison also refuses unsafe files and excess inventory/bytes.
+Inspection beside a loaded owner does not acquire its lease, use its mutation
+mailbox or certify its activity; transient writes between observations can still
+escape detection.
+See the [diagnostic contract and delivery limits](../Docs/cli-page-creation.md#read-only-multi-run-diagnosis-unfinished-development-candidate).
+New Page assistance, reviewed archival and the linked same-vault continuation
+are not yet implemented; this inspection alone does not unblock creation.
+
+The unfinished development build also advertises `review-page-history --vault ROOT
+--request ABSOLUTE_JSON`, with `{requestId,selectedRunIds:[...]}`. Unlike persisted
+inspection, this read-only history review uses the actual loaded owner's exclusive
+mailbox/observation reservation, or the existing foreground owner when unloaded.
+It checks absent-definition evidence closure, source refusal, settings and detected
+local references/activity/resources. A `reviewed` response is an observation only:
+`authorizesCreation:false` and `applyAvailable:false` remain mandatory. There is
+still no supported archive/apply/continuation, GUI assistance or completed 1.7.37
+delivery. Do not delete history or replay creation based on its review hash.
 
 ### Retained foreign paths
 

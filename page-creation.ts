@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import * as path from "path";
 import {createHash, randomUUID} from "crypto";
 import type {ExecutionLease} from "./execution-lease";
@@ -90,7 +91,9 @@ function fileFor(runtime:string,id:string,create=false):string {
   return path.join(directory(runtime,create),hash(id)+".json");
 }
 function readRecord(file:string):PageCreationRecord {
-  const value=readJSON(file);
+  return validateRecord(readJSON(file));
+}
+function validateRecord(value:any):PageCreationRecord {
   if(value?.schemaVersion!==1 || !validPageCreationRequest(value.request) || value.requestId!==value.request.requestId ||
       value.requestHash!==hash(JSON.stringify(normalize(value.request))) || !/^[a-f0-9-]{36}$/.test(value.pageId) ||
       !/^[a-f0-9-]{36}$/.test(value.owner) || !Array.isArray(value.waitForRuns) || value.waitForRuns.some((id:any)=>!text(id,256) || !/^[a-f0-9-]+$/.test(id)) ||
@@ -123,6 +126,12 @@ function normalize(value:PageCreationRequest):PageCreationRequest {
     directory:value.directory,allowGitignoreUpdate:value.allowGitignoreUpdate===true,
     launch:value.launch ? {workflowId:value.launch.workflowId,taskId:value.launch.taskId} : undefined};
 }
+export function queuedPageReceipt(value:PageCreationRequest,owner:string,waitForRuns:string[],pageId:string=randomUUID()):PageCreationRecord {
+  if(!validPageCreationRequest(value))throw new Error("Invalid page creation request");
+  const request=normalize(value);
+  return {schemaVersion:1,requestId:request.requestId,requestHash:hash(JSON.stringify(request)),pageId,owner,
+    request,stage:"queued",createdAt:new Date().toISOString(),waitForRuns};
+}
 function summary(record:PageCreationRecord):PageCreationResult {
   return {requestId:record.requestId,pageId:record.pageId,status:record.stage,created:record.registered===true,
     requirementId:record.request.requirementId,directory:record.page?.directory,branch:record.page?.branch,baseCommit:record.page?.baseCommit,
@@ -135,12 +144,14 @@ export function readPageRecoveryRequest(runtime:string,id:string):PageCreationRe
   return readRecord(fileFor(runtime,id)).request;
 }
 export interface PageCreationHost {
+  continuationPermit?:(pageId:string)=>import("./page-archive-permit").ArchivePagePermit|undefined;
   lease:ExecutionLease; location:InstalledWorkflowLocation;
   /** Synchronous admission: false means wait, never bypass a live writer. */
   busy():boolean;
   assertOpen():void;
   activeRuns():string[];
   reserve(scope?:PagePreparationScope):()=>void;
+  assertPreparationCurrent(scope:PagePreparationScope):void;
   catalog():Promise<any>;
   register(page:WorkPage):Promise<void>;
   launch(request:NonNullable<PageCreationRequest["launch"]>,pageId:string,signal:AbortSignal,progress:(state:RunCheckpoint)=>Promise<void>):Promise<RunCheckpoint>;
@@ -154,8 +165,104 @@ export function createPageCreationService(host:PageCreationHost) {
   let active:Promise<void>|undefined,activeFile:string|undefined,closed=false;
   const controller=new AbortController();
   const assertOpen=()=>{if(closed)throw new Error("Page creation host is closed");host.assertOpen();host.lease.assertOwned();};
-  const save=async(file:string,record:PageCreationRecord)=>{host.lease.assertOwned();directory(host.lease.directory);await atomicSettingsWrite(file,record);};
-  async function submit(value:PageCreationRequest,recover=false):Promise<PageCreationResult> {
+  const assertMutation=(record?:Pick<PageCreationRecord,"requestId"|"pageId">)=>{
+    host.lease.assertOwned();
+    const permit=record&&host.continuationPermit?.(record.pageId);
+    if(permit&&permit.requestId!==record!.requestId)throw new Error("Continuation request changed");
+    assertNoPageHistoryRotation(host.lease.directory,permit);
+  };
+  const save=async(file:string,record:PageCreationRecord)=>{
+    assertMutation(record);directory(host.lease.directory);
+    await atomicSettingsWrite(file,record,fs.promises,async()=>assertMutation(record));
+  };
+  /**
+   * Internal receipt-only handoff. The archive service must retain its actual
+   * owner observation and catalog transaction in current(). This does not grant
+   * archive eligibility, transfer ownership or add executable work to pending.
+   * Both persistent barriers deliberately remain in place after acceptance.
+   */
+  async function acceptArchiveReservation(sourceId:string,value:PageCreationRequest,pageId:string,markerHash:string,current:()=>void):Promise<PageCreationResult> {
+    assertOpen();
+    if(!requestId.test(sourceId)||!validPageCreationRequest(value)||value.requestId!=="continue-"+hash(sourceId)||
+        !/^[a-f0-9]{64}$/.test(markerHash))throw new Error("Invalid archive reservation identity");
+    const root=host.lease.directory,marker=path.join(root,"page-history-rotation"),file=fileFor(root,value.requestId);
+    const sourceFile=fileFor(root,sourceId);
+    const signature=(s:fs.BigIntStats)=>[s.dev,s.ino,s.mode,s.nlink,s.size,s.mtimeNs,s.ctimeNs].map(String).join(":");
+    const read=(target:string)=>{
+      directory(root);
+      if(physicalPath(root)!==root)throw new Error("Unsafe archive reservation directory");
+      const before=fs.lstatSync(target,{bigint:true});
+      if(!before.isFile()||before.isSymbolicLink()||before.nlink!==BigInt(1)||before.size>BigInt(200000))throw new Error("Unsafe archive reservation file");
+      const fd=fs.openSync(target,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+      try{
+        if(signature(fs.fstatSync(fd,{bigint:true}))!==signature(before))throw new Error("Archive reservation changed");
+        const bytes=fs.readFileSync(fd);
+        if(BigInt(bytes.length)!==before.size||signature(fs.fstatSync(fd,{bigint:true}))!==signature(before)||
+            signature(fs.lstatSync(target,{bigint:true}))!==signature(before))throw new Error("Archive reservation changed");
+        return bytes.toString("utf8");
+      }finally{fs.closeSync(fd);}
+    };
+    const parse=(text:string)=>{try{return validateRecord(JSON.parse(text));}catch{throw new Error("Invalid archive reservation record");}};
+    const exists=(target:string)=>{try{fs.lstatSync(target);return true;}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return false;throw error;}};
+    return catalogTransaction(file,async()=>{
+      assertOpen();current();
+      const markerText=read(marker),sourceText=read(sourceFile),record=parse(markerText),source=parse(sourceText);
+      const expected=queuedPageReceipt(value,host.lease.token,[],pageId);expected.createdAt=record.createdAt;
+      if(hash(markerText)!==markerHash||JSON.stringify(record)!==JSON.stringify(expected)||!Number.isFinite(Date.parse(record.createdAt))||
+          source.requestId!==sourceId||source.stage!=="blocked"||source.request.mode!=="create"||source.request.launch||
+          source.page||source.registered||source.preparedEnvironment||source.launchRunId||source.launchPhase||source.registrationOnly||source.recoveryHistory||
+          record.requestHash!==queuedPageReceipt({...source.request,requestId:value.requestId},host.lease.token,[],pageId).requestHash||
+          value.launch)throw new Error("Archive reservation does not match the retained source");
+      const check=()=>{
+        assertOpen();current();
+        if(!host.busy()||host.activeRuns().length||pending.size||activeFile||read(marker)!==markerText||read(sourceFile)!==sourceText)
+          throw new Error("Archive reservation is not exclusive or changed");
+      };
+      check();
+      const entries=fs.opendirSync(directory(root));
+      try{
+        let count=0;
+        for(let entry=entries.readSync();entry;entry=entries.readSync())if(++count>512)throw new Error("Archive reservation inventory exceeds its limit");
+      }finally{entries.closeSync();}
+      const records=readPageCreationRecords(root);
+      if(records.some(r=>r.requestId!==value.requestId&&["queued","preparing","environment","created","launching","needs-review"].includes(r.stage)))
+        throw new Error("Other Page work requires inspection before archive acceptance");
+      if(exists(file)){
+        if(JSON.stringify(parse(read(file)))!==JSON.stringify(expected))throw new Error("Existing archive reservation conflicts");
+      }else{
+        await atomicSettingsWrite(file,expected,fs.promises,async()=>{
+          check();if(exists(file))throw new Error("Archive reservation appeared before publication");
+        });
+      }
+      // POSIX directory durability is required by the Linux archive route.
+      // Windows file persistence is not a validated power-loss archive protocol.
+      if(process.platform!=="win32"){
+        const fd=fs.openSync(directory(root),"r");try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      }
+      check();
+      if(JSON.stringify(parse(read(file)))!==JSON.stringify(expected))throw new Error("Native archive reservation changed after publication");
+      return summary(expected);
+    });
+  }
+  /** Adopt existing affirmative queued evidence only; never submit or replay intent. */
+  async function adoptAccepted(value:PageCreationRequest,pageId:string,current:()=>void):Promise<void> {
+    assertOpen();
+    if(!validPageCreationRequest(value))throw new Error("Invalid accepted continuation");
+    const file=fileFor(host.lease.directory,value.requestId);
+    await catalogTransaction(file,async()=>{
+      assertOpen();current();
+      const record=readRecord(file),permit=host.continuationPermit?.(pageId);
+      if(!permit||permit.requestId!==value.requestId||record.pageId!==pageId||
+          record.requestHash!==hash(JSON.stringify(normalize(value)))||record.owner!==host.lease.token||
+          record.stage!=="queued"||record.registered||record.preparedEnvironment||record.page||
+          record.launchRunId||record.launchPhase||record.registrationOnly||record.recoveryHistory||
+          record.waitForRuns.length||record.request.launch||!host.busy()||host.activeRuns().length||
+          pending.size||activeFile)throw new Error("No exclusive matching queued acceptance");
+      assertMutation(record);current();pending.add(file);
+    });
+  }
+  async function submit(value:PageCreationRequest,recover=false,expectedPageId?:string):Promise<PageCreationResult> {
+    assertMutation();
     assertOpen();if(!validPageCreationRequest(value))throw new Error("Invalid page creation request");
     const request=normalize(value),requestHash=hash(JSON.stringify(request));
     const file=fileFor(host.lease.directory,request.requestId,true);
@@ -165,9 +272,11 @@ export function createPageCreationService(host:PageCreationHost) {
       return summary(current);
     }
     return catalogTransaction(file,async()=>{
+      assertMutation();
       assertOpen();
       if(fs.existsSync(file)){
         const previous=readRecord(file);
+        if(expectedPageId&&previous.pageId!==expectedPageId)throw new Error("Continuation identity changed");
         if(previous.requestHash!==requestHash)throw new Error("Page request ID already used with different parameters");
         if(recover){
           if(previous.registered && ["created","completed"].includes(previous.stage))return summary(previous);
@@ -185,16 +294,16 @@ export function createPageCreationService(host:PageCreationHost) {
         }
         return summary(previous);
       }
-      if(recover)throw new Error("No reserved page request exists to recover");
+      if(recover||expectedPageId)throw new Error("No reserved page request exists to recover");
       const waitForRuns=host.activeRuns();
       for(const id of waitForRuns)readExecutionCheckpoint(host.lease.directory,id);
-      const record:PageCreationRecord={schemaVersion:1,requestId:request.requestId,requestHash,pageId:randomUUID(),owner:host.lease.token,
-        request,stage:"queued",createdAt:new Date().toISOString(),waitForRuns};
+      const record=queuedPageReceipt(request,host.lease.token,waitForRuns);
       await save(file,record);pending.add(file);return summary(record);
     });
   }
   async function perform(file:string) {
     const record=readRecord(file),request=record.request;
+    assertMutation(record);
     if(record.owner!==host.lease.token)throw new Error("Page request belongs to another owner");
     for(const id of record.waitForRuns){
       const parent=readExecutionCheckpoint(host.lease.directory,id);
@@ -208,6 +317,8 @@ export function createPageCreationService(host:PageCreationHost) {
       const scope:PagePreparationScope=preparedScope ? {directory:path.join(preparedScope.directory,record.pageId),repository:preparedScope.repository,branch:request.branch,creating:!record.registrationOnly,pageId:record.pageId} : {directory:request.directory!,pageId:record.pageId};
       assertOpen();release=host.reserve(scope);
       let config=await host.catalog();validateWorkPages(config);
+      const assertCurrent=()=>{assertMutation(record);assertOpen();host.assertPreparationCurrent(scope);};
+      assertCurrent();
       assertPagePreparationTerminals(config,scope);
       assertPageDirectoryAvailable(config,scope.directory,record.pageId);
       if(request.mode!=="folder" && config.worktreesEnabled!==true)throw new PageCreationError("WORKTREES_DISABLED");
@@ -248,9 +359,9 @@ export function createPageCreationService(host:PageCreationHost) {
           // The intent precedes the first effect. A crash here never authorizes replay of Git.
           record.preparedEnvironment={kind:"worktree",directory:path.join(preparation.directory,record.pageId),repository:preparation.repository,branch:request.branch!,baseCommit:base};
           record.stage="preparing";await save(file,record);assertOpen();
-          if(!preparation.excluded)preparation=await prepareWorktreeIgnore(preparation);
+          if(!preparation.excluded)preparation=await prepareWorktreeIgnore(preparation,assertCurrent);
           assertPageDirectoryAvailable(config,path.join(preparation.directory,record.pageId),record.pageId);
-          environment=await createPageWorktree(preparation,record.pageId,request.branch!,base);
+          environment=await createPageWorktree(preparation,record.pageId,request.branch!,base,assertCurrent);
         } else {
           environment=await describePageFolder(request.directory!,request.mode==="link");
           record.stage="preparing";await save(file,record);
@@ -264,6 +375,9 @@ export function createPageCreationService(host:PageCreationHost) {
       if(record.stage==="environment"){
         assertPageDirectoryAvailable(config,record.page!.directory,record.pageId);
         assertOpen();await verifyWorkPageEnvironment(record.page!);
+        // Environment verification yields for Git probes. A claim or owner change
+        // during those probes must stop requirement publication as well as Git.
+        assertCurrent();
         if(request.requirementText!==undefined){
           const relative=".autooc/requirement.md",folder=path.join(record.page!.directory,".autooc"),target=path.join(record.page!.directory,relative);
           if(!fs.existsSync(folder))fs.mkdirSync(folder);
@@ -277,6 +391,7 @@ export function createPageCreationService(host:PageCreationHost) {
           await save(file,record);
         }
         await verifyWorkPageEnvironment(record.page!);
+        assertCurrent();
         await host.register(record.page!);
         record.registered=true;record.stage="created";record.errorCode=undefined;record.diagnostic=undefined;record.errorMessage=undefined;await save(file,record);
       }
@@ -315,7 +430,7 @@ export function createPageCreationService(host:PageCreationHost) {
   }
   let failure:unknown;
   async function checkedPoll(){if(failure)throw failure;await poll();if(active)void active.catch(error=>{failure=error;});}
-  return {submit,poll:checkedPoll,get hasPendingWork(){return !!active || !!failure;},
+  return {submit,acceptArchiveReservation,adoptAccepted,poll:checkedPoll,get hasPendingWork(){return !!active || !!failure;},
     close(){closed=true;controller.abort();},async drain(){await active;if(failure)throw failure;},
     async flush(){while(!closed && pending.size && !host.busy()){await checkedPoll();await active;if(failure)throw failure;}}
   };
@@ -323,6 +438,11 @@ export function createPageCreationService(host:PageCreationHost) {
 class PageCreationError extends Error {constructor(readonly code:string){super(code);}}
 
 export const pageCreationHelp = {
+  archiveReturn:"Linux foreground, already registered Page only: prepare-page-return --vault ROOT --request-id ORIGINAL --plan-sha256 HASH verifies the reviewed append and Git identity, then returns sealHash. finalize-page-archive --vault ROOT --request-id ORIGINAL --seal-sha256 HASH commits or inspects that exact completion. Neither command creates a Page, launches a task, or recovers a dead lease.",
+  archiveInspection:"inspect-page-archive --vault ROOT --request-id ORIGINAL_ID. Read-only bounded byte/provenance observation, available with blocked startup or retained ownership. Reports prepared/retiring/retired/reservation-observed/continuation-observed. reservation-observed is only an exact queued native receipt under the retained marker, not dispatch authority. Never verifies Git/registration effects or grants recovery authority. inspection-required (exit 2) preserves incomplete, unsafe or changing evidence. No lease acquisition, migration, mailbox or replay.",
+  archive:"Linux: plan-page-archive --vault ROOT --request FILE ({requestId,selectedRunIds,reviewHash}); add planHash and use apply-page-archive with the same arguments to archive reviewed history and continue once. Repeating a finalized decision observes the same Page. After an uncertain response inspect-page-archive first; recover-page-archive can finalize a registered continuation. Earlier stages may return PAGE_HISTORY_ARCHIVE_UNAVAILABLE; preserve the archive and do not resubmit or remove markers.",
+  historyReview:"review-page-history --vault <absolute path> --request <absolute JSON>. JSON: {requestId,selectedRunIds:[runId,...]}. Read-only review under the actual loaded or foreground owner; binds absent-definition closure, original pre-Git refusal and settings. applyAvailable:false: no archive, continuation or creation is implemented by this command; unknown effects stay unknown.",
+  history:"inspect-page-history --vault <absolute path> --request-id <original ID>. Read-only persisted-state assessment of all bounded runs, separate from the original receipt. complete:false means proof or inventory is unavailable. Never authorizes archival, creation or bypass; no current-owner activity proof is claimed.",
   recover:"recover-page-request --vault <absolute path> --request-id <original request ID>. Explicitly verify and register an existing worktree using its reserved pageId. Preserves request/history, never creates Git resources or launches work. Requires pageCreationRecovery:1 on the loaded owner.",
   create:"create-page --vault <absolute path> --request <absolute JSON file>",
   inspect:"inspect-page-request --vault <absolute path> --request-id <stable ID>",

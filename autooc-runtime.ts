@@ -25,7 +25,9 @@ export type { RunCheckpoint } from "./execution-journal";
 
 export { executionCoordinator, validateConcurrency } from "./execution-coordinator";
 export { createPageCreationService, inspectPageCreation, readPageCreationRequest } from "./page-creation";
-export { createStandalonePage, runStandaloneWorkflowWithPages } from "./standalone-pages";
+export {inspectPageHistory} from "./page-history-inspection";
+export {inspectPageHistoryArchive} from "./page-history-archive-inspection";
+export { createStandalonePage, runStandaloneWorkflowWithPages,reviewStandalonePageHistory } from "./standalone-pages";
 export type { ConcurrencyPolicy } from "./execution-coordinator";
 
 // Private terminal host entry point; importing the runtime never starts a host.

@@ -96,6 +96,7 @@ function createPlugin(task) {
     defaultCodexReasoningEffort: "medium",
   };
   plugin.app = { vault: { adapter: { basePath: "C:\\vault" } } };
+  require('./helpers/unit-execution-location.cjs')(plugin);
   plugin.runningProcesses = new Map();
   plugin.runningCodexClients = new Map();
   plugin.isTaskActive = () => false;

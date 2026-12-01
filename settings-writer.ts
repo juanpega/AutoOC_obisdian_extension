@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import * as path from "path";
 import { createHash, randomUUID } from "crypto";
 import { StringDecoder } from "string_decoder";
@@ -62,7 +63,8 @@ export function settingsWriteLockToken(file: string): string {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.size>16384) throw new Error('Unsafe settings write lock');
   return parseSettingsWriteLock(fs.readFileSync(file,'utf8')).token;
 }
-export function assertNoSettingsRecovery(directory: string): void {
+export function assertNoSettingsRecovery(directory: string,permit?:import("./page-archive-permit").ArchivePagePermit): void {
+  assertNoPageHistoryRotation(path.join(directory,"runtime"),permit);
   try {fs.lstatSync(path.join(directory,'runtime','lease-recovery.lock'));}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   throw new Error('Settings recovery guard requires reconciliation');
@@ -240,7 +242,7 @@ export class SettingsWriter {
     return tracked;
   }
 
-  save(file: string, snapshot: () => unknown, validate?: () => void, timing?:TimingContext): Promise<void> {
+  save(file: string, snapshot: () => unknown, validate?: () => void, timing?:TimingContext,permit?:import("./page-archive-permit").ArchivePagePermit): Promise<void> {
     const queued=startPhaseTiming("settingsQueue",undefined,timing);
     let saved: (()=>void)|undefined;
     this.pending++;
@@ -248,9 +250,9 @@ export class SettingsWriter {
       queued();saved=startPhaseTiming("settingsSave",undefined,timing);
       file = path.resolve(file);
       await fs.promises.mkdir(path.dirname(file), {recursive:true});
-      assertNoSettingsRecovery(path.dirname(file));
+      assertNoSettingsRecovery(path.dirname(file),permit);
       const processStart = await ownProcessStart();
-      assertNoSettingsRecovery(path.dirname(file));
+      assertNoSettingsRecovery(path.dirname(file),permit);
       const lock = file + ".write-lock";
       const token = randomUUID();
       // Never steal a stale lock: a dead writer needs explicit recovery.
@@ -270,7 +272,7 @@ export class SettingsWriter {
         await new Promise<void>((resolve, reject) => fs.fsync(descriptor, error => error ? reject(error) : resolve()));
       } finally { fs.closeSync(descriptor); }
       try {
-        assertNoSettingsRecovery(path.dirname(file));
+        assertNoSettingsRecovery(path.dirname(file),permit);
         const observed = this.observed.get(file), currentHash = await settingsFingerprint(file);
         if (!observed || observed.textHash !== currentHash) {
           const current = await readSettingsTextAsync(file);
@@ -281,8 +283,17 @@ export class SettingsWriter {
           }
         }
         validate?.();
+        // Freeze the scoped value before any intent I/O can yield to an editor.
+        // Checking a live object and capturing it later would widen this grant.
+        const proposed=permit?captureJsonStructure(snapshot()):undefined;
+        let validateScoped:(()=>void)|undefined;
+        if(permit){
+          const {assertArchivePageRegistration}=await import("./page-archive-permit");
+          validateScoped=()=>assertArchivePageRegistration(permit,file,this.cached.get(file),cloneCapturedJson(proposed!));
+          validateScoped();
+        }
         intent=await beginSettingsWriteIntent(file,token,currentHash);
-        const captured = captureJsonStructure(snapshot());
+        const captured = proposed??captureJsonStructure(snapshot());
         // Async preparation opens a window for an external non-cooperating
         // editor or lock replacement. Verify both before replacing any bytes.
         if (fs.lstatSync(lock).isSymbolicLink() || fs.readFileSync(lock,"utf8") !== lockText) {
@@ -296,7 +307,8 @@ export class SettingsWriter {
           if (await settingsFingerprint(file) !== currentHash) {
             throw new Error("AutoOC configuration changed during replacement; reload before saving");
           }
-          assertNoSettingsRecovery(path.dirname(file));
+          assertNoSettingsRecovery(path.dirname(file),permit);
+          validateScoped?.();
           if (fs.lstatSync(lock).isSymbolicLink() || fs.readFileSync(lock,"utf8") !== lockText) {
             throw new Error("Settings write lock ownership changed");
           }

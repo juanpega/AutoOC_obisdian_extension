@@ -104,6 +104,7 @@ test('built plugin executes Code tasks and workflow steps through the same contr
     Plugin=require('../main.js').default;
   } finally {Module._load=load;}
   const p=new Plugin();p.app={vault:{adapter:{basePath:process.cwd()}}};p.saveSettings=async()=>{};
+  require('./helpers/unit-execution-location.cjs')(p);
   const task={id:'fixture',name:'Fixture',code:'output = "result";',scheduleType:'once'};
   p.settings={tasks:[task],logsEnabled:false};
   let exit;await p.runCodeTask(task,async(_,code)=>{exit=code;});
@@ -218,6 +219,7 @@ test('Code task adapter matches plugin output, logging, aliases, failures and em
   ]) {
     const task={id:'code-task',name:'fixture',taskKind:'code',scheduleType:'once',...definition};
     const plugin=new Plugin();plugin.app={vault:{adapter:{basePath:process.cwd()}}};
+    require('./helpers/unit-execution-location.cjs')(plugin);
     plugin.saveSettings=async()=>{};plugin.settings={tasks:[{...task}],logsEnabled:false};
     let exit;await plugin.runCodeTask(task,async(_,code)=>{exit=code;});
     const result=await adapter.execute(task,'not JavaScript: incoming model prompt');

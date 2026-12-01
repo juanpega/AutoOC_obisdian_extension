@@ -242,6 +242,10 @@ class NewPageModal extends Modal {
         const scope=mode === "create" ? await inspectWorktreePreparation(directory) : undefined;
         const admission:PagePreparationScope=scope ? {directory:path.join(scope.directory,id),repository:scope.repository,branch,creating:true,pageId:id} : {directory,pageId:id};
         release = host.reservePagePreparation(admission);
+        const assertCurrent=()=>{
+          if(this.closed || host.isLifecycleStopped())throw new Error("AutoOC closed during preparation.");
+          host.assertPagePreparationCurrent(admission);
+        };
         assertPageDirectoryAvailable(host.settings,scope ? path.join(scope.directory,id) : directory);
         if (!name.trim()) throw new Error("Enter a page name.");
         if (mode !== "folder" && host.settings.worktreesEnabled !== true) throw new Error("Enable worktrees in Settings first.");
@@ -252,10 +256,10 @@ class NewPageModal extends Modal {
           const remember = savedPreference ? true : await new Promise<boolean|undefined>(resolve => new PreparationModal(this.app,preparation,resolve).open());
           if (remember === undefined || this.closed || host.isLifecycleStopped()) return;
           await assertPageBranchAvailable(host.settings,preparation.repository,branch);
-          preparation = await prepareWorktreeIgnore(preparation); preparedIgnore = true;
+          preparation = await prepareWorktreeIgnore(preparation,assertCurrent); preparedIgnore = true;
           if (remember && !savedPreference) await saveField(host,"worktreeNoticeDismissed",[...(host.settings.worktreeNoticeDismissed || []),preparation.preferenceKey]);
           assertPageDirectoryAvailable(host.settings,path.join(preparation.directory,id));
-          environment = await createPageWorktree(preparation,id,branch,base); createdDirectory = environment.directory;
+          environment = await createPageWorktree(preparation,id,branch,base,assertCurrent); createdDirectory = environment.directory;
         } else environment = await describePageFolder(directory,mode === "link");
         if (host.isLifecycleStopped()) throw new Error("AutoOC closed during preparation.");
         const page: WorkPage = {id,name:name.trim(),objective,...environment,workflowIds:[],taskIds:[]};

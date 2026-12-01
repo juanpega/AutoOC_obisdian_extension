@@ -273,9 +273,13 @@ export async function inspectWorktreePreparation(project: string): Promise<Workt
 }
 
 /** Only after acceptance, or under that project's saved preparation preference. */
-export async function prepareWorktreeIgnore(observed: WorktreePreparation): Promise<WorktreePreparation> {
+export async function prepareWorktreeIgnore(observed: WorktreePreparation, assertAdmission?:()=>void): Promise<WorktreePreparation> {
+  assertAdmission?.();
   return catalogTransaction(observed.ignoreFile, async () => {
     const current = await inspectWorktreePreparation(observed.repository);
+    // Git probes yield. A reservation checked by the caller before entering this
+    // helper is not proof that the owner/barrier still permits the next effect.
+    assertAdmission?.();
     if (current.preferenceKey !== observed.preferenceKey) throw new Error("Worktree location changed; review it again");
     if (current.excluded) return current;
     const exists = fs.existsSync(current.ignoreFile);
@@ -284,11 +288,13 @@ export async function prepareWorktreeIgnore(observed: WorktreePreparation): Prom
     const addition = (before.length && !text.endsWith("\n") ? newline : "") + WORKTREE_IGNORE + newline;
     const temporary = current.ignoreFile + ".autooc-" + randomUUID() + ".tmp";
     const bytes = Buffer.concat([before, Buffer.from(addition, "utf8")]);
+    assertAdmission?.();
     fs.writeFileSync(temporary, bytes, { flag: "wx", mode: exists ? fs.statSync(current.ignoreFile).mode : 0o600 });
     regularPath(current.repository, ".gitignore");
     if (exists !== fs.existsSync(current.ignoreFile) || exists && !fs.readFileSync(current.ignoreFile).equals(before)) {
       throw new Error(".gitignore changed during preparation; original edits and the prepared temporary file were preserved. Review and retry.");
     }
+    assertAdmission?.();
     if (exists) fs.renameSync(temporary, current.ignoreFile);
     else { fs.writeFileSync(current.ignoreFile, bytes, { flag: "wx", mode: 0o600 }); fs.unlinkSync(temporary); }
     const verified = await inspectWorktreePreparation(current.repository);
@@ -296,17 +302,20 @@ export async function prepareWorktreeIgnore(observed: WorktreePreparation): Prom
     return verified;
   });
 }
-export async function createPageWorktree(prepared: WorktreePreparation, pageId: string, branch: string, base: string): Promise<Pick<WorkPage, "directory" | "repository" | "branch" | "baseCommit" | "kind">> {
+export async function createPageWorktree(prepared: WorktreePreparation, pageId: string, branch: string, base: string, assertAdmission?:()=>void): Promise<Pick<WorkPage, "directory" | "repository" | "branch" | "baseCommit" | "kind">> {
+  assertAdmission?.();
   if (!/^[a-zA-Z0-9-]{1,80}$/.test(pageId) || !branch.trim() || !base.trim()) throw new Error("A page ID, branch and base are required");
   return catalogTransaction(path.join(prepared.repository, ".autooc-worktree-preparation"), async () => {
     const verified = await inspectWorktreePreparation(prepared.repository);
     if (!verified.excluded || verified.preferenceKey !== prepared.preferenceKey) throw new Error("Prepare the worktree location first");
     await gitIn(verified.repository, ["check-ref-format", "--branch", branch]);
     const baseCommit = await gitIn(verified.repository, ["rev-parse", "--verify", "--end-of-options", base + "^{commit}"]);
+    assertAdmission?.();
     regularPath(verified.repository, WORKTREE_FOLDER);
     fs.mkdirSync(verified.directory, { recursive: true });
     const directory = path.join(verified.directory, pageId);
     if (fs.existsSync(directory)) throw new Error("Page folder already exists; link it instead");
+    assertAdmission?.();
     await gitIn(verified.repository, ["worktree", "add", "-b", branch, "--", directory, baseCommit]);
     return { kind: "worktree", directory: physicalPath(directory), repository: verified.repository, branch, baseCommit };
   });

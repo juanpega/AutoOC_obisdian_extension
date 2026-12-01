@@ -1,4 +1,5 @@
 import {applyTaskEdit,type TaskEditCommand} from "./task-edit";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import {resolveLoadedHistoryRetention} from "./execution-history";
 import {inspectExecutionHistory,deleteExecutionHistory,type HistoryCleanupResult} from "./execution-history-cleanup";
 import { AreaDashboard, createAreaDashboardState, dashboardItems, workPageDashboardItems, type PageRunProgress, type DashboardItem } from "./dashboard-areas";
@@ -80,6 +81,10 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import {createPageCreationService} from "./page-creation";
+import {inspectPageHistorySource} from "./page-history-source";
+import {reviewPageHistory,type PageHistoryReviewRequest} from "./page-history-review";
+import {archivePageHistoryCommand} from "./page-history-archive";
+import type {ArchivePagePermit} from "./page-archive-permit";
 import {registerWorkPage, assertPagePreparationTerminals, type PagePreparationScope} from "./work-pages";
 import * as http from "http";
 import {
@@ -1663,6 +1668,61 @@ export default class AutoOCPlugin extends Plugin {
     if (claim) await this.releasePageTerminal(claim.id);
   }
   private pagePreparation = false;
+  private pageHistoryObservation?:symbol;
+  /**
+   * Internal prerequisite for a future reviewed history plan, not archive/admission
+   * authority. Does not start execution effects or alter the observation proof.
+   * Persisted evidence, dependencies and resources still need a separate inventory.
+   */
+  private reservePageHistoryObservation():{assertCurrent:()=>void;release:()=>void} {
+    const lease=this.pluginExecutionLease,token=Symbol();
+    const settings=captureJsonStructure(this.settings);
+    const assertHost=(reserved:boolean)=>{
+      this.assertLifecycleOpen();
+      if(!lease || this.pluginExecutionLease!==lease)throw new Error("Page history observation requires the current owner");
+      lease.assertOwned();
+      if(!matchesJsonStructure(this.settings,settings))throw new Error("Page history observation settings changed; repeat review");
+      if(this.pagePreparation!==reserved || (reserved ? this.pageHistoryObservation!==token : !!this.pageHistoryObservation) ||
+          this.startupPending || this.settingsPublicationState!=="ready" || this.settingsWriter.hasPendingWrites ||
+          this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending ||
+          this.sharedWorkflowExecutions.size || this.sharedWorkflowExecution || this.sharedCompletions.size ||
+          this.definitionStarts.size || this.runningProcesses.size || this.runningCodexClients.size ||
+          this.legacyAttempts.size || this.workflowDelayControllers.size || this.pageTerminalOpening.size ||
+          this.pageBlockingSessions().length)
+        throw new Error("Page history observation requires an idle owner without local reservations or terminals");
+    };
+    assertHost(false);
+    const observation=executionCoordinator(lease!).reserveHistoryObservation();
+    this.pageHistoryObservation=token;this.pagePreparation=true;
+    return {
+      assertCurrent:()=>{assertHost(true);observation.assertCurrent();},
+      // In-memory cleanup only; an old handle cannot release a later observation.
+      release:()=>{
+        if(this.pageHistoryObservation===token){this.pageHistoryObservation=undefined;this.pagePreparation=false;}
+        observation.release();
+      },
+    };
+  }
+  /** Internal source prerequisite only; a verified refusal is not archival eligibility. */
+  private async inspectPageHistorySourceUnderOwner(requestId:string) {
+    const observation=this.reservePageHistoryObservation();
+    try {
+      const location=this.selectedExecutionLocation();
+      const result=await inspectPageHistorySource(location.vault,requestId,{
+        installationDirectory:location.installationDirectory,assertCurrent:observation.assertCurrent,
+      });
+      observation.assertCurrent();
+      return result;
+    } finally {observation.release();}
+  }
+  private async reviewPageHistoryUnderOwner(request:PageHistoryReviewRequest) {
+    const observation=this.reservePageHistoryObservation();
+    try {
+      const location=this.selectedExecutionLocation();
+      return await reviewPageHistory({vault:location.vault,installationDirectory:location.installationDirectory,
+        settings:this.settings,ownerToken:this.pluginExecutionLease!.token,assertCurrent:observation.assertCurrent},request);
+    } finally {observation.release();}
+  }
   private pageReviewListeners = new Set<()=>void>();
   subscribePageReview(listener:()=>void):()=>void {
     const stamp=()=>JSON.stringify([this.settings.workPages,this.settings.pageTerminalClaims,
@@ -1692,10 +1752,10 @@ export default class AutoOCPlugin extends Plugin {
         this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size) throw new Error("Wait for active work before changing page configuration.");
     assertIdleCatalog(this.settings, assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory));
   }
-  reservePagePreparation(scope?:PagePreparationScope):()=>void {
+  reservePagePreparation(scope?:PagePreparationScope,permit?:ArchivePagePermit):()=>void {
     if(!scope)this.assertPagesEditable();
     else {
-      this.assertLifecycleOpen();this.beginExecutionEffects();
+      this.assertLifecycleOpen();this.beginExecutionEffects(permit);
       if(!this.pluginExecutionLease)throw new Error("This AutoOC instance must own execution before preparing pages.");
       this.pluginExecutionLease.assertOwned();
       if(this.updateInProgress || this.bulkCatalogMutationInProgress || this.sharedWorkflowExecutions.size || this.definitionStarts?.size ||
@@ -1705,18 +1765,18 @@ export default class AutoOCPlugin extends Plugin {
     if(scope) {
       const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
       assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
-      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault});
+      assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault},permit);
     } else if (this.pageBlockingSessions().length) throw new Error("Confirm existing terminals have ended before preparing a worktree.");
     this.pagePreparation = true;
     return () => {this.pagePreparation = false;};
   }
 
-  assertPagePreparationCurrent(scope:PagePreparationScope):void {
+  assertPagePreparationCurrent(scope:PagePreparationScope,permit?:ArchivePagePermit):void {
     this.assertLifecycleOpen();this.pluginExecutionLease!.assertOwned();
     if(!this.pagePreparation)throw new Error("Page preparation reservation is missing");
     const claims=[...(this.settings.pageTerminalClaims || []),...this.pageBlockingSessions().filter(row=>!row.claimId).map(row=>({id:row.id,pageId:row.pageId,directory:row.directory,createdAt:row.createdAt || ""}))];
     assertPagePreparationTerminals({...this.settings,pageTerminalClaims:claims},scope);
-    assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault});
+    assertPageCreationIdle(this.selectedExecutionLocation().runtimeDirectory,this.settings,{...scope,vault:this.selectedExecutionLocation().vault},permit);
   }
 
   private reservePageFinish(pageId:string):()=>void {
@@ -2357,6 +2417,7 @@ export default class AutoOCPlugin extends Plugin {
     const journalHash=await hashTextCooperatively(snapshot);
     this.assertLifecycleOpen();
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     const file = this.observationProofPath(lease.token);
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
@@ -2373,11 +2434,14 @@ export default class AutoOCPlugin extends Plugin {
     this.observationProof = file;
   }
 
-  private beginExecutionEffects(): void {
+  private beginExecutionEffects(permit?:ArchivePagePermit): void {
     this.assertLifecycleOpen();
+    assertNoPageHistoryRotation(this.selectedExecutionLocation().runtimeDirectory,permit);
     if (this.pagePreparation) throw new Error("Work page preparation is in progress. Finish or cancel it before starting work.");
     if(this.workflowEditPending)throw new Error("Workflow edit is being saved; wait briefly before starting execution");
     if (this.observationProof) {
+      if(permit&&(this.observationProof!==this.observationProofPath(this.pluginExecutionLease!.token)||
+        fs.existsSync(this.observationProof)))throw new Error("Current observation proof was not retired by the reviewed archive");
       this.pluginExecutionLease!.assertOwned();
       const file = this.observationProof;
       if (fs.existsSync(file)) fs.unlinkSync(file);
@@ -2460,6 +2524,7 @@ export default class AutoOCPlugin extends Plugin {
     try {
       try {
         const location=this.selectedExecutionLocation(false);
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         if(fs.existsSync(location.configurationFile+'.write-intent')){
           if(!await hasCompleteInstalledReleaseAsync(location.installationDirectory,PLUGIN_BUILD_VERSION))throw new Error('Interrupted settings recovery requires a complete verified package');
           this.settingsRecoveryPromise=recoverInterruptedSettingsWrite(location.installationDirectory,()=>this.assertLifecycleOpen());
@@ -2471,15 +2536,19 @@ export default class AutoOCPlugin extends Plugin {
         this.reservePluginExecution();
         const assertCatalog = await this.completeInstalledRelease();
         this.assertLifecycleOpen();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         // The cooperative load records the actual bytes it validated. Publication
         // rejects local edits or unloads that occur during asynchronous work.
         await assertCatalog();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         await this.loadSettings();
         this.assertLifecycleOpen();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
         this.observedJournalSnapshot = await this.journalSnapshotAsync();
         // A durable, owner-bound proof covers renderer termination without any
         // unload event. Every execution entry removes it before its first effect.
         await this.recordObservationProof();
+        assertNoPageHistoryRotation(location.runtimeDirectory);
       }
       catch (error) {
         if (this.startupRecoveryDisposed) throw error;
@@ -2957,7 +3026,10 @@ export default class AutoOCPlugin extends Plugin {
   private startCliRequests(): void {
     this.assertLifecycleOpen();
     let creationScope:PagePreparationScope|undefined;
+    let activeArchivePermit:ArchivePagePermit|undefined;
+    const permitFor=(id?:string)=>id&&activeArchivePermit?.pageId===id?activeArchivePermit:undefined;
     const pages=createPageCreationService({lease:this.pluginExecutionLease!,location:this.selectedExecutionLocation(),
+      continuationPermit:permitFor,
       assertOpen:()=>{
         this.assertLifecycleOpen();
         if(this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.legacyAttempts.size || this.runningProcesses.size || this.runningCodexClients.size || this.workflowDelayControllers.size)throw new Error("Wait for maintenance or legacy work before submitting page creation");
@@ -2965,13 +3037,19 @@ export default class AutoOCPlugin extends Plugin {
       },
       activeRuns:()=>[...this.sharedWorkflowExecutions.values()].flatMap(execution=>execution.runId ? [execution.runId] : []),
       busy:()=>!!(this.pagePreparation || this.sharedWorkflowExecutions.size || this.definitionStarts?.size || this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size || this.settingsWriter.hasPendingWrites),
-      reserve:scope=>{const release=this.reservePagePreparation(scope);creationScope=scope;return()=>{creationScope=undefined;release();};},
-      catalog:async()=>{await this.saveSettings(false);return this.settings;},
+      reserve:scope=>{const release=this.reservePagePreparation(scope,permitFor(scope?.pageId));creationScope=scope;return()=>{creationScope=undefined;release();};},
+      assertPreparationCurrent:scope=>this.assertPagePreparationCurrent(scope,permitFor(scope.pageId)),
+      catalog:async()=>{
+        if(creationScope&&permitFor(creationScope.pageId))this.assertPagePreparationCurrent(creationScope,permitFor(creationScope.pageId));
+        else await this.saveSettings(false);
+        return this.settings;
+      },
       register:async page=>{
         if(!creationScope)throw new Error("Page preparation scope is missing");
         const scope=creationScope;
         await catalogTransaction(this.selectedExecutionLocation().configurationFile,async transaction=>{
-          await registerWorkPage(this.settings,page,()=>this.saveSettings(true,undefined,transaction),()=>this.assertPagePreparationCurrent(scope));
+          const permit=permitFor(page.id);
+          await registerWorkPage(this.settings,page,()=>this.saveSettings(true,undefined,transaction,undefined,permit),()=>this.assertPagePreparationCurrent(scope,permit));
         });
         this.refreshOpenViews();
       },
@@ -2997,7 +3075,15 @@ export default class AutoOCPlugin extends Plugin {
         const result=await applyWorkflowEdit({settings:this.settings,assertIdle,save:validate=>this.saveSettings(false,validate)},request);
         this.refreshOpenViews();return result;
       } finally {this.workflowEditPending=false;}
-    },()=>this.settings,{sharing:request=>this.sharingService().execute(request),pageSelection:true,pages,managePage:async command=>{
+    },()=>this.settings,{...(process.platform==="linux"?{archive:async (cmd:import("./page-archive-contract").ArchiveCommand)=>{
+      const loc=this.selectedExecutionLocation();
+      let installed:ArchivePagePermit|undefined;
+      try{return await archivePageHistoryCommand(cmd.action,loc.vault,cmd.request,{lease:this.pluginExecutionLease!,installationDirectory:loc.installationDirectory,settings:this.settings,
+        observationProof:this.observationProof,reserve:()=>this.reservePageHistoryObservation(),pages,install:permit=>{
+          if(activeArchivePermit)throw new Error("Archive continuation already installed");
+          activeArchivePermit=installed=permit;
+        }})}finally{if(installed&&activeArchivePermit===installed)activeArchivePermit=undefined;}
+    }}:{}),reviewHistory:request=>this.reviewPageHistoryUnderOwner(request),sharing:request=>this.sharingService().execute(request),pageSelection:true,pages,managePage:async command=>{
       this.assertLifecycleOpen();this.pluginExecutionLease!.assertOwned();
       return managePage(this,command,pageId=>this.pageFinishBlockers(pageId));
     },editTask:async (request:TaskEditCommand)=>{
@@ -4109,16 +4195,16 @@ export default class AutoOCPlugin extends Plugin {
     return { changed, configPath, mcpPath };
   }
 
-  async saveSettings(refreshView = true, validate?:()=>void, transaction?:CatalogTransaction,timing?:TimingContext) {
+  async saveSettings(refreshView = true, validate?:()=>void, transaction?:CatalogTransaction,timing?:TimingContext,permit?:ArchivePagePermit) {
     this.assertLifecycleOpen();
     const basePath=(this.app.vault.adapter as any).basePath;
-    if(!basePath)return this.saveSettingsWithinTransaction(refreshView,validate,timing);
+    if(!basePath){if(permit)throw new Error("Archive registration requires a local vault");return this.saveSettingsWithinTransaction(refreshView,validate,timing);}
     return this.settingsWriter.trackTransaction(catalogTransaction(this.selectedExecutionLocation().configurationFile,async()=>{
-      await this.saveSettingsWithinTransaction(refreshView,validate,timing);
+      await this.saveSettingsWithinTransaction(refreshView,validate,timing,permit);
     },transaction));
   }
 
-  private async saveSettingsWithinTransaction(refreshView = true, validate?:()=>void,timing?:TimingContext) {
+  private async saveSettingsWithinTransaction(refreshView = true, validate?:()=>void,timing?:TimingContext,permit?:ArchivePagePermit) {
     // Entry authorized this save before it entered the host queue. Unload
     // drains accepted saves while rejecting all later calls at the entry.
     const basePath = (this.app.vault.adapter as any).basePath;
@@ -4135,7 +4221,7 @@ export default class AutoOCPlugin extends Plugin {
     this.settingsLoadRevision++;
     let savedSettings:ReturnType<typeof captureJsonStructure>|undefined;
     if (file) {
-      await this.settingsWriter.save(file, () => {savedSettings=captureJsonStructure(this.settings);return this.settings;},validate,timing);
+      await this.settingsWriter.save(file, () => {savedSettings=captureJsonStructure(this.settings);return this.settings;},validate,timing,permit);
       this.settingsWritableCatalog = {file,version:this.settingsWriter.confirmedVersion(file)};
     } else {
       await this.saveData(this.settings);

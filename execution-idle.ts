@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
 import { performance } from "perf_hooks";
@@ -9,6 +10,7 @@ import { hashTextCooperatively, parseCooperatively } from "./cooperative-json";
 import { readSettingsTextAsync, settingsFingerprint, parseSettingsWriteLock } from "./settings-writer";
 import { prepareWorkflowDefinition } from "./workflow-definition";
 import {PageHistoryError, readPageCreationRecords} from "./page-creation";
+import {PAGE_HISTORY_RUN_LIMIT, pageHistoryCheck, type PageHistoryAssessment, type PageHistoryCheck, type PageHistoryReason} from "./page-history-assessment";
 export {PageHistoryError} from "./page-creation";
 import {assertPageDirectoryAvailable, pageResourcePath, pageResourcesOverlap, PageDirectoryError, validateWorkPages, WORKTREE_FOLDER, type PagePreparationScope, type WorkPageSettings} from "./work-pages";
 
@@ -17,7 +19,76 @@ import {assertPageDirectoryAvailable, pageResourcePath, pageResourcesOverlap, Pa
 export function assertIdleJournals(runtime: string): Map<string, RunCheckpoint> {
   return assertJournals(runtime);
 }
-function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean, foreign?:(state:RunCheckpoint)=>void):Map<string,RunCheckpoint> {
+/** Read-only, bounded creation-history diagnosis. No foreign decision is applied.
+ * Missing prerequisites leave downstream proof explicitly unavailable. A complete
+ * assessment is not proof of idle writers, eligible archival or safe creation.
+ */
+export function inspectPageCreationHistory(runtime:string,settings:WorkPageSettings,scope:PagePreparationScope):PageHistoryAssessment {
+  const result:PageHistoryAssessment={schemaVersion:1,complete:true,runs:[],checks:[]};
+  const incomplete=(reason:PageHistoryReason)=>{
+    result.complete=false;
+    if(!result.checks.some(check=>check.reason===reason))result.checks.push(pageHistoryCheck("inventory","unavailable",reason));
+  };
+  let names:string[];
+  try {
+    validateWorkPages(settings);
+    const stat=fs.lstatSync(runtime);
+    if(!stat.isDirectory() || stat.isSymbolicLink() || pageResourcePath(runtime)!==path.resolve(runtime))throw new Error();
+    names=fs.readdirSync(runtime).sort();
+  } catch {incomplete("INVENTORY_INCOMPLETE");return result;}
+  if(names.some(name=>name.endsWith(".tmp") || name.endsWith(".write-lock") || name==="update-pending.json"))incomplete("PENDING_WRITE");
+  const journals=names.filter(name=>/^[a-zA-Z0-9-]+\.json$/.test(name) && name!=="update-pending.json");
+  if(journals.length>PAGE_HISTORY_RUN_LIMIT)incomplete("INVENTORY_INCOMPLETE");
+  for(const name of journals.slice(0,PAGE_HISTORY_RUN_LIMIT)){
+    const runId=name.slice(0,-5),checks:PageHistoryCheck[]=[];
+    if(runId.length>80){incomplete("INVENTORY_INCOMPLETE");continue;}
+    result.runs.push({runId,checks});
+    let state:RunCheckpoint;
+    try {
+      if(fs.lstatSync(path.join(runtime,name)).size>16*1024*1024)throw new Error();
+      state=readExecutionCheckpoint(runtime,runId);
+    } catch {
+      checks.push(pageHistoryCheck("evidence","blocked","EVIDENCE_INVALID"));
+      result.complete=false;continue;
+    }
+    try {
+      assertDispositionApplicable(runtime,state);
+      checks.push(pageHistoryCheck("independence","not_applicable","LOCAL_HISTORY"));
+      continue;
+    } catch { /* Valid foreign evidence is readable, not operational authority. */ }
+    checks.push(pageHistoryCheck("evidence","verified","PROOF_VERIFIED"));
+    const match=/^@page:([a-zA-Z0-9-]{1,80}):(workflow|task):(.+)$/.exec(state.workflowId);
+    const identity=!!match && match[1]!=="main" && match[1]!==scope.pageId;
+    if(!identity)checks.push(pageHistoryCheck("page_identity","blocked","PAGE_IDENTITY_MISSING"));
+    const rows=settings.pageRuns?.filter(row=>row.runId===runId) || [];
+    const pages=match ? settings.workPages?.filter(page=>page.id===match[1]) || [] : [];
+    const mapping=identity && pages.length===1 && rows.length===1 &&
+      rows[0].pageId===pages[0].id && rows[0].workflowId===state.workflowId &&
+      rows[0].sourceId===match![3] && rows[0].task===(match![2]==="task") &&
+      rows[0].revision===state.revision && rows[0].phase===state.phase;
+    if(!mapping)checks.push(pageHistoryCheck("page_mapping","blocked",
+      rows.length>0 ? "PAGE_MAPPING_INCONSISTENT" : "PAGE_MAPPING_MISSING"));
+    if(!identity || !mapping){
+      checks.push(pageHistoryCheck("independence","unavailable","PROOF_UNAVAILABLE"));result.complete=false;continue;
+    }
+    try {
+      assertForeignPageIndependent(runtime,state,settings,scope);
+      checks.push(pageHistoryCheck("independence","verified","PROOF_VERIFIED"));
+    } catch(error) {
+      const reason:PageHistoryReason=error instanceof PageHistoryError ? ({
+        PAGE_HISTORY_IDENTITY_UNPROVEN:"INDEPENDENCE_UNPROVEN",
+        PAGE_HISTORY_DEPENDENCY:"DEPENDENCY_PRESENT",
+        PAGE_HISTORY_RESOURCE_CONFLICT:"RESOURCE_CONFLICT",
+        PAGE_HISTORY_EVIDENCE_INVALID:"EVIDENCE_INVALID"
+      } as const)[error.code] : "EVIDENCE_INVALID";
+      checks.push(pageHistoryCheck("independence","blocked",reason));
+      if(reason==="EVIDENCE_INVALID")result.complete=false;
+    }
+  }
+  return result;
+}
+function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean, foreign?:(state:RunCheckpoint)=>void,permit?:import("./page-archive-permit").ArchivePagePermit):Map<string,RunCheckpoint> {
+  assertNoPageHistoryRotation(runtime,permit);
   if (fs.existsSync(path.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = new Map<string, RunCheckpoint>();
   for (const name of fs.readdirSync(runtime)) {
@@ -141,7 +212,11 @@ function assertForeignPageIndependent(runtime:string,state:RunCheckpoint,setting
  * Hosts must still exclude live writers, preserve their lease and serialize catalog writes.
  * Unknown/Main executions and incomplete writes retain the strict idle requirement.
  */
-export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,scope:PagePreparationScope):void {
+export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,scope:PagePreparationScope,permit?:import("./page-archive-permit").ArchivePagePermit):void {
+  if(permit&&(scope.pageId!==permit.pageId||scope.directory!==permit.directory||
+      scope.repository!==permit.repository||scope.branch!==permit.branch||scope.creating!==true))
+    throw new Error("Continuation Page resource identity changed");
+  assertNoPageHistoryRotation(runtime,permit);
   validateWorkPages(settings);
   const target=pageResourcePath(scope.directory);
   const checkpoints=assertJournals(runtime,state=>{
@@ -155,7 +230,7 @@ export function assertPageCreationIdle(runtime:string,settings:WorkPageSettings,
     catch {throw new PageDirectoryError("PAGE_DIRECTORY_UNAVAILABLE",page.id,page.directory,`Page "${page.name}" (${page.id}) has an unverifiable resource: ${page.directory}. Inspect its folder identity before preparing a Page.`);}
     if(pageResourcesOverlap(resource,target))throw new PageDirectoryError("PAGE_EXECUTION_CONFLICT",page.id,page.directory,`Page "${page.name}" (${page.id}) has unfinished work in ${page.directory}. Wait for its execution or inspect its retained outcome; choose an independent folder for another Page.`);
     return true;
-  },state=>assertForeignPageIndependent(runtime,state,settings,scope));
+  },state=>assertForeignPageIndependent(runtime,state,settings,scope),permit);
   // Classify foreign history before a local directory diagnostic can disclose
   // its historical path. This does not bypass directory/resource admission.
   assertPageDirectoryAvailable(settings,scope.directory,scope.pageId);

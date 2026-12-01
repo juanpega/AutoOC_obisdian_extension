@@ -1,4 +1,5 @@
 import {validTaskEdit,type TaskEditCommand,type TaskEditResult} from "./task-edit";
+import {validArchiveDecision,validArchiveResult,type ArchiveCommand} from "./page-archive-contract";
 import {validSharingCommand,type SharingCommand,type SharingRequest} from "./workflow-sharing-service";
 import {presentationFields, type ExecutionPresentation} from "./execution-presentation";
 import * as fs from "fs";
@@ -17,6 +18,12 @@ import {validPageCreationRequest, type PageCreationRequest, type PageCreationRes
 import {validPageManagementCommand,PageManagementError,type PageManagementCommand,type PageManagementResult} from "./page-management";
 
 import {withFailureStage} from "./execution-failure";
+import {validPageHistoryReviewRequest,validPageHistoryReviewResult,type PageHistoryReviewRequest,type PageHistoryReviewResult} from "./page-history-review";
+
+interface PageHistoryReviewCommand {
+  command:"review-page-history";request:PageHistoryReviewRequest;
+  workflowId?:never;taskId?:never;stepId?:never;pageId?:never;runId?:never;
+}
 
 interface PageCreationCommand {
   command:"create-page"; request:PageCreationRequest; recover?:boolean;
@@ -114,6 +121,9 @@ async function replace(file:string,value:unknown,check:()=>void,asyncFlush=true)
   }
 }
 function validCommand(value:any):boolean {
+  if(value?.command==="page-history-archive")return validArchiveDecision(value.action,value.request)&&Object.keys(value).every(k=>["command","action","request","protocol","owner","id","submittedAt","expiresAt"].includes(k));
+  if(value?.command==="review-page-history")return validPageHistoryReviewRequest(value.request) &&
+    Object.keys(value).every(key=>["command","request","protocol","owner","id","submittedAt","expiresAt"].includes(key));
   if(value?.command==="share-workflows")return validSharingCommand(value);
   if(value?.command==="review-page"||value?.command==="page-action")return validPageManagementCommand(value);
   if(value?.command==="create-page")return (value.recover===undefined || typeof value.recover==="boolean") && validPageCreationRequest(value.request) && ["workflowId","taskId","stepId","pageId","runId"].every(key=>value[key]===undefined);
@@ -130,14 +140,14 @@ function validCommand(value:any):boolean {
 
 // One mailbox per lease. Accepted receipts survive reloads and are never replayed.
 // Receipts carry IDs/progress; edit requests also carry bounded editable text.
-export function createPluginRequestHost(lease:ExecutionLease, execute:(command:PluginCommand,signal:AbortSignal,progress:(state:RunCheckpoint,presentation?:ExecutionPresentation)=>Promise<void>,timing?:TimingContext)=>Promise<RunCheckpoint & Partial<ExecutionPresentation>>, edit?:(command:WorkflowEditCommand)=>Promise<WorkflowEditResult>, getConcurrency:()=>Record<string,any>=()=>({}), capabilities: {sharing?:(request:SharingRequest)=>Promise<any>;editTask?:(command:TaskEditCommand)=>Promise<TaskEditResult>;pageSelection?: boolean;pages?:ReturnType<typeof createPageCreationService>;managePage?:(command:PageManagementCommand)=>Promise<PageManagementResult>} = {}) {
+export function createPluginRequestHost(lease:ExecutionLease, execute:(command:PluginCommand,signal:AbortSignal,progress:(state:RunCheckpoint,presentation?:ExecutionPresentation)=>Promise<void>,timing?:TimingContext)=>Promise<RunCheckpoint & Partial<ExecutionPresentation>>, edit?:(command:WorkflowEditCommand)=>Promise<WorkflowEditResult>, getConcurrency:()=>Record<string,any>=()=>({}), capabilities: {archive?:(cmd:ArchiveCommand)=>Promise<any>;reviewHistory?:(request:PageHistoryReviewRequest)=>Promise<PageHistoryReviewResult>;sharing?:(request:SharingRequest)=>Promise<any>;editTask?:(command:TaskEditCommand)=>Promise<TaskEditResult>;pageSelection?: boolean;pages?:ReturnType<typeof createPageCreationService>;managePage?:(command:PageManagementCommand)=>Promise<PageManagementResult>} = {}) {
   lease.assertOwned();
   const root=fs.realpathSync(lease.directory),directory=path.join(root,"cli-"+lease.token);
   fs.mkdirSync(directory,{mode:0o700});regularDirectory(directory);
   const descriptor=path.join(directory,"host");
   let heartbeatAt=Date.now();
   let publishedLimit=concurrencySettings(getConcurrency()).maxConcurrentExecutions;
-  const hostDescriptor=()=>({protocol:1,owner:lease.token,pid:process.pid,heartbeatAt,requestInspection:1,phaseTimings:1,taskEditing:capabilities.editTask?1:0,workflowEditing:!!edit,...(edit||capabilities.editTask?{workflowEditMaxChangesBytes:WORKFLOW_EDIT_MAX_CHANGES_BYTES}:{}),concurrentExecutions:publishedLimit,sharedWorkspaceConcurrency:true,codeStepSelection:true,nestedWorkflows:1,...(capabilities.pageSelection ? {pageSelection:1} : {}),...(capabilities.pages ? {pageCreation:1,pageCreationRecovery:1} : {}),...(capabilities.managePage?{pageManagement:1}: {}),...(capabilities.sharing?{workflowSharing:1}:{})});
+  const hostDescriptor=()=>({protocol:1,owner:lease.token,pid:process.pid,heartbeatAt,requestInspection:1,phaseTimings:1,taskEditing:capabilities.editTask?1:0,workflowEditing:!!edit,...(edit||capabilities.editTask?{workflowEditMaxChangesBytes:WORKFLOW_EDIT_MAX_CHANGES_BYTES}:{}),concurrentExecutions:publishedLimit,sharedWorkspaceConcurrency:true,codeStepSelection:true,nestedWorkflows:1,...(capabilities.archive?{pageHistoryArchive:1}:{}),...(capabilities.reviewHistory?{pageHistoryReview:1}:{}),...(capabilities.pageSelection ? {pageSelection:1} : {}),...(capabilities.pages ? {pageCreation:1,pageCreationRecovery:1} : {}),...(capabilities.managePage?{pageManagement:1}: {}),...(capabilities.sharing?{workflowSharing:1}:{})});
   write(descriptor,hostDescriptor());
   let closed=false;
   let failure:Error|undefined,polling:Promise<void>|undefined,pagePolling:Promise<void>|undefined;
@@ -196,13 +206,19 @@ export function createPluginRequestHost(lease:ExecutionLease, execute:(command:P
         await receipt(id,{status:"rejected",error:"Expired, cancelled or invalid CLI request"});continue;
       }
       if(closed)return;
+      const archival=request.command==="page-history-archive",historyReview=request.command==="review-page-history"||archival;
+      if(archival&&!capabilities.archive){await receipt(id,{status:"rejected",error:"History archive unavailable"});continue;}
+      if(historyReview && !capabilities.reviewHistory){await receipt(id,{status:"rejected",error:"Loaded AutoOC does not support history review"});continue;}
+      if(historyReview && active.size || [...active.values()].some(entry=>entry.definition==="history-review")){
+        await receipt(id,{status:"rejected",error:"History review requires the exclusive current owner; wait for pending CLI work"});continue;
+      }
       const sharing=request.command==="share-workflows";
       const pageManagement=request.command==="review-page"||request.command==="page-action",reading=request.command==="review-page"||sharing;
       if(sharing&&!capabilities.sharing){await receipt(id,{status:"rejected",error:"Loaded AutoOC does not support shared workflows; reload a compatible plugin"});continue;}
       if(pageManagement&&!capabilities.managePage){await receipt(id,{status:"rejected",error:"Loaded AutoOC does not support page management; reload a compatible plugin"});continue;}
       if(request.command==="create-page" && !capabilities.pages){await receipt(id,{status:"rejected",error:"Loaded AutoOC does not support page creation"});continue;}
       if (request.pageId && !capabilities.pageSelection) {await receipt(id,{status:"rejected",error:"Loaded AutoOC does not support page selection; reload the updated plugin."});continue;}
-      const definition=JSON.stringify(pageManagement?[request.command,request.request.pageId,request.request.kind || request.request.action]:request.command==="create-page" ? ["create-page",request.request.requestId] : [request.pageId || "main",request.taskId ? "task" : "workflow",request.taskId || request.workflowId]);
+      const definition=historyReview?"history-review":JSON.stringify(pageManagement?[request.command,request.request.pageId,request.request.kind || request.request.action]:request.command==="create-page" ? ["create-page",request.request.requestId] : [request.pageId || "main",request.taskId ? "task" : "workflow",request.taskId || request.workflowId]);
       const duplicate=[...active.values()].some(e=>e.definition===definition);
       const limit=concurrencySettings(getConcurrency()).maxConcurrentExecutions;
       const executing=[...active.values()].filter(e=>!e.reading);
@@ -227,6 +243,16 @@ export function createPluginRequestHost(lease:ExecutionLease, execute:(command:P
           // fsync can itself exceed the admission deadline. Reject without effects.
           if(Date.now()>=request.expiresAt || fs.existsSync(path.join(directory,id+".cancel"))) {
             await publish({status:"rejected",error:"Expired or cancelled before execution"});return;
+          }
+          if(archival){
+            const result=await capabilities.archive!(request);
+            if(!validArchiveResult(request,result))throw new Error("Invalid archive result");
+            await publish({status:"completed",archiveResult:result});return;
+          }
+          if(historyReview){
+            const result=await capabilities.reviewHistory!(request.request);
+            if(!validPageHistoryReviewResult(result,request.request))throw new Error("Invalid history review result");
+            await publish({status:"completed",historyReviewResult:result});return;
           }
           if(request.command==="create-page"){
             const result=await capabilities.pages!.submit(request.request,request.recover);
@@ -263,7 +289,8 @@ export function createPluginRequestHost(lease:ExecutionLease, execute:(command:P
           acceptingProgress=false;
           await publications.catch(()=>{});
           // Raw error text is private; safe execution failure metadata is in timings.
-          try {await publish({status:"failed",checkpoint,error:pageManagement&&error instanceof PageManagementError?error.message:(request.command==="edit-workflow" || request.command==="edit-task")?"Workflow edit failed; keep Obsidian open and inspect this request":executionAdmissionDiagnostic(error) || "Plugin execution or receipt publication failed; inspect the recorded request and run; do not launch again"});}
+          const archiveError=archival&&error instanceof Error&&["Preparation pending: explicit recovery required","Stale or blocked native review","Stale archive plan","Preparation evidence mismatch","Preparation preimage mismatch","Archive identity mismatch","Git or catalog changed"].includes(error.message)?error.message:undefined;
+          try {await publish({status:"failed",checkpoint,error:archiveError||(pageManagement&&error instanceof PageManagementError?error.message:(request.command==="edit-workflow" || request.command==="edit-task")?"Workflow edit failed; keep Obsidian open and inspect this request":executionAdmissionDiagnostic(error) || "Plugin execution or receipt publication failed; inspect the recorded request and run; do not launch again")});}
           catch {fail();} // An uncertain receipt never authorizes replay.
         } finally {if(active.get(id)===execution)active.delete(id);}
       })();
@@ -314,6 +341,9 @@ export async function requestPluginSharing(runtime:string,request:SharingRequest
 export async function requestPluginPageCreation(runtime:string,request:PageCreationRequest,recover=false):Promise<PageCreationResult|undefined> {
   return requestPluginCommand(runtime,{command:"create-page",request,...(recover?{recover:true}:{})}) as Promise<PageCreationResult|undefined>;
 }
+export async function requestPluginPageHistoryReview(runtime:string,request:PageHistoryReviewRequest):Promise<PageHistoryReviewResult|undefined> {
+  return requestPluginCommand(runtime,{command:"review-page-history",request});
+}
 function validPageManagementResult(result:any,command:PageManagementCommand):result is PageManagementResult {
   return result?.command===command.command&&result.pageId===command.request.pageId&&
     (command.command==="review-page"?result.kind===(command.request as any).kind&&/^[a-f0-9]{64}$/.test(result.reviewHash)&&!!result.review&&result.applied===undefined:
@@ -325,7 +355,8 @@ export async function requestPluginPageManagement(runtime:string,command:PageMan
   if(!result)throw new Error("Enable a compatible AutoOC in Obsidian to review or manage Pages through its owner; no standalone fallback");
   return {...result as PageManagementResult,requestId};
 }
-async function requestPluginCommand(runtime:string,command:PluginCommand|WorkflowEditCommand|TaskEditCommand|PageCreationCommand|PageManagementCommand|SharingCommand,signal?:AbortSignal,onProgress?:(state:ExecutionSummary)=>void,onSubmitted?:(requestId:string)=>void):Promise<any> {
+export function requestPluginArchive(runtime:string,cmd:ArchiveCommand){return requestPluginCommand(runtime,cmd)}
+async function requestPluginCommand(runtime:string,command:PluginCommand|WorkflowEditCommand|TaskEditCommand|PageCreationCommand|PageHistoryReviewCommand|PageManagementCommand|SharingCommand|ArchiveCommand,signal?:AbortSignal,onProgress?:(state:ExecutionSummary)=>void,onSubmitted?:(requestId:string)=>void):Promise<any> {
   if(!fs.existsSync(path.join(runtime,"execution.lock")))return undefined;
   const root=fs.realpathSync(runtime);regularDirectory(root);
   const owner=readExecutionLeaseOwner(root),directory=path.join(root,"cli-"+owner.token);
@@ -339,6 +370,8 @@ async function requestPluginCommand(runtime:string,command:PluginCommand|Workflo
     if(current.token!==owner.token || current.pid!==owner.pid)throw new Error("CLI request owner changed");
     const host=read(path.join(directory,"host"));
     if(host.protocol!==1 || host.owner!==owner.token || host.pid!==owner.pid)throw new Error("Invalid CLI request host");
+    if(command.command==="review-page-history" && host.pageHistoryReview!==1)throw new Error("Loaded AutoOC does not support history review; reload a compatible plugin");
+    if(command.command==="page-history-archive" && host.pageHistoryArchive!==1)throw new Error("Loaded owner does not support history archive");
     if(command.command==="share-workflows"&&host.workflowSharing!==1)throw new Error("Loaded AutoOC does not support shared workflows; reload a compatible plugin before submission");
     if((command.command==="review-page"||command.command==="page-action")&&host.pageManagement!==1)throw new Error("Loaded AutoOC does not support page management; reload a compatible plugin before submission");
     if(command.command==="create-page" && command.recover && host.pageCreationRecovery!==1)throw new Error("Loaded AutoOC does not support page recovery; reload a compatible plugin");
@@ -382,6 +415,17 @@ async function requestPluginCommand(runtime:string,command:PluginCommand|Workflo
         if(!["accepted","running","completed","rejected","failed"].includes(result.status))throw new Error("Invalid CLI receipt status");
         if(result.status==="rejected")outcome="not-accepted";
         const checkpoint=result.checkpoint;
+        if(command.command==="page-history-archive"){
+          if(result.status==="completed"){if(!validArchiveResult(command,result.archiveResult))throw new Error("Invalid archive receipt");return result.archiveResult}
+          if(result.status==="failed"||result.status==="rejected")throw new Error(result.error);
+        }
+        if(command.command==="review-page-history"){
+          if(result.status==="completed"){
+            if(!validPageHistoryReviewResult(result.historyReviewResult,command.request))throw new Error("Invalid history review receipt");
+            return result.historyReviewResult;
+          }
+          if(result.status==="rejected" || result.status==="failed")throw new Error(result.error);
+        }
         if(command.command==="share-workflows") {
           if(result.status==="completed"){if(result.sharingResult?.action!==command.request.action)throw new Error("Invalid shared workflow receipt");return result.sharingResult;}
           if(result.status==="rejected"||result.status==="failed")throw new Error(result.error);

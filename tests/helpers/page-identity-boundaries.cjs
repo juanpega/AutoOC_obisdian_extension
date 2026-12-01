@@ -77,6 +77,9 @@ module.exports=async function identityBoundaries({native=false,only}={}){
       const workflowFs={...filesystem,existsSync:()=>true,mkdirSync(){}};
       const stubs={
         fs:workflowFs,path:path.posix,'./work-pages':pages,'./path-identity':{physicalPath:realpath},
+        // This isolated identity fixture has no rotation transaction. Exercise
+        // the production barrier separately in page-history-barrier.test.cjs.
+        './page-history-barrier':{assertNoPageHistoryRotation:runtime=>assert.equal(runtime,page.directory)},
         './installed-workflow-location':{resolveInstalledWorkflowLocation:()=>({runtimeDirectory:page.directory,configurationFile:'/synthetic/data.json'}),ensureInstalledWorkflowRuntime(){}},
         './catalog-transaction':{catalogTransaction:async(f,fn)=>fn({})},
         './execution-coordinator':{executionCoordinator:()=>({knows:()=>true,admit:()=>admission})},

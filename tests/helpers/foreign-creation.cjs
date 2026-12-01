@@ -8,16 +8,17 @@ module.exports=function foreignCreation(f,prepare,options={}) {
   const workflow={id:'@page:old:workflow:child',
     workPage:{id:'old',identity,directory:historical,objective:'PRIVATE_OBJECTIVE'},
     steps:[{id:'a',stepKind:'code',code:'output="done";',codeAllowVault:true}]};
+  if(options.legacyMain){workflow.id='legacy-main';delete workflow.workPage;}
   options.workflow?.(workflow);
   const definition=prepare(workflow,[],{workingDirectory:historical});
   const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
-  const prior={schemaVersion:1,runId:'f0e1',workflowId:definition.workflow.id,definitionHash:definition.hash,
+  const prior={schemaVersion:1,runId:options.runId || 'f0e1',workflowId:definition.workflow.id,definitionHash:definition.hash,
     revision:3,phase:'failed',nextStepId:null,steps:[{stepId:'a',status:'failed',output:'PRIVATE_HISTORY',
       result:{succeeded:false,output:'PRIVATE_RESULT',cancelled:true}}]};
   options.prior?.(prior);
   const original=JSON.stringify(prior),state={...prior,revision:4,disposition:{
     at:'2026-11-28T00:00:00.000Z',reason:'PRIVATE_REASON',outcome:'unknown',acknowledgedUnknownEffects:true,
-    previousRevision:3,snapshot:'disposition-f0e1-3.snapshot',snapshotHash:sha(original),
+    previousRevision:3,snapshot:`disposition-${prior.runId}-3.snapshot`,snapshotHash:sha(original),
     vault:'C:\\historical\\vault',installationDirectory:'C:\\historical\\vault\\.obsidian\\plugins\\auto-oc',
     runtimeDirectory:'C:\\historical\\vault\\.obsidian\\plugins\\auto-oc\\runtime',
     vaultIdentity:'old-vault',installationIdentity:'old-installation',runtimeIdentity:'old-runtime',
@@ -27,11 +28,12 @@ module.exports=function foreignCreation(f,prepare,options={}) {
     path.join(runtime,'page-definitions',state.runId+'.json')];
   fs.mkdirSync(path.dirname(files[2]),{recursive:true});
   fs.writeFileSync(files[0],JSON.stringify(state));fs.writeFileSync(files[1],original);
-  fs.writeFileSync(files[2],JSON.stringify({pageId:'old',sourceId:'child',task:false,pageIdentity:identity,definition}));
+  fs.writeFileSync(files[2],JSON.stringify(options.legacyMain ? {definition} : {pageId:'old',sourceId:'child',task:false,pageIdentity:identity,definition}));
   const page={id:'old',name:'Old',objective:'PRIVATE_OBJECTIVE',kind:'worktree',archived:true,
     directory:path.join(f.repo,'.autooc/worktrees/old'),repository:f.repo,branch:'feat/old',workflowIds:[],taskIds:[]};
   const row={pageId:'old',sourceId:'child',task:false,runId:state.runId,workflowId:state.workflowId,name:'Old',
     phase:state.phase,revision:state.revision,createdAt:'2026-11-28T00:00:00.000Z',uncertain:true};
-  f.config.workPages=[page];f.config.pageRuns=[row];f.write();
+  if(!options.legacyMain){f.config.workPages=[page];f.config.pageRuns=[row];}
+  f.write();
   return {state,page,row,files,hashes:()=>files.map(file=>sha(fs.readFileSync(file)))};
 };

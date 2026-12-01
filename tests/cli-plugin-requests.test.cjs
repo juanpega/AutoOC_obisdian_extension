@@ -18,6 +18,32 @@ function fixture(t,execute,edit,getConcurrency=()=>({maxConcurrentExecutions:2})
 const state={runId:'aa11',workflowId:'w',phase:'completed',revision:2,nextStepId:null};
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('history review mailbox excludes execution in both directions without another executor',async t=>{
+  const selection={requestId:'source-1',selectedRunIds:['aa11']},hash='a'.repeat(64);
+  let release,entered=false,executions=0;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const result={schemaVersion:1,status:'reviewed',authorizesCreation:false,applyAvailable:false,sourceRequestId:'source-1',
+    reviewHash:hash,pageId:randomUUID(),selectedRunIds:['aa11'],closureRunIds:['aa11'],
+    sourceHash:hash,settingsHash:hash,evidenceHash:hash,operationalHash:hash,unknownEffectsPreserved:true};
+  const f=fixture(t,async()=>{executions++;await gate;return state;},undefined,()=>({maxConcurrentExecutions:2}),
+    {reviewHistory:async()=>{entered=true;await gate;return result;}});
+  try{
+    const review=f.request({command:'review-page-history',workflowId:undefined,request:selection});
+    await f.host.poll();assert.equal(entered,true);
+    const denied=f.request();await f.host.poll();assert.equal(f.receipt(denied).status,'rejected');assert.equal(executions,0);
+    release();await f.host.drain();assert.equal(f.receipt(review).status,'completed');
+  }finally{release();}
+  let finish,started=false;
+  const hold=new Promise(resolve=>{finish=resolve;});
+  const other=fixture(t,async()=>{started=true;await hold;return state;},undefined,()=>({maxConcurrentExecutions:2}),
+    {reviewHistory:async()=>{throw Error('review must not run');}});
+  try{
+    other.request();await other.host.poll();assert.equal(started,true);
+    const denied=other.request({command:'review-page-history',workflowId:undefined,request:selection});
+    await other.host.poll();assert.equal(other.receipt(denied).status,'rejected');
+  }finally{finish();await other.host.drain();}
+});
+
 test('page creation requires its own capability and never falls back to a legacy owner',async t=>{
   let effects=0;const f=fixture(t,async()=>{effects++;return state;});
   const request={requestId:'new-page',name:'Page',mode:'folder',directory:path.resolve(os.tmpdir())};
@@ -240,10 +266,18 @@ test('expired, wrong-owner, malformed, cancelled and concurrent requests have no
   finish(state);await f.host.drain();assert.equal(f.receipt(first).status,'completed');
 });
 test('client gets progress and result; closing host never triggers a second executor',async t=>{
-  const progress=[];const f=fixture(t,async(command,signal,report)=>{report({...state,phase:'in_flight'});await new Promise(resolve=>setTimeout(resolve,150));return state;});
+  let finish,effects=0;const completed=new Promise(resolve=>finish=resolve),progress=[];
+  const f=fixture(t,async(command,signal,report)=>{
+    effects++;await report({...state,phase:'in_flight'});await completed;return state;
+  });
   const running=requestPluginExecution(f.runtime,{command:'run',workflowId:'w'},undefined,s=>progress.push(s));
-  await f.host.poll();assert.deepEqual(await running,state);assert.ok(progress.some(s=>s.phase==='in_flight'));
+  // A latest-state receipt may legitimately coalesce short-lived progress between
+  // client polls. Hold execution until the real client observes this boundary.
+  try {await f.host.poll();await until(()=>progress.some(s=>s.phase==='in_flight'));}
+  finally {finish();}
+  assert.deepEqual(await running,state);assert.equal(effects,1);
   f.host.close();await assert.rejects(requestPluginExecution(f.runtime,{command:'run',workflowId:'w'}));
+  assert.equal(effects,1);
 });
 test('cancelling the CLI wait requests cooperative stop and preserves accepted receipt',async t=>{
   let signal,finish;const f=fixture(t,async(command,s)=>{signal=s;return new Promise(resolve=>finish=resolve);});

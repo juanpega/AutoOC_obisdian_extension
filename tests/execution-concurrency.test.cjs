@@ -16,7 +16,7 @@ function pluginFixture(t,count=3){
   const f=fixture(t,count),bundle={exports:{}};
   const obsidian=Object.fromEntries(['Plugin','Notice','Modal','Setting','ItemView','PluginSettingTab','WorkspaceLeaf'].map(k=>[k,class{}]));
   const notices=[];obsidian.Notice=class{constructor(message){notices.push(message);}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8')+'\nmodule.exports.setAdapter=value=>{createWorkflowTaskAdapter=()=>value;};module.exports.prepareAsync=prepareWorkflowDefinitionAsync;',{
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8')+'\nmodule.exports.setAdapter=value=>{createWorkflowTaskAdapter=()=>value;};module.exports.prepareAsync=prepareWorkflowDefinitionAsync;module.exports.ownerCoordinator=p=>executionCoordinator(p.pluginExecutionLease);module.exports.setSourceReview=value=>{inspectPageHistorySource=value;};',{
     module:bundle,exports:bundle.exports,require:n=>n==='obsidian'?obsidian:require(n),process,Buffer,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,
     window:{setInterval,clearInterval,clearTimeout},
   });
@@ -31,7 +31,7 @@ function pluginFixture(t,count=3){
     finish.get(task.id).promise.then(()=>{signal.removeEventListener('abort',abort);resolve({succeeded:true,output:'result-'+task.id});});
     if(signal.aborted)abort();
   });}});
-  return {...f,p,started,finish,effects,notices,prepareAsync:bundle.exports.prepareAsync};
+  return {...f,p,started,finish,effects,notices,prepareAsync:bundle.exports.prepareAsync,ownerCoordinator:()=>bundle.exports.ownerCoordinator(p),setSourceReview:bundle.exports.setSourceReview};
 }
 
 test('an unreadable legacy credential does not block Play or repeat its notice on task reloads',async t=>{
@@ -145,6 +145,188 @@ test('official disposition clears only the resolved retained reservation',async 
 });
 
 function definition(task,extra={}){return runtime.prepareWorkflowDefinition({id:'@task:'+task.id,steps:[{id:'s',stepKind:'task',taskId:task.id}]},[task],extra);}
+
+test('loaded source observation holds the actual owner across async review and releases on success and failure',async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const before=fs.readFileSync(f.file),owner=fs.readFileSync(path.join(f.directory,'runtime/execution.lock/owner.json'));
+  for(const failure of [false,true]){
+    const started=gate(),finish=gate();
+    f.setSourceReview(async(vault,id,options)=>{
+      assert.equal(vault,f.vault);assert.equal(id,'source');
+      assert.equal(options.installationDirectory,f.directory);options.assertCurrent();
+      started.resolve();await finish.promise;options.assertCurrent();
+      if(failure)throw Error('Synthetic source failure');
+      return {schemaVersion:1,status:'blocked',authorizesCreation:false,reason:'SOURCE_NOT_PRE_GIT'};
+    });
+    const result=p.inspectPageHistorySourceUnderOwner('source');await started.promise;
+    assert.equal(p.pagePreparation,true);
+    await assert.rejects(p.executeTask(p.settings.tasks[0]),/preparation/i);
+    await assert.rejects(p.inspectPageHistorySourceUnderOwner('other'),/observation/i);
+    finish.resolve();
+    if(failure)await assert.rejects(result,/Synthetic source failure/);
+    else assert.equal((await result).authorizesCreation,false);
+    assert.equal(p.pagePreparation,false);assert.equal(p.pageHistoryObservation,undefined);
+    const next=p.reservePageHistoryObservation();next.assertCurrent();next.release();
+  }
+  assert.deepEqual(fs.readFileSync(f.file),before);
+  assert.deepEqual(fs.readFileSync(path.join(f.directory,'runtime/execution.lock/owner.json')),owner);
+  assert.equal(p.executionAttempted,false);assert.deepEqual(f.effects,[]);
+});
+for(const hazard of ['settings','owner','activity','stopped'])test(`loaded source observation rejects asynchronous ${hazard} changes even if source returns a proof`,async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const started=gate(),finish=gate(),lease=p.pluginExecutionLease;
+  f.setSourceReview(async()=>{started.resolve();await finish.promise;return {status:'verified_pre_git',authorizesCreation:false};});
+  const result=p.inspectPageHistorySourceUnderOwner('source');await started.promise;
+  if(hazard==='settings')p.settings.tasks[0].name='Changed without a save';
+  if(hazard==='owner')p.pluginExecutionLease={...lease};
+  if(hazard==='activity')p.runningProcesses.set('unexpected',{});
+  if(hazard==='stopped')p.lifecycleStopped=true;
+  finish.resolve();await assert.rejects(result,/changed|owner|observation|stopped/i);
+  p.pluginExecutionLease=lease;p.runningProcesses.clear();p.lifecycleStopped=false;
+  assert.equal(p.pagePreparation,false);assert.equal(p.pageHistoryObservation,undefined);
+  const next=p.reservePageHistoryObservation();next.release();assert.deepEqual(f.effects,[]);
+});
+function standaloneHistoryModule(){
+  const mod={exports:{}};
+  const source=fs.readFileSync(path.join(__dirname,'../standalone-pages.ts'),'utf8')+'\nexport {withPageHost};';
+  const built=require('esbuild').buildSync({stdin:{contents:source,resolveDir:path.join(__dirname,'..'),loader:'ts'},
+    bundle:true,platform:'node',format:'cjs',write:false,
+    footer:{js:'module.exports.setSourceReview=value=>{inspectPageHistorySource=value;};module.exports.observeHost=f=>{const original=createPluginRequestHost;createPluginRequestHost=(...args)=>{f(args[0],executionCoordinator(args[0]));return original(...args);};};'}});
+  new Function('require','module','exports',built.outputFiles[0].text)(require,mod,mod.exports);return mod.exports;
+}
+test('standalone source observation shares the foreground owner and excludes starts without retaining a reservation',async t=>{
+  const f=fixture(t),mod=standaloneHistoryModule();
+  await mod.withPageHost(f.vault,async(run,pages,review)=>{
+    assert.equal(typeof review,'function');
+    const owner=fs.readFileSync(path.join(f.directory,'runtime/execution.lock/owner.json'));
+    for(const failure of [false,true]){
+      const started=gate(),finish=gate();
+      mod.setSourceReview(async(vault,id,options)=>{
+        assert.equal(vault,f.vault);assert.equal(id,'source');assert.equal(options.installationDirectory,f.directory);
+        options.assertCurrent();started.resolve();await finish.promise;options.assertCurrent();
+        if(failure)throw Error('Synthetic source failure');
+        return {status:'blocked',authorizesCreation:false};
+      });
+      const result=review('source');await started.promise;
+      await assert.rejects(review('second'),/observation|active/i);
+      await assert.rejects(run({vault:f.vault,taskId:'a',redact:s=>s}),/observation/i);
+      finish.resolve();
+      if(failure)await assert.rejects(result,/Synthetic source failure/);
+      else assert.equal((await result).authorizesCreation,false);
+      assert.deepEqual(fs.readFileSync(path.join(f.directory,'runtime/execution.lock/owner.json')),owner);
+    }
+    mod.setSourceReview(async(_vault,_id,options)=>{options.assertCurrent();return {authorizesCreation:false};});
+    assert.equal((await review('after-release')).authorizesCreation,false);
+  });
+  assert.equal(fs.existsSync(path.join(f.directory,'runtime/execution.lock')),false);
+});
+test('standalone source observation refuses actual retained coordinator claims without releasing them',async t=>{
+  const f=fixture(t),mod=standaloneHistoryModule();let coordinator;
+  mod.observeHost((_lease,value)=>{coordinator=value;});
+  await mod.withPageHost(f.vault,async(_run,_pages,review)=>{
+    const admission=coordinator.admit(definition(f.tasks[0]),f.vault);
+    admission.runId='retained-source-test';admission.finish();
+    await assert.rejects(review('source'),/reservation/i);
+    assert.throws(()=>coordinator.admit(definition(f.tasks[0]),f.vault),/reserved|reconciliation/i);
+  });
+});
+test('standalone source observation rejects owner loss during async review and invalidates escaped assertions',async t=>{
+  const f=fixture(t),mod=standaloneHistoryModule();let lease,escaped;
+  mod.observeHost(value=>{lease=value;});
+  await assert.rejects(mod.withPageHost(f.vault,async(_run,_pages,review)=>{
+    const started=gate(),finish=gate();
+    mod.setSourceReview(async(_vault,_id,options)=>{escaped=options.assertCurrent;started.resolve();await finish.promise;return {status:'verified_pre_git'};});
+    const result=review('source');await started.promise;lease.release();finish.resolve();
+    await assert.rejects(result,/released/i);
+  }),/released|receipt publication failed/i);
+  assert.throws(escaped,/released/i);
+});
+
+test('history owner observation excludes execution without changing durable state and releases only itself',t=>{
+  const f=fixture(t),dir=path.join(f.directory,'runtime');fs.mkdirSync(dir);
+  const lease=runtime.acquireExecutionLease(dir);f.dispose=()=>lease.release();
+  const coordinator=runtime.executionCoordinator(lease),owner=fs.readFileSync(path.join(dir,'execution.lock/owner.json'));
+  const before=fs.readdirSync(dir),review=coordinator.reserveHistoryObservation();
+  review.assertCurrent();
+  assert.throws(()=>coordinator.admit(definition(f.tasks[0]),f.vault),/history observation/i);
+  assert.throws(()=>coordinator.reserveHistoryObservation(),/history observation/i);
+  assert.deepEqual(fs.readdirSync(dir),before);assert.deepEqual(fs.readFileSync(path.join(dir,'execution.lock/owner.json')),owner);
+  review.release();assert.throws(()=>review.assertCurrent(),/history observation/i);
+  const next=coordinator.reserveHistoryObservation();review.release();next.assertCurrent();next.release();
+  const admission=coordinator.admit(definition(f.tasks[0]),f.vault);admission.finish();
+});
+for(const retained of [false,true])test(`history owner observation refuses ${retained?'suspended':'advancing'} execution claims without releasing them`,t=>{
+  const f=fixture(t),dir=path.join(f.directory,'runtime');fs.mkdirSync(dir);
+  const lease=runtime.acquireExecutionLease(dir);f.dispose=()=>lease.release();
+  const coordinator=runtime.executionCoordinator(lease),admission=coordinator.admit(definition(f.tasks[0]),f.vault);
+  if(retained){admission.runId='synthetic-retained';admission.finish();}
+  assert.throws(()=>coordinator.reserveHistoryObservation(),/reservation/i);
+  assert.throws(()=>coordinator.admit(definition(f.tasks[0]),f.vault),/reserved|reconciliation/);
+  if(!retained){admission.finish();const review=coordinator.reserveHistoryObservation();review.release();}
+});
+test('history owner observation cannot outlive its actual lease',t=>{
+  const f=fixture(t),dir=path.join(f.directory,'runtime');fs.mkdirSync(dir);
+  const lease=runtime.acquireExecutionLease(dir),review=runtime.executionCoordinator(lease).reserveHistoryObservation();
+  lease.release();assert.throws(()=>review.assertCurrent(),/released/);review.release();
+  const next=runtime.acquireExecutionLease(dir);f.dispose=()=>next.release();
+  const current=runtime.executionCoordinator(next).reserveHistoryObservation();current.assertCurrent();current.release();
+});
+test('loaded owner history observation is read-only and blocks new starts until released',async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const dir=path.join(f.directory,'runtime'),owner=fs.readFileSync(path.join(dir,'execution.lock/owner.json')),catalog=fs.readFileSync(f.file);
+  const proof=path.join(dir,'synthetic-observation');fs.writeFileSync(proof,'retained');p.observationProof=proof;
+  const review=p.reservePageHistoryObservation();review.assertCurrent();
+  assert.equal(p.executionAttempted,false);assert.equal(fs.readFileSync(proof,'utf8'),'retained');
+  assert.throws(()=>p.reservePageHistoryObservation(),/observation|preparation/i);
+  await assert.rejects(p.executeTask(p.settings.tasks[0]),/preparation/i);
+  review.assertCurrent();assert.deepEqual(f.effects,[]);
+  assert.deepEqual(fs.readFileSync(f.file),catalog);assert.deepEqual(fs.readFileSync(path.join(dir,'execution.lock/owner.json')),owner);
+  review.release();assert.throws(()=>review.assertCurrent(),/observation/i);
+  const next=p.reservePageHistoryObservation();review.release();next.assertCurrent();next.release();
+  p.observationProof=undefined;
+});
+test('loaded owner history observation refuses its actual suspended coordinator claim despite empty process maps',async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const coordinator=f.ownerCoordinator(),admission=coordinator.admit(definition(f.tasks[0]),f.vault);
+  admission.runId='synthetic-retained';admission.finish();
+  assert.equal(p.sharedWorkflowExecutions.size,0);assert.equal(p.runningProcesses.size,0);
+  assert.throws(()=>p.reservePageHistoryObservation(),/reservation/i);
+  assert.equal(p.pagePreparation,false);assert.equal(p.pageHistoryObservation,undefined);
+  assert.throws(()=>coordinator.admit(definition(f.tasks[0]),f.vault),/reserved|reconciliation/);
+  assert.deepEqual(f.effects,[]);
+});
+for(const hazard of ['stopped','missing owner','replaced owner'])test(`loaded owner history observation rejects ${hazard} on revalidation`,async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const lease=p.pluginExecutionLease,review=p.reservePageHistoryObservation();
+  if(hazard==='stopped')p.lifecycleStopped=true;
+  else p.pluginExecutionLease=hazard==='missing owner'?undefined:{...lease};
+  try {assert.throws(()=>review.assertCurrent(),/stopped|current owner/i);}
+  finally {p.lifecycleStopped=false;p.pluginExecutionLease=lease;review.release();}
+  const next=p.reservePageHistoryObservation();next.assertCurrent();next.release();
+  assert.deepEqual(f.effects,[]);
+});
+for(const hazard of ['startupPending','updateInProgress','bulkCatalogMutationInProgress','workflowEditPending','pagePreparation',
+  'sharedWorkflowExecutions','definitionStarts','runningProcesses','runningCodexClients','legacyAttempts','workflowDelayControllers',
+  'sharedCompletions','pageTerminalOpening','terminal claim','live terminal','publication','pending write'])
+test(`loaded owner history observation refuses ${hazard} before and during observation`,async t=>{
+  const f=pluginFixture(t),{p}=f;await p.loadSettings();
+  const set=value=>{
+    if(hazard==='terminal claim')p.settings.pageTerminalClaims=value?[{id:'claim',pageId:'main',directory:f.vault,createdAt:new Date().toISOString()}]:[];
+    else if(hazard==='live terminal')p.cliTerminals={sessions:value?[{id:'terminal',cwd:f.vault,label:'PRIVATE_TERMINAL',exited:false}]:[]};
+    else if(hazard==='publication')p.settingsPublicationState=value?'uncertain':'ready';
+    else if(hazard==='pending write')Object.defineProperty(p.settingsWriter,'hasPendingWrites',{configurable:true,get:()=>value});
+    else if(typeof p[hazard]==='boolean')p[hazard]=value;
+    else if(value)p[hazard].set?p[hazard].set('synthetic',{}):p[hazard].add('synthetic');
+    else p[hazard].clear();
+  };
+  const catalog=fs.readFileSync(f.file);set(true);
+  assert.throws(()=>p.reservePageHistoryObservation(),/history observation/i);set(false);
+  const review=p.reservePageHistoryObservation();set(hazard==='pagePreparation'?false:true);
+  assert.throws(()=>review.assertCurrent(),/history observation/i);
+  set(false);review.release();
+  const next=p.reservePageHistoryObservation();next.assertCurrent();next.release();
+  assert.deepEqual(fs.readFileSync(f.file),catalog);assert.deepEqual(f.effects,[]);
+});
 
 test('copied disposition cannot resolve a retained admission or authorize resume',async t=>{
   const f=fixture(t),dir=path.join(f.directory,'runtime'),config={tasks:[],workflows:[]};

@@ -1,8 +1,101 @@
 # Crear páginas y lanzar requisitos desde la CLI
 
+## Candidata 1.7.37: recuperación en Linux
+
+`review-page-history` revisa la solicitud original sin modificarla. En Linux,
+`plan-page-archive --vault ROOT --request ABSOLUTE_JSON` acepta
+`{requestId,selectedRunIds,reviewHash}` y devuelve `planHash`.
+Ni la revisión ni el plan ejecutan el archivado.
+
+Con autorización para archivar, añade `planHash` al mismo JSON y ejecuta
+`apply-page-archive --vault ROOT --request ABSOLUTE_JSON`. Repetir una
+decisión finalizada consulta la misma Page. Tras una respuesta incierta,
+usa `inspect-page-archive` antes de actuar. `recover-page-archive` con la
+misma decisión puede continuar una retirada interrumpida bajo el mismo
+propietario o finalizar una Page registrada. No presupongas que cambiar de
+propietario permite reanudar cualquier etapa; conserva el recibo original.
+
+Any `page-history-archive-*` entry beside the runtime is retained transaction
+evidence, even if its runtime marker is missing or it claims to be committed.
+Ordinary execution, Page creation, settings writes, cleanup and update remain
+blocked; read-only evidence inspection remains available. Do not remove archive
+directories, markers or leases manually. Unknown historical effects remain unknown.
+No 1.7.37 release, native acceptance or real-data operation is claimed here.
+
+### Read-only inspection after interruption
+
+The development CLI also provides:
+
+```text
+node CLI inspect-page-archive --vault ROOT --request-id ORIGINAL_ID
+```
+
+This works without a running owner, including a retained dead-owner lease or
+blocked plugin startup. It does not acquire/recover a lease, migrate settings,
+publish a mailbox, run Git, dispatch a request or change evidence. It observes
+the original request's archive only; it is not a complete installation inventory.
+
+`status:"observed"` reports byte/provenance checks and one of `prepared`,
+`retiring`, `retired`, `reservation-observed` or `continuation-observed`.
+`reservation-observed` means the exact effect-free native queued receipt is
+present while the transaction marker remains and all recorded retirement is
+complete. It does not enqueue creation, transfer ownership or open admission.
+`archiveIntegrity:"verified"`
+means the bounded archived bytes match the retained plan, not that the plan is
+authorized, the archive is eligible, or Git/registration succeeded. A continuation
+summary is explicitly recorded state (`recordedCreated`), not verified effects.
+`effectsVerified:false`, `authorizesCreation:false` and `recoveryAvailable:false`
+remain mandatory. Unknown effects remain unknown.
+
+Incomplete, unsafe, mismatched or observably changing evidence returns
+`status:"inspection-required"`, `archiveIntegrity:"unverified"` and exit **2**,
+without parser excerpts or private paths/content. `status:"no-archive"` means
+only that no archive for this original ID was observed; it is not admission.
+The observation rejects detected changes across cooperative reads but is not a
+locked snapshot. Preserve all evidence and ownership; apply/recovery are still
+unavailable. Never resend creation, remove a marker, or recover a lease merely
+because inspection returned successfully.
+
 Candidato 1.7.25. Requiere `pageCreation:1` en la CLI y en el propietario del runtime. Consultar `version` y `help` del paquete instalado antes de usarlo; compilar no actualiza una instalación existente.
 
 ## Preparar una petición
+
+### Owner-managed history review (unfinished development capability)
+
+Consult the exact executable's `help`; published 1.7.36 does not provide this
+development command:
+
+```text
+node CLI review-page-history --vault ROOT --request ABSOLUTE_JSON
+```
+
+The regular JSON file is limited to 48,000 bytes and accepts only:
+
+```json
+{"requestId":"original-blocked-request","selectedRunIds":["first-run","second-run"]}
+```
+
+This is a read-only **history** review, not consent or an archive command. The
+actual loaded owner handles it exclusively; without an owner the existing
+foreground host acquires its normal lease. Ownership/mailbox transport may write
+its ordinary private receipts, but review writes no plan, catalog, Git resource or
+historical evidence. An incompatible owner never falls back to another executor.
+
+The initial subset requires absent legacy Main definitions, verifiable unknown
+evidence and its full successor closure, a verified original pre-Git refusal, and
+no detected local reference, activity or resource conflict. Unknown operational
+inventory fails closed. Present/changed/ambiguous definitions are separate refusal
+reasons; missing definitions do not establish independence. Review binds exact
+evidence, original source/requirement identity, reserved Page and actual settings
+using digests, without returning historical paths, text or outputs. Repeating an
+unchanged review does not create a Page.
+
+Even `status:"reviewed"` returns `authorizesCreation:false` and
+`applyAvailable:false`. The transaction barriers, recoverable archival, one linked
+continuation, complete safety/performance verification and native Obsidian
+acceptance are unfinished. There is **no supported unblock procedure yet**; do not
+treat the hash as authorization, delete evidence, fabricate mappings, or retry
+creation with a fresh ID. Preserve the original receipt and unknown outcomes.
 
 Guardar un archivo JSON regular de hasta 60 KB. Este ejemplo crea una página con rama y worktree nuevos, entrega el requisito y solicita ejecutar un workflow existente. Sustituir las rutas y el ID del workflow:
 
@@ -143,6 +236,66 @@ own strict checks. See the [Page independence limits](../docs/work-pages.md#new-
 This candidate contract does not imply publication, real-vault installation or
 native Ubuntu acceptance; those observations require separate artifact-identified
 evidence, not build/package checks or plugin/DOM mocks.
+
+### Read-only multi-run diagnosis (unfinished development candidate)
+
+The development CLI adds:
+
+```text
+node CLI inspect-page-history --vault ROOT --request-id ORIGINAL_REQUEST_ID
+```
+
+Use absolute `CLI` and `ROOT` paths and check that this exact package's `help`
+advertises the command. This is not available in the published base 1.7.36.
+It reads the retained request and persisted catalog without acquiring ownership
+or rewriting the original receipt. The JSON separates:
+
+- `original`: validated request's recorded `pageId`, `status`, `created`, and
+  allowlisted history `errorCode` when present.
+- `assessmentSource:"persisted_read_only"` and `authorizesCreation:false`:
+  this is not live-owner activity proof, admission or an archive authorization.
+- `assessment`: `schemaVersion:1`, `complete`, sorted `runs` with `runId` and
+  `checks`, plus installation-level `checks`. Each check has allowlisted
+  `check`, `status`, `reason` and fixed `nextAction`.
+
+Two unprefixed Main runs are reported separately, each with failed
+`page_identity` and `page_mapping` checks; downstream independence is unavailable.
+Missing identity/mapping does **not** prove independence. `complete:false`
+explicitly signals unavailable proof, invalid evidence, pending writes or an
+incomplete inventory. At most 64 runs are assessed, with at most four checks per
+run; overflow is not a clean assessment. A complete assessment can still contain
+blocking checks and never means creation is authorized. Local history is labelled
+`LOCAL_HISTORY`; its normal activity/recovery checks remain required.
+
+`PAGE_MAPPING_MISSING` means no retained row attributes that run;
+`PAGE_MAPPING_INCONSISTENT` means retained attribution exists but fails the
+expected identity/revision/phase comparison. Neither is repaired by inspection.
+Reason, check and status are validated together; run checks cannot masquerade as
+installation checks or report invalid evidence as verified/complete.
+Installation `data.json.<token>.tmp` remnants, catalog write locks/intents and
+runtime temporary/write/update/recovery markers make the observation incomplete
+with `PENDING_WRITE`. Marker names and contents are not included in the output.
+Pending markers are checked again after the asynchronous catalog/receipt
+observation. A detected catalog, retained-request or history-evidence change
+discards the run assessment and reports `INVENTORY_INCOMPLETE`. The comparison
+covers runtime entry names, root JSON/snapshot bytes, and the `page-definitions`
+and `page-requests` entries/bytes. It refuses unsafe files, more than 512 observed
+entries, files above 16 MiB or more than 64 MiB of compared evidence. It does not
+follow historical paths or serialize evidence bytes/hashes. This is not a locked
+snapshot, detection of every transient write, or proof that writers are absent.
+The same persisted observation can run beside a loaded owner without acquiring
+its lease or sending a mutation through its mailbox; it is **not** an owner-bound
+eligibility or activity response.
+
+Output excludes raw journals, prompts, outputs, disposition reasons and historical
+paths. Do not edit internal files to supply missing mapping. Reusing the original
+creation ID preserves its refusal; another ID alone still fails admission.
+
+**Delivery limit:** reviewed archival, one linked continuation, current-owner
+eligibility proof and New Page assistance are not implemented by this slice.
+There is no archive/apply/reset command to run, and this diagnostic does not yet
+unblock the migrated-vault case. No native Ubuntu/Obsidian acceptance, completed
+1.7.37 package, publication or real-vault installation is claimed.
 
 ### Explicit partial-registration recovery
 

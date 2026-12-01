@@ -155,6 +155,7 @@ function pluginHarness(payload) {
   ] };
   plugin.settings = { tasks: [task], workflows: [workflow], workingDirectory: 'C:/test-vault', opencodePath: 'opencode' };
   plugin.app = { vault: { adapter: { basePath: 'C:/test-vault' } } };
+  require('./helpers/unit-execution-location.cjs')(plugin);
   plugin.runningProcesses = new Map(); plugin.stoppingWorkflows = new Set();
   plugin.workflowRuntime = new Map([[workflow.id, { stepOutputs: new Map() }]]);
   plugin.saveSettings = async () => {};
@@ -277,6 +278,7 @@ function stopCardHarness(globals = {}) {
     process, Buffer, console, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
   });
   const plugin = new bundle.exports.default();
+  require('./helpers/unit-execution-location.cjs')(plugin);
   const binding = { runId: 'run-1', workflowId: 'wf', stepId: 'a', stepIndex: 0, revision: 1 };
   const task = { id: 't', name: 'Task', taskKind: 'codex', prompt: '', status: 'running', output: '', scheduleType: 'manual', runtimeExecution: binding };
   const workflow = { id: 'wf', steps: [{ id: 'a', taskId: 't' }, { id: 'b', stepKind: 'code' }] };
@@ -742,7 +744,7 @@ test('shared checkpoints cannot regress, change run or overwrite a replacement o
   p.app = { vault: { adapter: { basePath: 'fixture' } } };
   // This unit fixture controls the host and persistence; location validation
   // is exercised through real installations in workflow-compatibility.
-  p.selectedExecutionLocation = () => ({ vault: 'fixture', installationDirectory: 'fixture/install' });
+  require('./helpers/unit-execution-location.cjs')(p);
   p.saveSettings = async () => {}; p.loadSettings = async () => { loads++; };
   h.setRunner(async options => { callback = options.onCheckpoint; ready(); return await new Promise(resolve => finish = resolve); });
   const pending = p.runSharedWorkflow('wf'); await started;
@@ -1254,7 +1256,7 @@ for (const kind of ['task', 'workflow']) test(`Play blocks delegates and direct 
   h.task.status = 'pending'; h.task.taskKind = 'code'; h.task.code = 'output="once";';
   Object.assign(h.workflow,{name:'Shared',status:'pending',steps:[{id:'a',stepKind:'code',code:'output="once";'}]});
   p.app = {vault:{adapter:{basePath:'fixture'}}};
-  p.selectedExecutionLocation = () => ({vault:'fixture',installationDirectory:'fixture/install'});
+  require('./helpers/unit-execution-location.cjs')(p);
   p.settingsWriter = {fork(){return this;}};
   let releaseSave, finish, checkpoint, saves = 0, runs = 0;
   p.saveSettings = () => ++saves === 1 ? new Promise(resolve => releaseSave = resolve) : Promise.resolve();
@@ -1338,7 +1340,7 @@ test('shared save failure releases Play for retry without invoking the runtime',
   p.sharedWorkflowExecution = undefined; delete h.task.runtimeExecution;
   Object.assign(h.workflow,{name:'Retry',status:'pending',steps:[{id:'a',stepKind:'code',code:'output="once";'}]});
   p.app = {vault:{adapter:{basePath:'fixture'}}};
-  p.selectedExecutionLocation = () => ({vault:'fixture',installationDirectory:'fixture/install'});
+  require('./helpers/unit-execution-location.cjs')(p);
   p.settingsWriter = {fork(){return this;}};
   let runs = 0;
   p.saveSettings = async () => {throw Error('synthetic save failure before host');};

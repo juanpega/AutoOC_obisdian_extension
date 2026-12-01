@@ -188,6 +188,7 @@ test('classic callbacks cannot complete a stopped task or replacement workflow a
   for(const kind of ['task','step']) {
     let release, completions=0;
     const p=new Plugin();p.app={vault:{adapter:adapter(root,()=>new Promise(resolve=>{release=resolve;}))}};p.saveSettings=async()=>{};
+    require('./helpers/unit-execution-location.cjs')(p);
     const item={id:'code',name:'Code',status:'running',scheduleType:'once',codeAllowVault:true,code:'vault.write("late.md","saved");'};
     p.settings={tasks:[item],logsEnabled:false};p.completeStep=async()=>{completions++;};
     p.workflowRuntime=new Map([['wf',{stepOutputs:new Map()}]]);
@@ -203,6 +204,7 @@ test('classic callbacks cannot complete a stopped task or replacement workflow a
 
 test('plugin unload cancels pending refresh and preserves uncertain state without later Code writes', async t => {
   const root=fixture(t),p=new Plugin();let job,saves=0;
+  require('./helpers/unit-execution-location.cjs')(p);
   p.app={vault:{adapter:{basePath:root,queue:fn=>{job=fn;return new Promise(()=>{});},reconcileInternalFile:async()=>{throw Error('late refresh');}}},workspace:{detachLeavesOfType:()=>{}}};
   p.saveSettings=async()=>{saves++;};p.stopMcpBridge=async()=>{};
   const task={id:'code',name:'Code',scheduleType:'once',codeAllowVault:true,code:'vault.append("unload.md","once");'};
@@ -223,6 +225,7 @@ test('built classic task and step wait for refresh, including partial script fai
   for (const kind of ['task','step']) for (const fails of [false,true]) {
     let release, settled=false;
     const p=new Plugin();p.app={vault:{adapter:adapter(root,()=>new Promise(resolve=>{release=resolve;}))}};p.saveSettings=async()=>{};
+    require('./helpers/unit-execution-location.cjs')(p);
     const item={id:'code',name:'Code',scheduleType:'once',codeAllowVault:true,code:'vault.write("classic.md","saved");'+(fails?'throw Error("partial");':'output="done";')};
     p.settings={tasks:[item],logsEnabled:false};
     p.workflowRuntime=new Map([['wf',{stepOutputs:new Map()}]]);

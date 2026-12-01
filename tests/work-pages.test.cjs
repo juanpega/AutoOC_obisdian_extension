@@ -79,6 +79,7 @@ test('Linux resume and reconcile reject foreign archived Pages before terminal o
   const before=JSON.stringify(config),admission={exports:{}};
   const stubs={
     './work-pages':module.exports,
+    './page-history-barrier':{assertNoPageHistoryRotation:runtime=>assert.equal(runtime,'/synthetic/runtime')},
     './installed-workflow-location':{resolveInstalledWorkflowLocation:()=>({runtimeDirectory:'/synthetic/runtime',configurationFile:'/synthetic/data.json'}),ensureInstalledWorkflowRuntime(){}},
     './path-identity':{physicalPath:p=>p},
     './execution-coordinator':{executionCoordinator:()=>({knows:()=>false,admit:denied})},

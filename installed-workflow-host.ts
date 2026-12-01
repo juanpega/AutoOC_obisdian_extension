@@ -1,4 +1,5 @@
 import { assertWorkflowEnabled } from "./catalog-availability";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import {captureExecutionHistoryPolicy} from "./execution-history";
 import {maintainExecutionHistory} from "./execution-history-cleanup";
 import { selectCodeStep } from "./workflow-code-step";
@@ -65,6 +66,7 @@ export async function runInstalledWorkflow(options: InstalledWorkflowOptions) {
   if (options.pageId && options.pageId !== "main") return runPageWorkflow(options);
   const location = resolveInstalledWorkflowLocation(options.vault, options.installationDirectory);
   const {vault, configurationFile, runtimeDirectory} = location;
+  assertNoPageHistoryRotation(runtimeDirectory);
   // Reject a foreign reservation before reading the catalog or creating runtime.
   // The caller retains its lease, including on failure.
   if (options.lease) {

@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import {assertNoPageHistoryRotation} from "./page-history-barrier";
 import * as path from "path";
 import { randomUUID, createHash } from "crypto";
 import { physicalPath } from "./path-identity";
@@ -205,18 +206,22 @@ export class ExecutionJournal {
 
   static async create(lease: ExecutionLease, workflowId: string, definitionHash: string, entryStep: string,timing?:TimingContext, historyPolicy?:ExecutionHistoryPolicy) {
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     const state: RunCheckpoint = {schemaVersion:1,runId:randomUUID(),workflowId,definitionHash,revision:0,createdAt:new Date().toISOString(),phase:"ready",nextStepId:entryStep,steps:[]};
     if(historyPolicy)state.historyPolicy={...historyPolicy};
     validateExecutionCheckpoint(state);
     const file = path.join(lease.directory, state.runId + ".json");
     if (fs.existsSync(file)) throw new Error("Execution identity already exists");
-    await atomicSettingsWrite(file, state,fs.promises,undefined,timing);
+    await atomicSettingsWrite(file, state,fs.promises,async()=>{
+      lease.assertOwned();assertNoPageHistoryRotation(lease.directory);
+    },timing);
     lease.assertOwned();
     return new ExecutionJournal(lease, file, state,timing);
   }
 
   static open(lease: ExecutionLease, runId: string, definitionHash: string,timing?:TimingContext) {
     lease.assertOwned();
+    assertNoPageHistoryRotation(lease.directory);
     if (!/^[a-zA-Z0-9-]+$/.test(runId)) throw new Error("Invalid execution identity");
     const file = path.join(lease.directory, runId + ".json");
     if (fs.lstatSync(file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
@@ -276,6 +281,7 @@ export class ExecutionJournal {
   private update(change: (next: RunCheckpoint, original:string) => void): Promise<void> {
     const operation = (writes.get(this.file) || Promise.resolve()).then(async () => {
       this.lease.assertOwned();
+      assertNoPageHistoryRotation(this.lease.directory);
       if (fs.lstatSync(this.file).isSymbolicLink()) throw new Error("Execution checkpoint cannot be a link");
       const previous = fs.readFileSync(this.file, "utf8");
       if (JSON.stringify(JSON.parse(previous)) !== JSON.stringify(this.state)) throw new Error("Execution checkpoint changed");
@@ -284,6 +290,7 @@ export class ExecutionJournal {
       change(next,previous); next.revision++; validateExecutionCheckpoint(next);
       await atomicSettingsWrite(this.file, next, fs.promises, async()=>{
         this.lease.assertOwned();
+        assertNoPageHistoryRotation(this.lease.directory);
         const stat=fs.lstatSync(this.file);
         if(!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || fs.readFileSync(this.file,"utf8")!==previous)throw new Error("Execution checkpoint changed before publication");
         if(next.disposition) {

@@ -16,6 +16,14 @@ import {requestPluginPageCreation} from "./cli-plugin-requests";
 import {requestPluginPageManagement} from "./cli-plugin-requests";
 import {parsePageManagementArgs,pageManagementHelp} from "./page-management";
 import {readPageCreationRequest,readPageRecoveryRequest,inspectPageCreation,pageCreationHelp} from "./page-creation";
+import {inspectPageHistory} from "./page-history-inspection";
+import {inspectPageHistoryArchive} from "./page-history-archive-inspection";
+import {validPageHistoryReviewRequest} from "./page-history-review";
+import {archivePageHistoryCommand,readArchiveDecision} from "./page-history-archive";
+import {validArchiveDecision,type ArchiveAction} from "./page-archive-contract";
+import {requestPluginArchive} from "./cli-plugin-requests";
+import {reviewStandalonePageHistory} from "./standalone-pages";
+import {requestPluginPageHistoryReview} from "./cli-plugin-requests";
 import {createStandalonePage,runStandaloneWorkflowWithPages} from "./standalone-pages";
 import {workflowEditDefinition,workflowEditHash,validWorkflowEdit,workflowEditSizeError,WORKFLOW_EDIT_MAX_CHANGES_BYTES,WORKFLOW_EDIT_MAX_PATCH_BYTES} from "./workflow-edit";
 import {resolveInstalledWorkflowLocation} from "./installed-workflow-location";
@@ -29,6 +37,26 @@ const version = AUTOOC_VERSION;
 
 async function main(args: string[]) {
   const [command, ...rest] = args;
+  if(command==="prepare-page-return"||command==="finalize-page-archive"){
+    const preparing=command==="prepare-page-return",flag=preparing?"--plan-sha256":"--seal-sha256";
+    if(rest.length!==6||rest[0]!=="--vault"||!path.isAbsolute(rest[1])||rest[2]!=="--request-id"||rest[4]!==flag)throw new Error(`Use ${command} --vault ROOT --request-id ORIGINAL ${flag} HASH`);
+    const {finishArchiveReturn,sealArchiveReturn}=await import("./page-archive-finalize");
+    return {version,...await (preparing?sealArchiveReturn:finishArchiveReturn)(rest[1],rest[3],rest[5])};
+  }
+  if(command==="inspect-page-archive"){
+    if(rest.length!==4||rest[0]!=="--vault"||!path.isAbsolute(rest[1])||rest[2]!=="--request-id"||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(rest[3]))throw new Error("Use inspect-page-archive --vault ROOT --request-id ORIGINAL_ID");
+    const result=await inspectPageHistoryArchive(rest[1],rest[3]);
+    if(result.status==="inspection-required")process.exitCode=2;
+    return {version,...result};
+  }
+  if(["plan-page-archive","apply-page-archive","recover-page-archive"].includes(command)){
+    if(rest.length!==4||rest[0]!=="--vault"||!path.isAbsolute(rest[1])||rest[2]!=="--request"||!path.isAbsolute(rest[3]))throw new Error("Use --vault ROOT --request ABSOLUTE_JSON");
+    const q=readArchiveDecision(rest[3]);if(!validArchiveDecision(command,q))throw new Error("Invalid archive decision");
+    const result=await requestPluginArchive(resolveInstalledWorkflowLocation(rest[1]).runtimeDirectory,{command:"page-history-archive",action:command as ArchiveAction,request:q})??await archivePageHistoryCommand(command,rest[1],q);
+    if("created" in result&&!result.created)process.exitCode=1;
+    return {version,...result};
+  }
   if(command==="share-workflows") {
     if(rest[0]!=="--vault"||!path.isAbsolute(rest[1]||"")||!(rest.length===3&&rest[2]==="--status"||rest.length===4&&rest[2]==="--request"&&path.isAbsolute(rest[3])))throw new Error("Use share-workflows --vault ROOT --status or --request ABSOLUTE_JSON");
     let request:any={action:"status"};
@@ -78,6 +106,24 @@ async function main(args: string[]) {
       else if(result.state==="not-accepted" || result.checkpoint?.phase==="failed")process.exitCode=1;
       return {version,...result};
     } finally {process.off("SIGINT",abort);process.off("SIGTERM",abort);}
+  }
+  if(command==="inspect-page-history"){
+    if(rest.length!==4 || rest[0]!=="--vault" || !path.isAbsolute(rest[1]) || rest[2]!=="--request-id" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(rest[3]))throw new Error("Use inspect-page-history --vault ROOT --request-id ID");
+    return {version,...await inspectPageHistory(rest[1],rest[3])};
+  }
+  if(command==="review-page-history"){
+    if(rest.length!==4 || rest[0]!=="--vault" || !path.isAbsolute(rest[1]) || rest[2]!=="--request" || !path.isAbsolute(rest[3]))
+      throw new Error("Use review-page-history --vault ROOT --request ABSOLUTE_JSON");
+    const stat=fs.lstatSync(rest[3]);
+    if(!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.size>48000)throw new Error("History review request must be a regular JSON file of at most 48000 bytes");
+    let request:any;
+    try{request=JSON.parse(fs.readFileSync(rest[3],"utf8"));}catch{throw new Error("Invalid history review JSON");}
+    if(!validPageHistoryReviewRequest(request))throw new Error("Invalid history review request; use requestId and selectedRunIds only");
+    const location=resolveInstalledWorkflowLocation(rest[1]);
+    const result=await requestPluginPageHistoryReview(location.runtimeDirectory,request) || await reviewStandalonePageHistory(rest[1],request);
+    if(result.status==="blocked")process.exitCode=1;
+    return {version,...result};
   }
   if(command==="create-page" || command==="recover-page-request" || command==="inspect-page-request"){
     const inspect=command==="inspect-page-request",recover=command==="recover-page-request";
@@ -179,7 +225,7 @@ async function main(args: string[]) {
     }
     return {version,...recoverExecutionLease(directory,rest[3])};
   }
-  if (command === "version" && !rest.length) return { version, experimental: true, workflowSharing:1, capabilities: ["share-workflows","review-page","page-action","recover-publication","inspect-request", "follow", "list", "status", "pages", "create-page", "recover-page-request", "inspect-page-request", "run", "resume", "reconcile", "stop", "recover-lease", "inspect-settings-write", "recover-settings-write", "approve", "deny", "abandon","inspect-terminal","dispose-terminal","maintain-release","export-workflow","edit-workflow","export-task","edit-task"], taskSelection:true, codeStepSelection:true, nestedWorkflows:1, catalogAvailability:1, pageSelection:1, pageCreation:1, pageCreationRecovery:1, pageManagement:1, pluginRequests:1,requestInspection:1,phaseTimings:1,taskEditing:1,workflowEditing:1,workflowEditMaxChangesBytes:WORKFLOW_EDIT_MAX_CHANGES_BYTES };
+  if (command === "version" && !rest.length) return { version, experimental: true, workflowSharing:1, capabilities: ["share-workflows","review-page","page-action","recover-publication","inspect-request", "follow", "list", "status", "pages", "create-page", "recover-page-request", "inspect-page-request","inspect-page-archive", ...(process.platform==="linux"?["prepare-page-return","finalize-page-archive"]:[]), "run", "resume", "reconcile", "stop", "recover-lease", "inspect-settings-write", "recover-settings-write", "approve", "deny", "abandon","inspect-terminal","dispose-terminal","maintain-release","export-workflow","edit-workflow","export-task","edit-task"], taskSelection:true, codeStepSelection:true, nestedWorkflows:1, catalogAvailability:1, pageSelection:1, pageCreation:1, pageCreationRecovery:1, pageManagement:1, pluginRequests:1,requestInspection:1,phaseTimings:1,taskEditing:1,workflowEditing:1,workflowEditMaxChangesBytes:WORKFLOW_EDIT_MAX_CHANGES_BYTES };
   if (command === "help" && !rest.length) return { workflowSharing:{capability:1,usage:"share-workflows --vault ROOT --status | --request ABSOLUTE_JSON",actions:["connect","publish","review","apply","distribute"],contract:"Loaded owner required. Review returns explicit identity mapping and reviewHash; apply requires both, replaceLocal and acceptPermissions. Distribution needs target project IDs and observed localHash; closed targets remain pending. See Docs/workflow-sharing.md and the portable guide."}, pageManagement:pageManagementHelp, publicationRecovery:"recover-publication --vault ROOT --workflow ID --run ID --revision N --journal-sha256 HASH --definition-hash HASH. Unload plugin first. Continues pending forward-only Code steps after a verified pre-effect publication failure.", requestInspection: "inspect-request|follow --vault ROOT <--request-id UUID|--run ID> [--include-output true]; follow also accepts --timeout-ms (0..86400000, default 30000). Read-only; never executes or cancels work. States: not-accepted, running, finished, unknown. Exit 2 means uncertainty or wait timeout; retain the same identity and do not launch again. Stored output is opt-in; diagnostics contain numeric phase timings and optional allowlisted failure stage, class, code, reason and code locations; never arbitrary error text or private paths.", pageCreation:pageCreationHelp, usage: "node autooc-cli.cjs <list|status|pages> --vault <absolute-path>", execution: "<run|resume|reconcile|stop> --vault <absolute-path> <--workflow id [--step code-step-id]|--task id> [--run <run-id> for resume/reconcile/stop] [--page <id|main>]", nestedWorkflows:"Workflow steps reference workflowId in the catalog; exports use workflowExportId and schema 1.7.0. Run, stop, reconcile and resume select the parent workflow/run. Child schedules are ignored; cycles and more than 16 levels are rejected.", pages:"pages --vault <absolute path> lists page IDs without creating folders. Omit --page or use --page main for legacy Main workspace behavior, including task-specific folders. Custom --page selects an existing page for run/resume/reconcile/stop; status --vault <absolute path> --page <id> shows its runs. --step is Main workspace only. The current shell folder never selects a page. Plugin delegation requires pageSelection:1; a loaded older plugin is rejected before submission. Standalone execution keeps one owner per installation and requires compatible non-GUI tasks.", catalog:"list/status include disabled, blockedByDisabled, disabledReason and codeSteps; these are availability gates, not proof of readiness or live activity.", codeSteps:"--step selects one Code step with empty input/outputs and preserves the full workflow result. Requires codeStepSelection:true in CLI and loaded host. run/resume reject disabled items; reconcile/stop remain available for the exact recorded execution.", settingsWriteRecovery:"inspect-settings-write --vault <absolute path>; recover-settings-write --vault <absolute path> --decision <absolute JSON file>. Requires reviewed inspectionHash, token, transactionId, reason, preserveCatalog:true and executionsResumed:false. Never resumes or recovers the execution lease.", recovery:"recover-lease --vault <absolute-path> --owner <observed-owner-token>", decision:"<approve|deny> --vault <absolute-path> --run <run-id> --approval <observed-token>", terminalDisposition:"inspect-terminal --vault <absolute vault> --run <id>; dispose-terminal --vault <absolute vault> --decision <absolute JSON file containing the exact inspection plus reason and acknowledgedUnknownEffects:true>. Unload plugin first. Keeps historical phase and unknown outcome.",maintenance:"maintain-release --vault <absolute vault> <--inspect|--install|--decisions absolute-JSON-file> from a separate extracted corrected package; --install preserves all historical runs without resolving them; optional decisions are an array of individually reviewed inspections plus reason and acknowledgedUnknownEffects:true. Backs up and installs under one lease. Never recovers locks.",abandonment:"abandon --vault <absolute-path> --workflow <id or @task:ID> --run <run-id> --revision <observed-revision> --reason <human-decision> --acknowledge-unknown-effects true (close/disable plugin first; preserves unknown outcome, does not stop external processes)", taskEditing: "export-task --vault <absolute-path> --task ID --out <new absolute JSON file>; edit-task --vault <absolute-path> --task ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name and prompt only. Shared task changes affect every referencing workflow. Maximum changes 2 MiB; patch 3 MiB. Requires taskEditing:1 on loaded host.", workflowEditing: "export-workflow --vault <absolute-path> --workflow ID --out <new absolute JSON file>; edit-workflow --vault <absolute-path> --workflow ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name/description/existing step text only. Serialized changes: maximum 2097152 UTF-8 bytes (2 MiB), including JSON escapes; patch file: 3145728 bytes (3 MiB). Large edits require a host advertising workflowEditMaxChangesBytes.", experimental: true, foreground:true };
   if (["run","resume","reconcile","stop"].includes(command)) {
     const values = new Map<string,string>();
@@ -291,8 +337,12 @@ async function main(args: string[]) {
 
 main(process.argv.slice(2)).then(result=>{process.stdout.write(JSON.stringify(result) + "\n");}).catch(error=>{
   // Filesystem errors can include paths; report only stable diagnostics.
-  const message = error instanceof Error && !(error as NodeJS.ErrnoException).code ? error.message : "Cannot read the selected AutoOC installation.";
   const code=(error as NodeJS.ErrnoException)?.code;
+  const message = code==="PAGE_HISTORY_ARCHIVE_UNAVAILABLE"
+    ? "Page history archive application is unavailable: scoped continuation and restart recovery are not verified; preserve originals and use read-only inspection"
+    : code==="PAGE_HISTORY_ROTATION_PENDING"
+    ? "Page history rotation requires inspection and recovery before starting or changing work"
+    : error instanceof Error && !code ? error.message : "Cannot read the selected AutoOC installation.";
   process.stderr.write(JSON.stringify({ error: message,...(error instanceof PluginRequestError?{requestId:error.requestId,runId:error.runId,state:error.state,nextAction:"inspect-request or follow; do not launch again"}:{}),...(typeof code==="string" && /^[A-Z][A-Z0-9_]+$/.test(code)?{errorCode:code}:{}) }) + "\n");
   process.exitCode = 1;
 });

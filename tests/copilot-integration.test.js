@@ -35,6 +35,7 @@ function createPlugin(tasks = [createTask()]) {
   plugin.settings = { ...DEFAULT_SETTINGS, tasks, workflows: [], logsEnabled: false, defaultCopilotModel: "copilot-default" };
   plugin.app = { vault: { adapter: { basePath: os.tmpdir() } } };
   plugin.manifest = { version: "1.6.0" };
+  require('./helpers/unit-execution-location.cjs')(plugin);
   plugin.saveSettings = async () => {};
   plugin.saveData = async () => {};
   plugin.getSecretsEnv = () => ({ AUTOOC_TEST_SECRET: "secret-fixture-value" });
