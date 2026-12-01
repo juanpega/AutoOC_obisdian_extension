@@ -50,12 +50,15 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const ownKeys = (value:any, keys:string[]) => value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key=>keys.includes(key));
 const text = (value:any, max:number, empty=false) => typeof value === "string" && value.length<=max && !value.includes("\0") && (empty || !!value.trim());
 export function validPageCreationRequest(value:any): value is PageCreationRequest {
+  return validRequestWithPaths(value,path.isAbsolute);
+}
+function validRequestWithPaths(value:any,isAbsolute:(v:string)=>boolean):value is PageCreationRequest{
   if (!ownKeys(value,["requestId","name","objective","requirementId","requirementText","mode","repository","branch","base","directory","allowGitignoreUpdate","launch"]) ||
       typeof value.requestId!=="string" || !requestId.test(value.requestId) || !text(value.name,200) || !["create","link","folder"].includes(value.mode) ||
       value.objective!==undefined && !text(value.objective,16000,true) || value.requirementId!==undefined && !text(value.requirementId,200) ||
       value.requirementText!==undefined && (!text(value.requirementText,40000) || !value.requirementId) ||
       value.allowGitignoreUpdate!==undefined && typeof value.allowGitignoreUpdate!=="boolean") return false;
-  const absolute = (v:any) => text(v,4096) && path.isAbsolute(v) && !/[\r\n]/.test(v);
+  const absolute = (v:any) => text(v,4096) && isAbsolute(v) && !/[\r\n]/.test(v);
   if (value.mode==="create") {
     if (!absolute(value.repository) || !text(value.branch,240) || !text(value.base,240) || value.directory!==undefined ||
         /[\r\n]/.test(value.branch+value.base) || value.branch.startsWith("-") || value.base.startsWith("-")) return false;
@@ -89,19 +92,35 @@ function fileFor(runtime:string,id:string,create=false):string {
   if(!requestId.test(id))throw new Error("Invalid page request ID");
   return path.join(directory(runtime,create),hash(id)+".json");
 }
-function readRecord(file:string):PageCreationRecord {
+const windowsDrivePath=(v:string)=>typeof v==="string"&&/^[a-z]:[\\/]/i.test(v)&&!v.includes("\0")&&!/[\r\n]/.test(v);
+function readRecord(file:string,observation=false):PageCreationRecord {
   const value=readJSON(file);
-  if(value?.schemaVersion!==1 || !validPageCreationRequest(value.request) || value.requestId!==value.request.requestId ||
+  const historical=observation&&process.platform!=="win32"&&value?.stage==="created"&&value.registered===true&&
+    value.request?.mode==="create"&&windowsDrivePath(value.request.repository);
+  const absolute=historical?windowsDrivePath:path.isAbsolute;
+  if(value?.schemaVersion!==1 || !validRequestWithPaths(value.request,absolute) || value.requestId!==value.request.requestId ||
       value.requestHash!==hash(JSON.stringify(normalize(value.request))) || !/^[a-f0-9-]{36}$/.test(value.pageId) ||
       !/^[a-f0-9-]{36}$/.test(value.owner) || !Array.isArray(value.waitForRuns) || value.waitForRuns.some((id:any)=>!text(id,256) || !/^[a-f0-9-]+$/.test(id)) ||
       !["queued","preparing","environment","created","launching","completed","blocked","needs-review"].includes(value.stage)) throw new Error("Invalid durable page request; evidence preserved");
-  if(value.page){validateWorkPages({workPages:[value.page]});if(value.page.id!==value.pageId)throw new Error("Page request identity changed");}
+  if(historical){
+    const p=value.page,i=value.preparedEnvironment;
+    if(!p||!i||p.kind!=="worktree"||p.worktreeRemoval||!windowsDrivePath(p.directory)||!windowsDrivePath(p.repository)||
+      p.branch!==value.request.branch||p.repository!==i.repository||p.directory!==i.directory||p.baseCommit!==i.baseCommit||
+      path.win32.normalize(p.directory)!==path.win32.join(p.repository,WORKTREE_FOLDER,value.pageId))
+      throw new Error("Inconsistent historical Page environment; evidence preserved");
+  }
+  if(value.page){
+    // Validate foreign paths using the catalog's historical-path rules on an
+    // observation-only copy. Never alter the archived flag on disk or in the result.
+    validateWorkPages({workPages:[historical?{...value.page,archived:true}:value.page]});
+    if(value.page.id!==value.pageId)throw new Error("Page request identity changed");
+  }
   if(value.registrationOnly!==undefined && typeof value.registrationOnly!=="boolean" ||
       value.recoveryHistory!==undefined && (!Array.isArray(value.recoveryHistory) || value.recoveryHistory.some((item:any)=>!item || !Number.isFinite(Date.parse(item.at)) || !["preparing","needs-review","environment"].includes(item.stage))))throw new Error("Invalid page recovery evidence");
   if(value.preparedEnvironment){
     const intent=value.preparedEnvironment;
-    if(value.request.mode!=="create" || intent.kind!=="worktree" || typeof intent.directory!=="string" || !path.isAbsolute(intent.directory) ||
-        typeof intent.repository!=="string" || !path.isAbsolute(intent.repository) || intent.branch!==value.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit))throw new Error("Invalid page environment intent");
+    if(value.request.mode!=="create" || intent.kind!=="worktree" || typeof intent.directory!=="string" || !absolute(intent.directory) ||
+        typeof intent.repository!=="string" || !absolute(intent.repository) || intent.branch!==value.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit))throw new Error("Invalid page environment intent");
   }
   return value;
 }
@@ -111,7 +130,10 @@ export function readPageCreationRecords(runtime:string):PageCreationRecord[] {
   if(!fs.existsSync(folder))return [];
   return fs.readdirSync(folder).map(name=>{
     if(!/^[a-f0-9]{64}\.json$/.test(name))throw new Error("Unreconciled page request evidence");
-    const record=readRecord(path.join(folder,name));
+    let record:PageCreationRecord;
+    try{record=readRecord(path.join(folder,name),true)}catch{
+      throw new Error(`Invalid durable page request ${name}; evidence preserved`);
+    }
     if(name!==hash(record.requestId)+".json")throw new Error("Page request identity changed");
     return record;
   });
@@ -129,7 +151,9 @@ function summary(record:PageCreationRecord):PageCreationResult {
     requirementFile:record.page?.requirementFile?.path,errorCode:record.errorCode,diagnostic:record.diagnostic,errorMessage:record.errorMessage,launchRunId:record.launchRunId,launchPhase:record.launchPhase,waitForRuns:record.waitForRuns};
 }
 export function inspectPageCreation(runtime:string,id:string):PageCreationResult {
-  return summary(readRecord(fileFor(runtime,id)));
+  const record=readRecord(fileFor(runtime,id),true);
+  if(record.requestId!==id)throw new Error("Page request identity changed");
+  return summary(record);
 }
 export function readPageRecoveryRequest(runtime:string,id:string):PageCreationRequest {
   return readRecord(fileFor(runtime,id)).request;
