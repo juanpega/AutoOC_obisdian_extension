@@ -3,6 +3,7 @@ import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
 import { performance } from "perf_hooks";
 import {createHash} from "crypto";
+import {readResetReceipt,resetHash} from "./history-reset-receipt";
 import { readExecutionCheckpoint, assertDispositionApplicable, type RunCheckpoint } from "./execution-journal";
 import { validateProgressBinding } from "./workflow-progress";
 import { hashTextCooperatively, parseCooperatively } from "./cooperative-json";
@@ -20,12 +21,18 @@ export function assertIdleJournals(runtime: string): Map<string, RunCheckpoint> 
 function assertJournals(runtime:string, independent?:(state:RunCheckpoint)=>boolean, foreign?:(state:RunCheckpoint)=>void):Map<string,RunCheckpoint> {
   if (fs.existsSync(path.join(runtime, "update-pending.json"))) throw new Error("Incomplete plugin update requires recovery before execution");
   const checkpoints = new Map<string, RunCheckpoint>();
+  const archived=new Map(readResetReceipt(runtime)?.entries);
   for (const name of fs.readdirSync(runtime)) {
     if (name.endsWith(".tmp") || name.endsWith(".write-lock")) throw new Error("Unfinished execution write requires reconciliation");
     if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue;
     let state:RunCheckpoint;
     try {state=readExecutionCheckpoint(runtime, name.slice(0, -5));}
     catch(error) {if(foreign)throw new PageHistoryError("PAGE_HISTORY_EVIDENCE_INVALID");throw error;}
+    // Historical records remain visible to inspection. Only the exact bytes
+    // selected by this installation are outside its operational generation.
+    // A changed journal, active state or later binding still requires proof.
+    if(archived.has(state.runId)&&["completed","failed","abandoned"].includes(state.phase)&&
+      resetHash(fs.readFileSync(path.join(runtime,name)))===archived.get(state.runId))continue;
     try {assertDispositionApplicable(runtime,state);}
     catch(error) {
       if(!foreign)throw error;
