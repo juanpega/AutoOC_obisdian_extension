@@ -7155,7 +7155,7 @@ var require_manifest = __commonJS({
     module2.exports = {
       id: "auto-oc",
       name: "AutoOC \u2014 OpenCode Task Scheduler",
-      version: "1.7.37",
+      version: "1.7.38",
       minAppVersion: "1.0.0",
       description: "Schedule and run OpenCode CLI tasks and visual workflows from Obsidian.",
       author: "JuanPe",
@@ -9869,8 +9869,11 @@ var hash = (text3) => (0, import_crypto10.createHash)("sha256").update(text3).di
 var ownKeys = (value2, keys) => value2 && typeof value2 === "object" && !Array.isArray(value2) && Object.keys(value2).every((key) => keys.includes(key));
 var text = (value2, max, empty = false) => typeof value2 === "string" && value2.length <= max && !value2.includes("\0") && (empty || !!value2.trim());
 function validPageCreationRequest(value2) {
+  return validRequestWithPaths(value2, path12.isAbsolute);
+}
+function validRequestWithPaths(value2, isAbsolute28) {
   if (!ownKeys(value2, ["requestId", "name", "objective", "requirementId", "requirementText", "mode", "repository", "branch", "base", "directory", "allowGitignoreUpdate", "launch"]) || typeof value2.requestId !== "string" || !requestId.test(value2.requestId) || !text(value2.name, 200) || !["create", "link", "folder"].includes(value2.mode) || value2.objective !== void 0 && !text(value2.objective, 16e3, true) || value2.requirementId !== void 0 && !text(value2.requirementId, 200) || value2.requirementText !== void 0 && (!text(value2.requirementText, 4e4) || !value2.requirementId) || value2.allowGitignoreUpdate !== void 0 && typeof value2.allowGitignoreUpdate !== "boolean") return false;
-  const absolute = (v) => text(v, 4096) && path12.isAbsolute(v) && !/[\r\n]/.test(v);
+  const absolute = (v) => text(v, 4096) && isAbsolute28(v) && !/[\r\n]/.test(v);
   if (value2.mode === "create") {
     if (!absolute(value2.repository) || !text(value2.branch, 240) || !text(value2.base, 240) || value2.directory !== void 0 || /[\r\n]/.test(value2.branch + value2.base) || value2.branch.startsWith("-") || value2.base.startsWith("-")) return false;
   } else if (!absolute(value2.directory) || value2.repository !== void 0 || value2.branch !== void 0 || value2.base !== void 0 || value2.allowGitignoreUpdate === true) return false;
@@ -9900,17 +9903,26 @@ function fileFor(runtime, id2, create = false) {
   if (!requestId.test(id2)) throw new Error("Invalid page request ID");
   return path12.join(directory(runtime, create), hash(id2) + ".json");
 }
-function readRecord(file) {
+var windowsDrivePath = (v) => typeof v === "string" && /^[a-z]:[\\/]/i.test(v) && !v.includes("\0") && !/[\r\n]/.test(v);
+function readRecord(file, observation = false) {
+  var _a;
   const value2 = readJSON(file);
-  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !validPageCreationRequest(value2.request) || value2.requestId !== value2.request.requestId || value2.requestHash !== hash(JSON.stringify(normalize(value2.request))) || !/^[a-f0-9-]{36}$/.test(value2.pageId) || !/^[a-f0-9-]{36}$/.test(value2.owner) || !Array.isArray(value2.waitForRuns) || value2.waitForRuns.some((id2) => !text(id2, 256) || !/^[a-f0-9-]+$/.test(id2)) || !["queued", "preparing", "environment", "created", "launching", "completed", "blocked", "needs-review"].includes(value2.stage)) throw new Error("Invalid durable page request; evidence preserved");
+  const historical = observation && process.platform !== "win32" && (value2 == null ? void 0 : value2.stage) === "created" && value2.registered === true && ((_a = value2.request) == null ? void 0 : _a.mode) === "create" && windowsDrivePath(value2.request.repository);
+  const absolute = historical ? windowsDrivePath : path12.isAbsolute;
+  if ((value2 == null ? void 0 : value2.schemaVersion) !== 1 || !validRequestWithPaths(value2.request, absolute) || value2.requestId !== value2.request.requestId || value2.requestHash !== hash(JSON.stringify(normalize(value2.request))) || !/^[a-f0-9-]{36}$/.test(value2.pageId) || !/^[a-f0-9-]{36}$/.test(value2.owner) || !Array.isArray(value2.waitForRuns) || value2.waitForRuns.some((id2) => !text(id2, 256) || !/^[a-f0-9-]+$/.test(id2)) || !["queued", "preparing", "environment", "created", "launching", "completed", "blocked", "needs-review"].includes(value2.stage)) throw new Error("Invalid durable page request; evidence preserved");
+  if (historical) {
+    const p = value2.page, i = value2.preparedEnvironment;
+    if (!p || !i || p.kind !== "worktree" || p.worktreeRemoval || !windowsDrivePath(p.directory) || !windowsDrivePath(p.repository) || p.branch !== value2.request.branch || p.repository !== i.repository || p.directory !== i.directory || p.baseCommit !== i.baseCommit || path12.win32.normalize(p.directory) !== path12.win32.join(p.repository, WORKTREE_FOLDER, value2.pageId))
+      throw new Error("Inconsistent historical Page environment; evidence preserved");
+  }
   if (value2.page) {
-    validateWorkPages({ workPages: [value2.page] });
+    validateWorkPages({ workPages: [historical ? { ...value2.page, archived: true } : value2.page] });
     if (value2.page.id !== value2.pageId) throw new Error("Page request identity changed");
   }
   if (value2.registrationOnly !== void 0 && typeof value2.registrationOnly !== "boolean" || value2.recoveryHistory !== void 0 && (!Array.isArray(value2.recoveryHistory) || value2.recoveryHistory.some((item) => !item || !Number.isFinite(Date.parse(item.at)) || !["preparing", "needs-review", "environment"].includes(item.stage)))) throw new Error("Invalid page recovery evidence");
   if (value2.preparedEnvironment) {
     const intent = value2.preparedEnvironment;
-    if (value2.request.mode !== "create" || intent.kind !== "worktree" || typeof intent.directory !== "string" || !path12.isAbsolute(intent.directory) || typeof intent.repository !== "string" || !path12.isAbsolute(intent.repository) || intent.branch !== value2.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit)) throw new Error("Invalid page environment intent");
+    if (value2.request.mode !== "create" || intent.kind !== "worktree" || typeof intent.directory !== "string" || !absolute(intent.directory) || typeof intent.repository !== "string" || !absolute(intent.repository) || intent.branch !== value2.request.branch || !/^[a-f0-9]{40,64}$/.test(intent.baseCommit)) throw new Error("Invalid page environment intent");
   }
   return value2;
 }
@@ -9919,7 +9931,12 @@ function readPageCreationRecords(runtime) {
   if (!fs11.existsSync(folder)) return [];
   return fs11.readdirSync(folder).map((name) => {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error("Unreconciled page request evidence");
-    const record = readRecord(path12.join(folder, name));
+    let record;
+    try {
+      record = readRecord(path12.join(folder, name), true);
+    } catch (e) {
+      throw new Error(`Invalid durable page request ${name}; evidence preserved`);
+    }
     if (name !== hash(record.requestId) + ".json") throw new Error("Page request identity changed");
     return record;
   });

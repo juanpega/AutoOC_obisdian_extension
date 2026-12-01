@@ -28,6 +28,30 @@ function foreignCreation(f,options){
   new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../workflow-definition.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
   return require('./helpers/foreign-creation.cjs')(f,mod.exports.prepareWorkflowDefinition,options);
 }
+test('Ubuntu reset reads a registered Windows create receipt without making it executable', {skip:process.platform!=='linux'},async t=>{
+  const f=fixture(t),created=await runtime.createStandalonePage(f.vault,f.request());
+  assert.equal(created.created,true);
+  const dir=path.join(f.installation,'runtime','page-requests'),name=fs.readdirSync(dir)[0],file=path.join(dir,name);
+  const record=JSON.parse(fs.readFileSync(file)),repo='D:\\synthetic\\project';
+  record.request.repository=repo;
+  record.requestHash=crypto.createHash('sha256').update(JSON.stringify(record.request)).digest('hex');
+  for(const entry of [record.page,record.preparedEnvironment]){
+    entry.repository=repo;entry.directory=path.win32.join(repo,'.autooc','worktrees',record.pageId);
+  }
+  const original=JSON.stringify(record);fs.writeFileSync(file,original);
+  const inspect=await call(['inspect-page-request','--vault',f.vault,'--request-id',record.requestId]);
+  assert.equal(inspect.code,0,inspect.stderr);assert.equal(inspect.value.status,'created');
+  const reset=(...args)=>call(['reset-history','--vault',f.vault,...args]);
+  const plan=await reset('--review');assert.equal(plan.code,0,plan.stderr);
+  assert.equal((await reset('--apply',plan.value.reviewHash)).code,0);
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+  const req=path.join(f.vault,'foreign.json');fs.writeFileSync(req,JSON.stringify(record.request));
+  assert.notEqual((await call(['create-page','--vault',f.vault,'--request',req])).code,0);
+  for(const change of [{stage:'preparing'},{registered:false},{requestHash:'a'.repeat(64)}]){
+    fs.writeFileSync(file,JSON.stringify({...record,...change}));
+    const bad=await reset('--review');assert.notEqual(bad.code,0);assert.match(bad.stderr,new RegExp(name));
+  }
+});
 test('public history reset preserves missing-definition Main history and unblocks ordinary Page creation without duplicate Git effects',async t=>{
   const f=fixture(t),old=foreignCreation(f,{workflow:w=>{w.id='historical-main';}});
   fs.unlinkSync(old.files[2]);delete f.config.pageRuns;delete f.config.workPages;f.write();
