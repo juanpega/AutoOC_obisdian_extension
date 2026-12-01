@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),ts=require('typescript');
-function load(name){const file=path.resolve(__dirname,'..',name+'.ts'),mod=new Module(file,module);mod.filename=file;mod.paths=module.paths;mod.require=id=>id.startsWith('.')?load(id):require(id);mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);return mod.exports;}
+const load=require('./helpers/load-local-ts.cjs');
 
 const {taskEditDefinition,taskEditHash,applyTaskEdit,validTaskEdit}=load('task-edit');
 function fixture(){const task={id:'t',name:'original',prompt:'old',model:'keep',status:'completed',output:'private',runtimeExecution:{runId:'old'}};const settings={tasks:[task,{id:'other',name:'keep'}],workflows:[{id:'w',steps:[{id:'s',taskId:'t'}]}]};let saved;return {task,settings,host:{settings,assertIdle(){},async save(validate){validate();saved=JSON.parse(JSON.stringify(settings));},get saved(){return saved;}}};}

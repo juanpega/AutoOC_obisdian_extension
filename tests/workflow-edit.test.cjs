@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),ts=require('typescript');
-function load(name){const file=path.resolve(__dirname,'..',name+'.ts'),mod=new Module(file,module);mod.filename=file;mod.paths=module.paths;mod.require=id=>id.startsWith('.')?load(id):require(id);mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);return mod.exports;}
+const load=require('./helpers/load-local-ts.cjs');
 const {workflowEditDefinition,workflowEditHash,applyWorkflowEdit,validWorkflowEdit}=load('workflow-edit');
 function fixture(){const workflow={id:'w',name:'original',description:'old',status:'completed',output:'private history',runtimeExecution:{runId:'history',phase:'completed'},steps:[{id:'s',stepKind:'code',code:'output=1',codeAllowFiles:false,status:'completed',output:'keep'}]};const settings={tasks:[{id:'t',prompt:'keep'}],workflows:[workflow,{id:'other',name:'keep'}],custom:'preserved'};let saved;return{workflow,settings,host:{settings,assertIdle(){},async save(validate){validate();saved=JSON.parse(JSON.stringify(settings));},get saved(){return saved;}}};}
 test('edits existing workflow text and code without exposing or changing history, IDs, permissions or other objects',async()=>{

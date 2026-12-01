@@ -29,6 +29,11 @@ function launcherHarness() {
     mkdtempSync(prefix) { const dir=prefix+String(++serial).padStart(6,'0');directories.add(dir);return dir; },
     lstatSync(file) { if(!directories.has(file)&&!files.has(file))throw Object.assign(Error('ENOENT'),{code:'ENOENT'});return {isDirectory:()=>directories.has(file),isFile:()=>files.has(file),isSymbolicLink:()=>false}; },
     readdirSync(dir) {return [...new Set([...directories,...files.keys()].filter(file=>path.dirname(file)===dir).map(file=>path.basename(file)))];},
+    opendirSync(dir) {
+      if(!this.lstatSync(dir).isDirectory())throw Object.assign(Error('ENOTDIR'),{code:'ENOTDIR'});
+      const entries=this.readdirSync(dir).map(name=>({name}));
+      return {readSync:()=>entries.shift()??null,closeSync(){}};
+    },
     writeFileSync(file, data, options) {
       if (options?.flag === 'wx' && files.has(file)) throw Object.assign(Error('EEXIST'),{code:'EEXIST'});
       files.set(file, String(data));

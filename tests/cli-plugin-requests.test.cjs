@@ -2,8 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),Module=require('node:module');
 const {randomUUID}=require('node:crypto');
-const ts=require('typescript');
-function load(name){const file=path.resolve(__dirname,'..',name+'.ts'),mod=new Module(file,module);mod.filename=file;mod.paths=module.paths;mod.require=name=>name.startsWith('.')?load(name):require(name);mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);return mod.exports;}
+const load=require('./helpers/load-local-ts.cjs');
 const {createPluginRequestHost,requestPluginExecution,requestPluginWorkflowEdit,requestPluginPageCreation}=load('cli-plugin-requests');
 const {acquireExecutionLease}=load('execution-lease');
 function fixture(t,execute,edit,getConcurrency=()=>({maxConcurrentExecutions:2}),capabilities={}){
