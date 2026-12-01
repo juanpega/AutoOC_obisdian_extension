@@ -1,6 +1,8 @@
 import {applyTaskEdit,type TaskEditCommand} from "./task-edit";
 import {resolveLoadedHistoryRetention} from "./execution-history";
 import {inspectExecutionHistory,deleteExecutionHistory,type HistoryCleanupResult} from "./execution-history-cleanup";
+import {inspectHistoryReset} from "./history-reset";
+import {applyHistoryReset,planHistoryReset} from "./history-reset-operation";
 import { AreaDashboard, createAreaDashboardState, dashboardItems, workPageDashboardItems, type PageRunProgress, type DashboardItem } from "./dashboard-areas";
 import { setupCodeTextarea, renderCodePreview } from "./code-editor";
 import { workflowStepDisplayName, bindWorkflowLabel, refreshWorkflowLabels } from "./workflow-labels";
@@ -5711,6 +5713,35 @@ export default class AutoOCPlugin extends Plugin {
     this.settings.tasks.push(copy);
     await this.saveSettings();
     new Notice(`Task "${copy.name}" duplicated.`);
+  }
+
+  async previewHistoryReset() {
+    const loc=this.selectedExecutionLocation();
+    return inspectHistoryReset(loc.vault,loc.installationDirectory);
+  }
+
+  async resetOperationalHistory(){
+    const loc=this.selectedExecutionLocation(),lease=this.pluginExecutionLease;
+    if(!lease)throw new Error("Se necesita el propietario actual de la bóveda");
+    const idle=()=>{
+      this.assertLifecycleOpen();lease.assertOwned();
+      if(this.pluginExecutionLease!==lease||this.settingsPublicationState!=="ready"||this.settingsWriter.hasPendingWrites||
+        this.updateInProgress||this.bulkCatalogMutationInProgress||this.workflowEditPending||this.sharedWorkflowExecutions.size||
+        this.definitionStarts.size||this.runningProcesses.size||this.runningCodexClients.size||this.legacyAttempts.size||
+        this.workflowDelayControllers.size||this.pageBlockingSessions().length)throw new Error("Hay trabajo activo en esta bóveda");
+    };
+    idle();if(this.pagePreparation)throw new Error("Hay una operación de Page pendiente");
+    await this.saveSettings(false);
+    const settings=captureJsonStructure(this.settings),plan=await planHistoryReset(loc);
+    if(plan.blockers.length)throw new Error(plan.blockers.join(", "));
+    if(!plan.newlySelected){new Notice("No hay historial sin referencias que apartar.");return}
+    if(!await new ConfirmModal(this.app,"Restablecer historial de AutoOC",
+      `Apartar ${plan.newlySelected} ejecuciones del historial operativo. ${plan.unknown} conservarán su resultado desconocido. Las notas, las definiciones y Git no cambian.`).openAndWait())return;
+    idle();if(this.pagePreparation)throw new Error("Hay una operación de Page pendiente");
+    this.pagePreparation=true;
+    try{await applyHistoryReset(loc,plan.reviewHash,lease,()=>{idle();if(!matchesJsonStructure(this.settings,settings))throw new Error("El catálogo cambió; vuelve a revisar")});}
+    finally{this.pagePreparation=false}
+    new Notice("Historial operativo restablecido. Se conservaron los originales.");
   }
 
   async deletePreviousExecutionHistory() {
@@ -12168,6 +12199,24 @@ class AutoOCSettingTab extends PluginSettingTab {
             }
           })
       );
+
+    new Setting(logging)
+      .setName("Restablecer historial de AutoOC")
+      .setDesc("Revisa el historial o aparta las ejecuciones sin referencias. Se conservan los originales.")
+      .addButton(button=>button.setButtonText("Restablecer historial…").onClick(async()=>{
+        button.setDisabled(true);
+        try{await this.plugin.resetOperationalHistory()}catch(e){new Notice(`AutoOC: ${String(e)}`,15000)}
+        finally{button.setDisabled(false)}
+      }))
+      .addButton(button=>button.setButtonText("Revisar historial").onClick(async()=>{
+        button.setDisabled(true);
+        try{
+          const r=await this.plugin.previewHistoryReset();
+          new Notice([`Resueltas: ${r.resolved}. Resultado desconocido: ${r.unknown}.`,
+            ...r.blockers.map(b=>`${b.reason}${b.runId?": "+b.runId:""}`)].join("\n"),15000);
+        }catch{new Notice("No se pudo revisar el historial de esta instalación.")}
+        finally{button.setDisabled(false)}
+      }));
 
     new Setting(logging)
       .setName("Delete previous history")

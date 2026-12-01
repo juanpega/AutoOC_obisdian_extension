@@ -6,6 +6,26 @@ description: >-
 
 # AutoOC desde un agente
 
+Si `version` anuncia `inspect-history-reset`, puedes consultar los journals sin
+modificar la bóveda: `node CLI inspect-history-reset --vault RUTA_ABSOLUTA`.
+`unknown` conserva el resultado desconocido. `blockers` identifica, entre
+otros casos, una ejecución no terminada por `runId` (salida 2). `observed` solo
+describe los journals: no acredita que el propietario esté inactivo ni autoriza
+a borrar archivos. No anuncies un restablecimiento aplicado por esta consulta.
+
+Si la CLI instalada anuncia además `reset-history`, usa `node CLI reset-history
+--vault RUTA_ABSOLUTA --review`. Revisa `blockers`, `newlySelected`, `retained`
+y `unknown` con el usuario. Tras su confirmación, utiliza la **misma decisión**:
+`node CLI reset-history --vault RUTA_ABSOLUTA --apply REVIEW_HASH`. Un hash
+caducado exige revisar de nuevo. La CLI autónoma necesita el plugin descargado:
+si Obsidian ya posee la reserva, utiliza **Ajustes → Restablecer historial de
+AutoOC** en esa instalación. Nunca borres el lock. Un recibo local separa los
+journals revisados del historial operativo sin eliminar los originales ni sus
+resultados. `already-applied` confirma esa decisión y no afecta a nuevos runs.
+Una petición anterior de Page bloqueada conserva su desenlace. Después del
+restablecimiento confirmado, crea una Page **nueva** con un `requestId` propio
+y reutiliza ese mismo ID al comprobar la idempotencia.
+
 ## New Page admission with copied history (1.7.36 candidate)
 
 Use the selected installation's `version` and `help` before acting. Candidate

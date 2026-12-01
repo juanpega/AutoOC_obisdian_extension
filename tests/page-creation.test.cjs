@@ -28,6 +28,37 @@ function foreignCreation(f,options){
   new Function('require','module','exports',require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../workflow-definition.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text)(require,mod,mod.exports);
   return require('./helpers/foreign-creation.cjs')(f,mod.exports.prepareWorkflowDefinition,options);
 }
+test('public history reset preserves missing-definition Main history and unblocks ordinary Page creation without duplicate Git effects',async t=>{
+  const f=fixture(t),old=foreignCreation(f,{workflow:w=>{w.id='historical-main';}});
+  fs.unlinkSync(old.files[2]);delete f.config.pageRuns;delete f.config.workPages;f.write();
+  const history=old.files.slice(0,2).map(p=>fs.readFileSync(p)),catalog=fs.readFileSync(f.file);
+  const original=await runtime.createStandalonePage(f.vault,f.request());
+  assert.equal(original.errorCode,'PAGE_HISTORY_IDENTITY_UNPROVEN');
+  const invoke=(...args)=>call(['reset-history','--vault',f.vault,...args]);
+  const plan=await invoke('--review');assert.equal(plan.code,0,plan.stderr);assert.equal(plan.value.newlySelected,1);
+  const lease=runtime.acquireExecutionLease(path.join(f.installation,'runtime'));
+  try{assert.notEqual((await invoke('--apply',plan.value.reviewHash)).code,0)}finally{lease.release()}
+  const active=path.join(f.installation,'runtime','active.json');
+  fs.writeFileSync(active,JSON.stringify({schemaVersion:1,runId:'active',workflowId:'w',definitionHash:'a'.repeat(64),phase:'ready',revision:0,nextStepId:'s',steps:[]}));
+  assert.notEqual((await invoke('--apply',plan.value.reviewHash)).code,0);
+  assert.equal(fs.existsSync(path.join(f.installation,'history-reset-receipt.json')),false);
+  fs.unlinkSync(active);
+  const applied=await invoke('--apply',plan.value.reviewHash);assert.equal(applied.code,0,applied.stderr);
+  assert.deepEqual(fs.readFileSync(f.file),catalog);
+  assert.equal((await invoke('--apply',plan.value.reviewHash)).value.status,'already-applied');
+  const q=f.request({requestId:'req-after-reset'}),file=path.join(f.vault,'create.json');
+  fs.writeFileSync(file,JSON.stringify(q));const create=()=>call(['create-page','--vault',f.vault,'--request',file]);
+  const one=await create(),two=await create();
+  assert.equal(one.code,0,one.stderr+one.stdout);assert.equal(one.value.created,true);
+  assert.equal(two.value.pageId,one.value.pageId);assert.equal(JSON.parse(fs.readFileSync(f.file)).workPages.length,1);
+  assert.equal(f.git('worktree','list','--porcelain').match(/^worktree /gm).length,2);
+  assert.equal(f.inspect().status,'blocked');
+  old.files.slice(0,2).forEach((p,i)=>assert.deepEqual(fs.readFileSync(p),history[i]));
+  if(process.platform==='linux'){
+    const run=await call(['run','--vault',f.vault,'--task','child-task']);
+    assert.equal(run.code,0,run.stderr+run.stdout);assert.equal(run.value.phase,'completed');
+  }
+});
 test('registration rechecks historical dependencies after asynchronous branch ownership and before catalog insertion',async t=>{
   const f=fixture(t),old=foreignCreation(f),before=old.hashes(),mod={exports:{}};
   const source=`export {registerWorkPage} from "./work-pages"; export {assertPageCreationIdle} from "./execution-idle";`;

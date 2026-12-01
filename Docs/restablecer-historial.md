@@ -1,7 +1,15 @@
 # Restablecer el historial operativo de AutoOC
 
-Propuesta para `REQ-20261201-001`. Sustituye la recuperación específica de
-`create-page` del PR #81. Esta operación aún no está implementada.
+Candidata para `REQ-20261201-001`. Sustituye la recuperación específica de
+`create-page` del PR #81. En esta rama, el botón de Ajustes y `reset-history`
+comparten una operación de separación lógica; no se eliminan los journals.
+
+La CLI autónoma ejecuta `reset-history --vault ROOT --review` y, con aprobación,
+`reset-history --vault ROOT --apply REVIEW_HASH`. Si el plugin está cargado se
+usa el botón del propietario. El punto de confirmación es una sustitución
+atómica del recibo local: antes no se aparta ningún registro, y después solo
+se apartan las versiones exactas seleccionadas. La decisión repetida no
+aparta trabajos posteriores. Los registros referenciados se conservan.
 
 El usuario quiere seguir trabajando en la misma bóveda y el mismo repositorio
 aunque no le interese conservar el historial operativo activo de una instalación

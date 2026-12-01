@@ -26,6 +26,18 @@ function fixture(t) {
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
   return {directory,file};
 }
+test('built reset inspection preserves foreign unknown evidence without definitions and identifies unfinished runs',t=>{
+  const {directory:vault}=fixture(t),pkg=path.join(vault,'.obsidian/plugins/auto-oc'),runtime=path.join(pkg,'runtime');
+  const foreign=require('./helpers/copied-history.cjs')(runtime,{tasks:[],workflows:[]});
+  const catalog=JSON.stringify({tasks:[],workflows:[]});fs.writeFileSync(path.join(pkg,'data.json'),catalog);
+  const inspect=()=>require('node:child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../autooc-cli.cjs'),'inspect-history-reset','--vault',vault],{encoding:'utf8'});
+  const observed=inspect();assert.equal(observed.status,0,observed.stderr);
+  assert.equal(JSON.parse(observed.stdout).unknown,1);assert.doesNotMatch(observed.stdout,/historical output|Synthetic prior/);
+  const live={schemaVersion:1,runId:'active',workflowId:'w',definitionHash:'a'.repeat(64),phase:'ready',revision:0,nextStepId:'s',steps:[]};
+  fs.writeFileSync(path.join(runtime,'active.json'),JSON.stringify(live));const blocked=inspect();
+  assert.equal(blocked.status,2,blocked.stderr);assert.deepEqual(JSON.parse(blocked.stdout).blockers,[{reason:'unfinished-run',runId:'active'}]);
+  foreign.assertUnchanged(assert);assert.equal(fs.readFileSync(path.join(pkg,'data.json'),'utf8'),catalog);
+});
 test('a positively missing new catalog defaults off; an existing catalog omission preserves retention',async t=>{
   const {file}=fixture(t),writer=new SettingsWriter();
   assert.equal(history.resolveLoadedHistoryRetention(await writer.loadAsync(file),file,writer.confirmedVersion(file)),false);
