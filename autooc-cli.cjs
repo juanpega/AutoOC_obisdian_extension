@@ -3406,7 +3406,7 @@ async function followPluginRequest(runtime, selector, options = {}) {
 }
 
 // autooc-cli.ts
-var fs38 = __toESM(require("fs"));
+var fs39 = __toESM(require("fs"));
 var path38 = __toESM(require("path"));
 
 // installed-workflow-location.ts
@@ -4154,13 +4154,13 @@ async function advanceWorkflowSession(journal, definition, host, options = {}) {
 
 // code-runtime.ts
 function executeCode(options) {
-  const fs39 = require("fs");
+  const fs40 = require("fs");
   const path39 = require("path");
   const vm2 = require("vm");
   const vaultBase = options.vaultBase;
   const defaultCwd = options.cwd;
   const resolveInVault = (p) => {
-    const root = fs39.realpathSync(vaultBase);
+    const root = fs40.realpathSync(vaultBase);
     const resolved = path39.resolve(root, p || ".");
     if (resolved !== root && !resolved.startsWith(root + path39.sep)) {
       throw new Error(`Path escapes vault: ${p}`);
@@ -4169,7 +4169,7 @@ function executeCode(options) {
     for (const component of path39.relative(root, resolved).split(path39.sep).filter(Boolean)) {
       current = path39.join(current, component);
       try {
-        if (fs39.lstatSync(current).isSymbolicLink()) throw new Error("Linked vault paths are unsupported");
+        if (fs40.lstatSync(current).isSymbolicLink()) throw new Error("Linked vault paths are unsupported");
       } catch (error) {
         if (error.code === "ENOENT") break;
         throw error;
@@ -4177,10 +4177,10 @@ function executeCode(options) {
     }
     return resolved;
   };
-  const readText = (p) => fs39.readFileSync(p, "utf8");
+  const readText = (p) => fs40.readFileSync(p, "utf8");
   const writeText = (p, content) => {
-    fs39.mkdirSync(path39.dirname(p), { recursive: true });
-    fs39.writeFileSync(p, String(content), "utf8");
+    fs40.mkdirSync(path39.dirname(p), { recursive: true });
+    fs40.writeFileSync(p, String(content), "utf8");
     return p;
   };
   const sandbox = {
@@ -4210,13 +4210,13 @@ function executeCode(options) {
       },
       append: (p, content) => {
         const full = resolveInVault(p);
-        fs39.mkdirSync(path39.dirname(full), { recursive: true });
-        fs39.appendFileSync(full, String(content), "utf8");
+        fs40.mkdirSync(path39.dirname(full), { recursive: true });
+        fs40.appendFileSync(full, String(content), "utf8");
         options.onVaultMutation?.({ path: full, operation: "append" });
         return full;
       },
-      exists: (p) => fs39.existsSync(resolveInVault(p)),
-      list: (p = ".") => fs39.readdirSync(resolveInVault(p))
+      exists: (p) => fs40.existsSync(resolveInVault(p)),
+      list: (p = ".") => fs40.readdirSync(resolveInVault(p))
     };
   }
   if (options.codeAllowFiles) {
@@ -4227,12 +4227,12 @@ function executeCode(options) {
       write: (p, content) => writeText(path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p), content),
       append: (p, content) => {
         const full = path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p);
-        fs39.mkdirSync(path39.dirname(full), { recursive: true });
-        fs39.appendFileSync(full, String(content), "utf8");
+        fs40.mkdirSync(path39.dirname(full), { recursive: true });
+        fs40.appendFileSync(full, String(content), "utf8");
         return full;
       },
-      exists: (p) => fs39.existsSync(path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p)),
-      list: (p = ".") => fs39.readdirSync(path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p))
+      exists: (p) => fs40.existsSync(path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p)),
+      list: (p = ".") => fs40.readdirSync(path39.isAbsolute(p) ? path39.resolve(p) : path39.resolve(defaultCwd, p))
     };
   }
   if (options.codeAllowTerminal) {
@@ -4266,7 +4266,7 @@ var CodeExecutionError = class extends Error {
 };
 function codeNodeExecutable() {
   if (!process.versions.electron) return process.execPath;
-  const fs39 = require("fs");
+  const fs40 = require("fs");
   const path39 = require("path");
   const directories = (process.env.PATH || process.env.Path || "").split(path39.delimiter).map((directory2) => directory2.trim().replace(/^"|"$/g, "")).filter((directory2) => path39.isAbsolute(directory2));
   if (process.platform === "win32") {
@@ -4277,8 +4277,8 @@ function codeNodeExecutable() {
   for (const directory2 of directories) {
     const file = path39.join(directory2, process.platform === "win32" ? "node.exe" : "node");
     try {
-      if (fs39.statSync(file).isFile()) {
-        fs39.accessSync(file, fs39.constants.X_OK);
+      if (fs40.statSync(file).isFile()) {
+        fs40.accessSync(file, fs40.constants.X_OK);
         return file;
       }
     } catch {
@@ -6092,26 +6092,26 @@ function openOpencodeCliLongPromptWindows(bin, cwd, env, model, agent, prompt, o
   }
 }
 function launchHiddenPS(psScriptFile, pidFile) {
-  const fs39 = require("fs");
+  const fs40 = require("fs");
   const launcherFile = psScriptFile.replace(/\.ps1$/, ".vbs");
   const effectivePidFile = pidFile || psScriptFile.replace(/\.ps1$/, ".pid");
   const quotedPsScriptFile = psScriptFile.replace(/"/g, '""');
   const launcherScript = `Set sh = CreateObject("WScript.Shell")\r
 sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${quotedPsScriptFile}""", 0, False\r
 `;
-  fs39.writeFileSync(launcherFile, launcherScript, "utf8");
+  fs40.writeFileSync(launcherFile, launcherScript, "utf8");
   const { spawn: spawn4 } = require("child_process");
   const child = spawn4("wscript.exe", [launcherFile], { detached: true, stdio: "ignore", windowsHide: true });
   child.unref();
   const launcherTimer = setTimeout(() => {
     try {
-      fs39.unlinkSync(launcherFile);
+      fs40.unlinkSync(launcherFile);
     } catch {
     }
   }, 1e4);
   const scriptTimer = setTimeout(() => {
     try {
-      fs39.unlinkSync(psScriptFile);
+      fs40.unlinkSync(psScriptFile);
     } catch {
     }
   }, 6e5);
@@ -6119,12 +6119,12 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
     clearTimeout(launcherTimer);
     clearTimeout(scriptTimer);
     try {
-      fs39.unlinkSync(launcherFile);
+      fs40.unlinkSync(launcherFile);
     } catch {
     }
     if (removeScript) {
       try {
-        fs39.unlinkSync(psScriptFile);
+        fs40.unlinkSync(psScriptFile);
       } catch {
       }
     }
@@ -6146,7 +6146,7 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
       }
     }
     try {
-      const pid = fs39.existsSync(effectivePidFile) ? String(fs39.readFileSync(effectivePidFile, "utf8")).trim() : "";
+      const pid = fs40.existsSync(effectivePidFile) ? String(fs40.readFileSync(effectivePidFile, "utf8")).trim() : "";
       if (/^\d+$/.test(pid) && pid !== String(child.pid || "")) {
         const killer = spawn4("taskkill.exe", ["/PID", pid, "/T", "/F"], { detached: true, stdio: "ignore", windowsHide: true });
         killer.unref();
@@ -6155,7 +6155,7 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
     }
     cleanup(true);
     try {
-      fs39.unlinkSync(effectivePidFile);
+      fs40.unlinkSync(effectivePidFile);
     } catch {
     }
   };
@@ -6176,18 +6176,18 @@ sh.Run "powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -WindowSt
   };
 }
 function launchHiddenSh(shScriptFile, pidFile) {
-  const fs39 = require("fs");
+  const fs40 = require("fs");
   const { spawn: spawn4 } = require("child_process");
   const effectivePidFile = pidFile || shScriptFile.replace(/\.sh$/, ".pid");
   try {
-    fs39.chmodSync(shScriptFile, 448);
+    fs40.chmodSync(shScriptFile, 448);
   } catch {
   }
   const child = spawn4("/bin/sh", [shScriptFile], { detached: true, stdio: "ignore" });
   child.unref();
   const scriptTimer = setTimeout(() => {
     try {
-      fs39.unlinkSync(shScriptFile);
+      fs40.unlinkSync(shScriptFile);
     } catch {
     }
   }, 6e5);
@@ -6195,7 +6195,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
     clearTimeout(scriptTimer);
     if (removeScript) {
       try {
-        fs39.unlinkSync(shScriptFile);
+        fs40.unlinkSync(shScriptFile);
       } catch {
       }
     }
@@ -6216,7 +6216,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
       }
     }
     try {
-      const pid = fs39.existsSync(effectivePidFile) ? String(fs39.readFileSync(effectivePidFile, "utf8")).trim() : "";
+      const pid = fs40.existsSync(effectivePidFile) ? String(fs40.readFileSync(effectivePidFile, "utf8")).trim() : "";
       if (/^\d+$/.test(pid) && pid !== String(child.pid || "")) {
         try {
           process.kill(-Number(pid), "SIGKILL");
@@ -6231,7 +6231,7 @@ function launchHiddenSh(shScriptFile, pidFile) {
     }
     cleanup(true);
     try {
-      fs39.unlinkSync(effectivePidFile);
+      fs40.unlinkSync(effectivePidFile);
     } catch {
     }
   };
@@ -8571,6 +8571,46 @@ async function maintainRelease(options) {
   }
 }
 
+// history-reset.ts
+var fs38 = __toESM(require("fs"));
+async function inspectHistoryReset(vault, installationDirectory) {
+  const { runtimeDirectory } = resolveInstalledWorkflowLocation(vault, installationDirectory);
+  const names3 = async () => {
+    try {
+      return (await fs38.promises.readdir(runtimeDirectory)).filter((n) => /^[a-zA-Z0-9-]+\.json$/.test(n) || n.endsWith(".tmp") || n.endsWith(".write-lock")).sort();
+    } catch (e) {
+      if (e.code === "ENOENT") return [];
+      throw e;
+    }
+  };
+  const before = await names3(), blockers = [], checks = [];
+  let resolved = 0, unknown = 0;
+  for (const name of before) {
+    if (name === "update-pending.json" || !name.endsWith(".json")) {
+      blockers.push({ reason: "unfinished-write" });
+      continue;
+    }
+    const runId = name.slice(0, -5);
+    try {
+      const observed = await observeCheckpoint(runtimeDirectory, runId), state = observed.checkpoint;
+      checks.push(observed.assertCurrent);
+      if (state.phase === "ready" || state.phase === "in_flight") blockers.push({ reason: "unfinished-run", runId });
+      else if (state.abandonment || state.disposition) unknown++;
+      else if (checkpointUncertainties(state).length) blockers.push({ reason: "unresolved-effect", runId });
+      else resolved++;
+    } catch {
+      blockers.push({ reason: "invalid-journal", runId });
+    }
+  }
+  try {
+    if (JSON.stringify(before) !== JSON.stringify(await names3())) throw new Error();
+    for (const check of checks) check();
+  } catch {
+    blockers.push({ reason: "inventory-changed" });
+  }
+  return { status: blockers.length ? "blocked" : "observed", scope: "journals", resolved, unknown, blockers, readOnly: true };
+}
+
 // cli-catalog-summary.ts
 function summarizeCliCatalog(config, includeStatus) {
   const status = (value) => ["idle", "pending", "running", "completed", "failed", "cancelled", "abandoned"].includes(value) ? value : "unknown";
@@ -8603,13 +8643,19 @@ function summarizeCliCatalog(config, includeStatus) {
 var version = "1.7.36";
 async function main(args) {
   const [command, ...rest] = args;
+  if (command === "inspect-history-reset") {
+    if (rest.length !== 2 || rest[0] !== "--vault" || !path38.isAbsolute(rest[1])) throw new Error("Use inspect-history-reset --vault ABSOLUTE_VAULT");
+    const inspection = await inspectHistoryReset(rest[1]);
+    if (inspection.status === "blocked") process.exitCode = 2;
+    return { version, ...inspection };
+  }
   if (command === "share-workflows") {
     if (rest[0] !== "--vault" || !path38.isAbsolute(rest[1] || "") || !(rest.length === 3 && rest[2] === "--status" || rest.length === 4 && rest[2] === "--request" && path38.isAbsolute(rest[3]))) throw new Error("Use share-workflows --vault ROOT --status or --request ABSOLUTE_JSON");
     let request = { action: "status" };
     if (rest[2] === "--request") {
-      const stat = fs38.lstatSync(rest[3]);
+      const stat = fs39.lstatSync(rest[3]);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 48e3) throw new Error("Sharing request must be a regular JSON file of at most 48000 bytes");
-      request = JSON.parse(fs38.readFileSync(rest[3], "utf8"));
+      request = JSON.parse(fs39.readFileSync(rest[3], "utf8"));
     }
     if (!validSharingCommand({ command: "share-workflows", request })) throw new Error("Invalid shared workflow request");
     const result = await requestPluginSharing(resolveInstalledWorkflowLocation(rest[1]).runtimeDirectory, request, (requestId2) => process.stderr.write(JSON.stringify({ event: "submitted", requestId: requestId2 }) + "\n"));
@@ -8715,22 +8761,22 @@ async function main(args) {
     if (command === "export-workflow") {
       let catalog;
       try {
-        catalog = JSON.parse(fs38.readFileSync(location2.configurationFile, "utf8"));
+        catalog = JSON.parse(fs39.readFileSync(location2.configurationFile, "utf8"));
       } catch {
         throw new Error("Cannot read valid AutoOC configuration");
       }
       const workflows = catalog.workflows?.filter((w) => w.id === rest[3]);
       if (workflows?.length !== 1) throw new Error("Workflow identity is missing or ambiguous");
       const workflow = workflows[0];
-      fs38.writeFileSync(rest[5], JSON.stringify({ workflowId: workflow.id, expectedHash: workflowEditHash(workflow), definition: workflowEditDefinition(workflow) }, null, 2), { flag: "wx", mode: 384 });
+      fs39.writeFileSync(rest[5], JSON.stringify({ workflowId: workflow.id, expectedHash: workflowEditHash(workflow), definition: workflowEditDefinition(workflow) }, null, 2), { flag: "wx", mode: 384 });
       return { version, workflowId: workflow.id, expectedHash: workflowEditHash(workflow), exported: true };
     }
-    const stat = fs38.lstatSync(rest[5]);
+    const stat = fs39.lstatSync(rest[5]);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Patch must be a regular JSON file");
     if (stat.size > WORKFLOW_EDIT_MAX_PATCH_BYTES) throw new Error(`Workflow patch size ${stat.size} exceeds maximum ${WORKFLOW_EDIT_MAX_PATCH_BYTES} UTF-8 bytes`);
     let patch;
     try {
-      patch = JSON.parse(fs38.readFileSync(rest[5], "utf8"));
+      patch = JSON.parse(fs39.readFileSync(rest[5], "utf8"));
     } catch {
       throw new Error("Invalid workflow patch JSON");
     }
@@ -8747,22 +8793,22 @@ async function main(args) {
     if (command === "export-task") {
       let catalog;
       try {
-        catalog = JSON.parse(fs38.readFileSync(location2.configurationFile, "utf8"));
+        catalog = JSON.parse(fs39.readFileSync(location2.configurationFile, "utf8"));
       } catch {
         throw new Error("Cannot read valid AutoOC configuration");
       }
       const tasks = catalog.tasks?.filter((w) => w.id === rest[3]);
       if (tasks?.length !== 1) throw new Error("Task identity is missing or ambiguous");
       const task = tasks[0];
-      fs38.writeFileSync(rest[5], JSON.stringify({ taskId: task.id, expectedHash: taskEditHash(task), definition: taskEditDefinition(task) }, null, 2), { flag: "wx", mode: 384 });
+      fs39.writeFileSync(rest[5], JSON.stringify({ taskId: task.id, expectedHash: taskEditHash(task), definition: taskEditDefinition(task) }, null, 2), { flag: "wx", mode: 384 });
       return { version, taskId: task.id, expectedHash: taskEditHash(task), exported: true };
     }
-    const stat = fs38.lstatSync(rest[5]);
+    const stat = fs39.lstatSync(rest[5]);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Patch must be a regular JSON file");
     if (stat.size > WORKFLOW_EDIT_MAX_PATCH_BYTES) throw new Error(`Task patch size ${stat.size} exceeds maximum ${WORKFLOW_EDIT_MAX_PATCH_BYTES} UTF-8 bytes`);
     let patch;
     try {
-      patch = JSON.parse(fs38.readFileSync(rest[5], "utf8"));
+      patch = JSON.parse(fs39.readFileSync(rest[5], "utf8"));
     } catch {
       throw new Error("Invalid task patch JSON");
     }
@@ -8782,26 +8828,26 @@ async function main(args) {
   }
   if (command === "approve" || command === "deny") {
     if (rest.length !== 6 || rest[0] !== "--vault" || !path38.isAbsolute(rest[1]) || rest[2] !== "--run" || rest[4] !== "--approval") throw new Error("Decision requires --vault, --run and exact --approval token");
-    let directory2 = fs38.realpathSync(rest[1]);
+    let directory2 = fs39.realpathSync(rest[1]);
     for (const part of [".obsidian", "plugins", "auto-oc", "runtime"]) {
       directory2 = path38.join(directory2, part);
-      const stat = fs38.lstatSync(directory2);
+      const stat = fs39.lstatSync(directory2);
       if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Invalid runtime directory");
     }
     return { version, ...answerWorkflowApproval(directory2, rest[3], rest[5], command === "approve") };
   }
   if (command === "recover-lease") {
     if (rest.length !== 4 || rest[0] !== "--vault" || !path38.isAbsolute(rest[1]) || rest[2] !== "--owner" || !rest[3]) throw new Error("Lease recovery requires explicit absolute vault and observed --owner identity");
-    let directory2 = fs38.realpathSync(rest[1]);
+    let directory2 = fs39.realpathSync(rest[1]);
     for (const part of [".obsidian", "plugins", "auto-oc", "runtime"]) {
       directory2 = path38.join(directory2, part);
-      const stat = fs38.lstatSync(directory2);
+      const stat = fs39.lstatSync(directory2);
       if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Invalid runtime directory");
     }
     return { version, ...recoverExecutionLease(directory2, rest[3]) };
   }
-  if (command === "version" && !rest.length) return { version, experimental: true, workflowSharing: 1, capabilities: ["share-workflows", "review-page", "page-action", "recover-publication", "inspect-request", "follow", "list", "status", "pages", "create-page", "recover-page-request", "inspect-page-request", "run", "resume", "reconcile", "stop", "recover-lease", "inspect-settings-write", "recover-settings-write", "approve", "deny", "abandon", "inspect-terminal", "dispose-terminal", "maintain-release", "export-workflow", "edit-workflow", "export-task", "edit-task"], taskSelection: true, codeStepSelection: true, nestedWorkflows: 1, catalogAvailability: 1, pageSelection: 1, pageCreation: 1, pageCreationRecovery: 1, pageManagement: 1, pluginRequests: 1, requestInspection: 1, phaseTimings: 1, taskEditing: 1, workflowEditing: 1, workflowEditMaxChangesBytes: WORKFLOW_EDIT_MAX_CHANGES_BYTES };
-  if (command === "help" && !rest.length) return { workflowSharing: { capability: 1, usage: "share-workflows --vault ROOT --status | --request ABSOLUTE_JSON", actions: ["connect", "publish", "review", "apply", "distribute"], contract: "Loaded owner required. Review returns explicit identity mapping and reviewHash; apply requires both, replaceLocal and acceptPermissions. Distribution needs target project IDs and observed localHash; closed targets remain pending. See Docs/workflow-sharing.md and the portable guide." }, pageManagement: pageManagementHelp, publicationRecovery: "recover-publication --vault ROOT --workflow ID --run ID --revision N --journal-sha256 HASH --definition-hash HASH. Unload plugin first. Continues pending forward-only Code steps after a verified pre-effect publication failure.", requestInspection: "inspect-request|follow --vault ROOT <--request-id UUID|--run ID> [--include-output true]; follow also accepts --timeout-ms (0..86400000, default 30000). Read-only; never executes or cancels work. States: not-accepted, running, finished, unknown. Exit 2 means uncertainty or wait timeout; retain the same identity and do not launch again. Stored output is opt-in; diagnostics contain numeric phase timings and optional allowlisted failure stage, class, code, reason and code locations; never arbitrary error text or private paths.", pageCreation: pageCreationHelp, usage: "node autooc-cli.cjs <list|status|pages> --vault <absolute-path>", execution: "<run|resume|reconcile|stop> --vault <absolute-path> <--workflow id [--step code-step-id]|--task id> [--run <run-id> for resume/reconcile/stop] [--page <id|main>]", nestedWorkflows: "Workflow steps reference workflowId in the catalog; exports use workflowExportId and schema 1.7.0. Run, stop, reconcile and resume select the parent workflow/run. Child schedules are ignored; cycles and more than 16 levels are rejected.", pages: "pages --vault <absolute path> lists page IDs without creating folders. Omit --page or use --page main for legacy Main workspace behavior, including task-specific folders. Custom --page selects an existing page for run/resume/reconcile/stop; status --vault <absolute path> --page <id> shows its runs. --step is Main workspace only. The current shell folder never selects a page. Plugin delegation requires pageSelection:1; a loaded older plugin is rejected before submission. Standalone execution keeps one owner per installation and requires compatible non-GUI tasks.", catalog: "list/status include disabled, blockedByDisabled, disabledReason and codeSteps; these are availability gates, not proof of readiness or live activity.", codeSteps: "--step selects one Code step with empty input/outputs and preserves the full workflow result. Requires codeStepSelection:true in CLI and loaded host. run/resume reject disabled items; reconcile/stop remain available for the exact recorded execution.", settingsWriteRecovery: "inspect-settings-write --vault <absolute path>; recover-settings-write --vault <absolute path> --decision <absolute JSON file>. Requires reviewed inspectionHash, token, transactionId, reason, preserveCatalog:true and executionsResumed:false. Never resumes or recovers the execution lease.", recovery: "recover-lease --vault <absolute-path> --owner <observed-owner-token>", decision: "<approve|deny> --vault <absolute-path> --run <run-id> --approval <observed-token>", terminalDisposition: "inspect-terminal --vault <absolute vault> --run <id>; dispose-terminal --vault <absolute vault> --decision <absolute JSON file containing the exact inspection plus reason and acknowledgedUnknownEffects:true>. Unload plugin first. Keeps historical phase and unknown outcome.", maintenance: "maintain-release --vault <absolute vault> <--inspect|--install|--decisions absolute-JSON-file> from a separate extracted corrected package; --install preserves all historical runs without resolving them; optional decisions are an array of individually reviewed inspections plus reason and acknowledgedUnknownEffects:true. Backs up and installs under one lease. Never recovers locks.", abandonment: "abandon --vault <absolute-path> --workflow <id or @task:ID> --run <run-id> --revision <observed-revision> --reason <human-decision> --acknowledge-unknown-effects true (close/disable plugin first; preserves unknown outcome, does not stop external processes)", taskEditing: "export-task --vault <absolute-path> --task ID --out <new absolute JSON file>; edit-task --vault <absolute-path> --task ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name and prompt only. Shared task changes affect every referencing workflow. Maximum changes 2 MiB; patch 3 MiB. Requires taskEditing:1 on loaded host.", workflowEditing: "export-workflow --vault <absolute-path> --workflow ID --out <new absolute JSON file>; edit-workflow --vault <absolute-path> --workflow ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name/description/existing step text only. Serialized changes: maximum 2097152 UTF-8 bytes (2 MiB), including JSON escapes; patch file: 3145728 bytes (3 MiB). Large edits require a host advertising workflowEditMaxChangesBytes.", experimental: true, foreground: true };
+  if (command === "version" && !rest.length) return { version, experimental: true, workflowSharing: 1, capabilities: ["inspect-history-reset", "share-workflows", "review-page", "page-action", "recover-publication", "inspect-request", "follow", "list", "status", "pages", "create-page", "recover-page-request", "inspect-page-request", "run", "resume", "reconcile", "stop", "recover-lease", "inspect-settings-write", "recover-settings-write", "approve", "deny", "abandon", "inspect-terminal", "dispose-terminal", "maintain-release", "export-workflow", "edit-workflow", "export-task", "edit-task"], taskSelection: true, codeStepSelection: true, nestedWorkflows: 1, catalogAvailability: 1, pageSelection: 1, pageCreation: 1, pageCreationRecovery: 1, pageManagement: 1, pluginRequests: 1, requestInspection: 1, phaseTimings: 1, taskEditing: 1, workflowEditing: 1, workflowEditMaxChangesBytes: WORKFLOW_EDIT_MAX_CHANGES_BYTES };
+  if (command === "help" && !rest.length) return { historyReset: "inspect-history-reset --vault ABSOLUTE_VAULT: read-only journal inventory. Reports unknown outcomes and blocking run IDs. Exit 2 means blocked. Does not authorize a reset.", workflowSharing: { capability: 1, usage: "share-workflows --vault ROOT --status | --request ABSOLUTE_JSON", actions: ["connect", "publish", "review", "apply", "distribute"], contract: "Loaded owner required. Review returns explicit identity mapping and reviewHash; apply requires both, replaceLocal and acceptPermissions. Distribution needs target project IDs and observed localHash; closed targets remain pending. See Docs/workflow-sharing.md and the portable guide." }, pageManagement: pageManagementHelp, publicationRecovery: "recover-publication --vault ROOT --workflow ID --run ID --revision N --journal-sha256 HASH --definition-hash HASH. Unload plugin first. Continues pending forward-only Code steps after a verified pre-effect publication failure.", requestInspection: "inspect-request|follow --vault ROOT <--request-id UUID|--run ID> [--include-output true]; follow also accepts --timeout-ms (0..86400000, default 30000). Read-only; never executes or cancels work. States: not-accepted, running, finished, unknown. Exit 2 means uncertainty or wait timeout; retain the same identity and do not launch again. Stored output is opt-in; diagnostics contain numeric phase timings and optional allowlisted failure stage, class, code, reason and code locations; never arbitrary error text or private paths.", pageCreation: pageCreationHelp, usage: "node autooc-cli.cjs <list|status|pages> --vault <absolute-path>", execution: "<run|resume|reconcile|stop> --vault <absolute-path> <--workflow id [--step code-step-id]|--task id> [--run <run-id> for resume/reconcile/stop] [--page <id|main>]", nestedWorkflows: "Workflow steps reference workflowId in the catalog; exports use workflowExportId and schema 1.7.0. Run, stop, reconcile and resume select the parent workflow/run. Child schedules are ignored; cycles and more than 16 levels are rejected.", pages: "pages --vault <absolute path> lists page IDs without creating folders. Omit --page or use --page main for legacy Main workspace behavior, including task-specific folders. Custom --page selects an existing page for run/resume/reconcile/stop; status --vault <absolute path> --page <id> shows its runs. --step is Main workspace only. The current shell folder never selects a page. Plugin delegation requires pageSelection:1; a loaded older plugin is rejected before submission. Standalone execution keeps one owner per installation and requires compatible non-GUI tasks.", catalog: "list/status include disabled, blockedByDisabled, disabledReason and codeSteps; these are availability gates, not proof of readiness or live activity.", codeSteps: "--step selects one Code step with empty input/outputs and preserves the full workflow result. Requires codeStepSelection:true in CLI and loaded host. run/resume reject disabled items; reconcile/stop remain available for the exact recorded execution.", settingsWriteRecovery: "inspect-settings-write --vault <absolute path>; recover-settings-write --vault <absolute path> --decision <absolute JSON file>. Requires reviewed inspectionHash, token, transactionId, reason, preserveCatalog:true and executionsResumed:false. Never resumes or recovers the execution lease.", recovery: "recover-lease --vault <absolute-path> --owner <observed-owner-token>", decision: "<approve|deny> --vault <absolute-path> --run <run-id> --approval <observed-token>", terminalDisposition: "inspect-terminal --vault <absolute vault> --run <id>; dispose-terminal --vault <absolute vault> --decision <absolute JSON file containing the exact inspection plus reason and acknowledgedUnknownEffects:true>. Unload plugin first. Keeps historical phase and unknown outcome.", maintenance: "maintain-release --vault <absolute vault> <--inspect|--install|--decisions absolute-JSON-file> from a separate extracted corrected package; --install preserves all historical runs without resolving them; optional decisions are an array of individually reviewed inspections plus reason and acknowledgedUnknownEffects:true. Backs up and installs under one lease. Never recovers locks.", abandonment: "abandon --vault <absolute-path> --workflow <id or @task:ID> --run <run-id> --revision <observed-revision> --reason <human-decision> --acknowledge-unknown-effects true (close/disable plugin first; preserves unknown outcome, does not stop external processes)", taskEditing: "export-task --vault <absolute-path> --task ID --out <new absolute JSON file>; edit-task --vault <absolute-path> --task ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name and prompt only. Shared task changes affect every referencing workflow. Maximum changes 2 MiB; patch 3 MiB. Requires taskEditing:1 on loaded host.", workflowEditing: "export-workflow --vault <absolute-path> --workflow ID --out <new absolute JSON file>; edit-workflow --vault <absolute-path> --workflow ID --patch <absolute JSON file containing expectedHash and changes>. Keep Obsidian open; name/description/existing step text only. Serialized changes: maximum 2097152 UTF-8 bytes (2 MiB), including JSON escapes; patch file: 3145728 bytes (3 MiB). Large edits require a host advertising workflowEditMaxChangesBytes.", experimental: true, foreground: true };
   if (["run", "resume", "reconcile", "stop"].includes(command)) {
     const values = /* @__PURE__ */ new Map();
     const target = rest.includes("--task") ? "--task" : "--workflow";
@@ -8821,10 +8867,10 @@ async function main(args) {
     if (pageId2 && values.has("--step")) throw new Error("Page execution requires a complete workflow or task; --step is only supported in Main workspace.");
     if (command === "stop") {
       if (!path38.isAbsolute(values.get("--vault"))) throw new Error("Explicit absolute vault required");
-      let directory2 = fs38.realpathSync(values.get("--vault"));
+      let directory2 = fs39.realpathSync(values.get("--vault"));
       for (const part of [".obsidian", "plugins", "auto-oc", "runtime"]) {
         directory2 = path38.join(directory2, part);
-        const stat = fs38.lstatSync(directory2);
+        const stat = fs39.lstatSync(directory2);
         if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Invalid runtime directory");
       }
       const state = readExecutionCheckpoint(directory2, values.get("--run"));
@@ -8833,7 +8879,7 @@ async function main(args) {
       if (values.has("--step")) {
         let catalog;
         try {
-          catalog = JSON.parse(fs38.readFileSync(path38.join(path38.dirname(directory2), "data.json"), "utf8"));
+          catalog = JSON.parse(fs39.readFileSync(path38.join(path38.dirname(directory2), "data.json"), "utf8"));
         } catch {
           throw new Error("Cannot read valid AutoOC configuration");
         }
@@ -8888,16 +8934,16 @@ async function main(args) {
     throw new Error("Use help for supported commands; an explicit absolute --vault is required.");
   }
   const pageId = pageStatus ? normalizePageSelection(rest[3]) : void 0;
-  const vault = fs38.realpathSync(rest[1]);
+  const vault = fs39.realpathSync(rest[1]);
   let location = vault;
   for (const part of [".obsidian", "plugins", "auto-oc", "data.json"]) {
     location = path38.join(location, part);
-    if (fs38.lstatSync(location).isSymbolicLink()) throw new Error("Linked installation paths are unsupported.");
+    if (fs39.lstatSync(location).isSymbolicLink()) throw new Error("Linked installation paths are unsupported.");
   }
-  if (!fs38.statSync(location).isFile()) throw new Error("Configuration is not a regular file.");
+  if (!fs39.statSync(location).isFile()) throw new Error("Configuration is not a regular file.");
   let config;
   try {
-    config = JSON.parse(fs38.readFileSync(location, "utf8"));
+    config = JSON.parse(fs39.readFileSync(location, "utf8"));
   } catch {
     throw new Error("Cannot read valid AutoOC configuration.");
   }
@@ -8912,16 +8958,16 @@ async function main(args) {
     const executions = [];
     let executionLockPresent = false;
     let executionOwner;
-    if (fs38.existsSync(directory2)) {
-      if (fs38.lstatSync(directory2).isSymbolicLink() || !fs38.statSync(directory2).isDirectory()) throw new Error("Invalid runtime directory");
-      executionLockPresent = fs38.existsSync(path38.join(directory2, "execution.lock"));
+    if (fs39.existsSync(directory2)) {
+      if (fs39.lstatSync(directory2).isSymbolicLink() || !fs39.statSync(directory2).isDirectory()) throw new Error("Invalid runtime directory");
+      executionLockPresent = fs39.existsSync(path38.join(directory2, "execution.lock"));
       if (executionLockPresent) {
         try {
           executionOwner = readExecutionLeaseOwner(directory2);
         } catch {
         }
       }
-      for (const file of fs38.readdirSync(directory2).sort()) {
+      for (const file of fs39.readdirSync(directory2).sort()) {
         if (!/^[a-f0-9-]+\.json$/.test(file)) continue;
         const state = readExecutionCheckpoint(directory2, file.slice(0, -5));
         if (pageId && !state.workflowId.startsWith("@page:" + pageId + ":")) continue;

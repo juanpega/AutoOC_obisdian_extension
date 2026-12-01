@@ -6,6 +6,13 @@ description: >-
 
 # AutoOC desde un agente
 
+Si `version` anuncia `inspect-history-reset`, puedes consultar los journals sin
+modificar la bóveda: `node CLI inspect-history-reset --vault RUTA_ABSOLUTA`.
+`unknown` conserva el resultado desconocido. `blockers` identifica, entre
+otros casos, una ejecución no terminada por `runId` (salida 2). `observed` solo
+describe los journals: no acredita que el propietario esté inactivo ni autoriza
+a borrar archivos. No anuncies un restablecimiento aplicado por esta consulta.
+
 ## New Page admission with copied history (1.7.36 candidate)
 
 Use the selected installation's `version` and `help` before acting. Candidate

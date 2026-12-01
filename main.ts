@@ -1,6 +1,7 @@
 import {applyTaskEdit,type TaskEditCommand} from "./task-edit";
 import {resolveLoadedHistoryRetention} from "./execution-history";
 import {inspectExecutionHistory,deleteExecutionHistory,type HistoryCleanupResult} from "./execution-history-cleanup";
+import {inspectHistoryReset} from "./history-reset";
 import { AreaDashboard, createAreaDashboardState, dashboardItems, workPageDashboardItems, type PageRunProgress, type DashboardItem } from "./dashboard-areas";
 import { setupCodeTextarea, renderCodePreview } from "./code-editor";
 import { workflowStepDisplayName, bindWorkflowLabel, refreshWorkflowLabels } from "./workflow-labels";
@@ -5711,6 +5712,11 @@ export default class AutoOCPlugin extends Plugin {
     this.settings.tasks.push(copy);
     await this.saveSettings();
     new Notice(`Task "${copy.name}" duplicated.`);
+  }
+
+  async previewHistoryReset() {
+    const loc=this.selectedExecutionLocation();
+    return inspectHistoryReset(loc.vault,loc.installationDirectory);
   }
 
   async deletePreviousExecutionHistory() {
@@ -12168,6 +12174,19 @@ class AutoOCSettingTab extends PluginSettingTab {
             }
           })
       );
+
+    new Setting(logging)
+      .setName("Restablecer historial de AutoOC")
+      .setDesc("Vista previa: muestra ejecuciones históricas y bloqueos sin modificar la bóveda.")
+      .addButton(button=>button.setButtonText("Revisar historial").onClick(async()=>{
+        button.setDisabled(true);
+        try{
+          const r=await this.plugin.previewHistoryReset();
+          new Notice([`Resueltas: ${r.resolved}. Resultado desconocido: ${r.unknown}.`,
+            ...r.blockers.map(b=>`${b.reason}${b.runId?": "+b.runId:""}`)].join("\n"),15000);
+        }catch{new Notice("No se pudo revisar el historial de esta instalación.")}
+        finally{button.setDisabled(false)}
+      }));
 
     new Setting(logging)
       .setName("Delete previous history")
