@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import {createHash} from "crypto";
-import {normalizePageSelection,pageDeletionBlockers,type WorkPage,type WorkPageSettings} from "./work-pages";
+import {normalizePageSelection,type PageDeletionReview,type WorkPage,type WorkPageSettings} from "./work-pages";
 import {workPageRevision,type FinishWorkReview,type BlockingPageSession} from "./finish-work";
 import type {MergeReview,MergeCommand} from "./merge-review";
 import type {DiscardWorkReview} from "./discard-work";
@@ -12,7 +12,9 @@ export interface PageReviewRequest {pageId:string;kind:PageReviewKind;targetDire
 export interface PageActionRequest {
   pageId:string;action:PageAction;reviewHash:string;targetDirectory?:string;
   sessionsClosed?:boolean;confirmLoss?:boolean;confirmDelete?:boolean;branchName?:string;
+  force?:true;reason?:string;
 }
+export interface PageDeletionConfirmation {reviewHash:string;force?:true;reason?:string;}
 export interface PageManagementCommand {
   command:"review-page"|"page-action";request:PageReviewRequest|PageActionRequest;
   workflowId?:never;taskId?:never;stepId?:never;pageId?:never;runId?:never;
@@ -33,7 +35,8 @@ export interface PageManagementHost {
   finishWorkPage(pageId:string,hash:string,remove:boolean,sessionsClosed:boolean):Promise<void>;
   reviewPageDiscard(pageId:string):Promise<DiscardWorkReview>;
   discardWorkPage(pageId:string,hash:string,branch:string,confirmed:boolean):Promise<void>;
-  deleteWorkPage(page:WorkPage):Promise<void>;
+  reviewPageDeletion(pageId:string):PageDeletionReview;
+  deleteWorkPage(page:WorkPage,confirmation?:PageDeletionConfirmation):Promise<void>;
 }
 const kinds:PageReviewKind[]=["merge","finish","discard","delete"];
 const actionKinds:Record<PageAction,PageReviewKind>={"merge-start":"merge","merge-complete":"merge","merge-abort":"merge",archive:"finish","remove-worktree":"finish",discard:"discard",delete:"delete"};
@@ -50,20 +53,21 @@ export function validPageManagementCommand(value:any):value is PageManagementCom
     Object.keys(r).every(key=>["pageId","kind",...(r.kind==="merge"?["targetDirectory"]:[])].includes(key));
   if(typeof r.action!=="string"||!Object.prototype.hasOwnProperty.call(actionKinds,r.action)||typeof r.reviewHash!=="string"||!/^[a-f0-9]{64}$/.test(r.reviewHash))return false;
   const extra=r.action.startsWith("merge-")?["targetDirectory",...(r.action==="merge-abort"?["confirmLoss"]:[])]:
-    r.action==="remove-worktree"?["sessionsClosed"]:r.action==="discard"?["sessionsClosed","confirmLoss","branchName"]:r.action==="delete"?["confirmDelete"]:[];
+    r.action==="remove-worktree"?["sessionsClosed"]:r.action==="discard"?["sessionsClosed","confirmLoss","branchName"]:r.action==="delete"?["confirmDelete","force","reason"]:[];
   if(!Object.keys(r).every(key=>["pageId","action","reviewHash",...extra].includes(key)))return false;
   return (!r.action.startsWith("merge-")||text(r.targetDirectory)&&path.isAbsolute(r.targetDirectory))&&
     (r.action!=="merge-abort"&&r.action!=="discard"||r.confirmLoss===true)&&
     (r.action!=="remove-worktree"&&r.action!=="discard"||r.sessionsClosed===true)&&
-    (r.action!=="discard"||text(r.branchName,1024))&&(r.action!=="delete"||r.confirmDelete===true);
+    (r.action!=="discard"||text(r.branchName,1024))&&(r.action!=="delete"||r.confirmDelete===true&&
+      (r.force===undefined&&r.reason===undefined || r.force===true&&text(r.reason,1000)&&!!r.reason.trim()));
 }
 
 export const pageManagementHelp={
   capability:"pageManagement:1 on the CLI and loaded Obsidian owner; no standalone fallback",
   review:"review-page --vault ROOT --page PAGE_ID --kind merge|finish|discard|delete [--target ABSOLUTE_DIRECTORY (merge only)]",
   action:"page-action --vault ROOT --request ABSOLUTE_JSON_FILE",
-  request:"{pageId, action, reviewHash}; actions: merge-start, merge-complete, merge-abort, archive, remove-worktree, discard, delete. Merge actions require targetDirectory from the review; merge-abort requires confirmLoss:true; remove-worktree requires sessionsClosed:true; discard requires branchName, confirmLoss:true and sessionsClosed:true; delete requires confirmDelete:true. No force or terminal bypass.",
-  recovery:"Keep the returned mailbox requestId. On timeout or failure, inspect-request/follow --vault ROOT --request-id ID --include-output true, then review current state; never resubmit an uncertain mutation. Review hashes bind the Page, Git state, target and observed sessions. Read-only reviews can run during active work; mutations retain the UI guards.",
+  request:"{pageId, action, reviewHash}; actions: merge-start, merge-complete, merge-abort, archive, remove-worktree, discard, delete. Merge actions require targetDirectory from the review; merge-abort requires confirmLoss:true; remove-worktree requires sessionsClosed:true; discard requires branchName, confirmLoss:true and sessionsClosed:true; delete requires confirmDelete:true. Delete review.mode is normal, exceptional-only or prohibited; affectedCount and affectedAttempts identify terminal uncertainty without task content. Exceptional delete additionally requires force:true and a non-blank single-line reason (at most 1000 characters). No --force flag, standalone deletion or activity/session/retirement bypass.",
+  recovery:"Keep the returned mailbox requestId. On timeout or failure, inspect-request/follow --vault ROOT --request-id ID --include-output true, then review current state; never resubmit an uncertain mutation. Delete hashes bind complete Page, uncertain-attempt/journal evidence, activity, reservations and sessions before display truncation; changed evidence requires a new review. Uncertain history/logs and the exceptional audit remain in Deleted page history. Read-only reviews can run during active work; mutations retain the UI guards.",
 };
 export function parsePageManagementArgs(command:string,args:string[]):{vault:string;command:PageManagementCommand} {
   const allowed=command==="review-page"?["--vault","--page","--kind","--target"]:["--vault","--request"];
@@ -83,7 +87,7 @@ export function parsePageManagementArgs(command:string,args:string[]):{vault:str
 
 // Only this already-redacted error may be put in a public transport receipt.
 export class PageManagementError extends Error {}
-export async function managePage(host:PageManagementHost,command:PageManagementCommand,blockers:(pageId:string)=>string[]):Promise<PageManagementResult> {
+export async function managePage(host:PageManagementHost,command:PageManagementCommand):Promise<PageManagementResult> {
   try {
     if(!validPageManagementCommand(command))throw new Error("Invalid page management command");
     if(host.isLifecycleStopped())throw new Error("AutoOC is stopping; do not retry a pending action");
@@ -92,10 +96,9 @@ export async function managePage(host:PageManagementHost,command:PageManagementC
     if(matches?.length!==1)throw new Error("Page identity is missing or ambiguous; list pages again");
     const page:WorkPage=JSON.parse(JSON.stringify(matches[0]));
     const kind=command.command==="review-page"?(request as PageReviewRequest).kind:actionKinds[(request as PageActionRequest).action];
-    const review:MergeReview|FinishWorkReview|DiscardWorkReview|{hash:string;blockers:string[]}=
+    const review:MergeReview|FinishWorkReview|DiscardWorkReview|PageDeletionReview=
       kind==="merge"?await host.reviewPageMerge(page.id,request.targetDirectory):kind==="finish"?await host.reviewPageFinish(page.id):
-      kind==="discard"?await host.reviewPageDiscard(page.id):{hash:workPageRevision(page),blockers:[
-        ...blockers(page.id),...pageDeletionBlockers(host.settings,page)]};
+      kind==="discard"?await host.reviewPageDiscard(page.id):host.reviewPageDeletion(page.id);
     if(host.isLifecycleStopped()||host.settings.workPages?.filter(p=>p.id===page.id).length!==1||workPageRevision(host.settings.workPages.find(p=>p.id===page.id)!)!==workPageRevision(page))throw new Error("Page changed during review; review again");
     const sessions=host.pageBlockingSessions(kind==="merge"?undefined:page.id);
     const reviewHash=hash([kind,workPageRevision(page),review.hash,kind==="merge"?(review as MergeReview).target:null,sessions]);
@@ -105,7 +108,8 @@ export async function managePage(host:PageManagementHost,command:PageManagementC
         conflicts:r.conflicts,conflictCount:r.conflicts?.length,targetCount:r.targets?.length,blockers:r.blockers,completionBlockers:r.completionBlockers,
         sourceFiles:r.sourceFiles,sourceFileCount:r.sourceFiles?.length,targetFiles:r.targetFiles,targetFileCount:r.targetFiles?.length,details:r.details}:
         kind==="finish"?{archiveBlockers:r.archiveBlockers,removalBlockers:r.removalBlockers,files:r.files,fileCount:r.files?.length,changes:r.changes}:
-        kind==="discard"?{blockers:r.blockers,stage:r.stage,fileCount:r.fileCount,commitCount:r.commitCount,changes:r.changes,commits:r.commits}:{blockers:r.blockers};
+        kind==="discard"?{blockers:r.blockers,stage:r.stage,fileCount:r.fileCount,commitCount:r.commitCount,changes:r.changes,commits:r.commits}:
+        {mode:r.mode,blockers:r.blockers,reasons:r.reasons,affectedCount:r.affectedCount,affectedAttempts:r.affectedAttempts};
       return boundedResult(host,{command:command.command,pageId:page.id,kind,reviewHash,
         page:{id:page.id,name:page.name,directory:page.directory,kind:page.kind,branch:page.branch,archived:!!page.archived,worktreeRemoval:page.worktreeRemoval?.status},review:visible,sessions});
     }
@@ -118,8 +122,9 @@ export async function managePage(host:PageManagementHost,command:PageManagementC
     } else if(kind==="finish")await host.finishWorkPage(page.id,review.hash,action.action==="remove-worktree",action.sessionsClosed===true);
     else if(kind==="discard")await host.discardWorkPage(page.id,review.hash,action.branchName!,action.confirmLoss===true&&action.sessionsClosed===true);
     else {
-      if((review as {blockers:string[]}).blockers.length)throw new Error((review as {blockers:string[]}).blockers.join("\n"));
-      await host.deleteWorkPage(page);
+      const deletion=review as PageDeletionReview;
+      if(deletion.mode==="prohibited" || deletion.mode==="exceptional-only" && action.force!==true)throw new Error(deletion.blockers.join("\n"));
+      await host.deleteWorkPage(page,{reviewHash:deletion.hash,force:action.force,reason:action.reason});
     }
     // A successful mutation is not conditional on an additional Git read. Ask
     // for a fresh review separately; its failure cannot erase a durable result.

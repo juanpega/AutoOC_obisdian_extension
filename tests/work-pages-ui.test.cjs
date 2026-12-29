@@ -60,6 +60,11 @@ function harness(failPrepare=false) {
   const host={settings:{tasks:[],workflows:[],workingDirectory:'/repo'},saveSettings:async()=>effects.push('save'),
     isLifecycleStopped:()=>false,assertPagesEditable(){},assertPagePreparationCurrent(){},reservePagePreparation(){effects.push('reserve');return()=>effects.push('release');},
     redactSecrets:s=>s,ownsExecution:()=>false};
+  host.managePage=async command=>{
+    const page=host.settings.workPages.find(p=>p.id===command.request.pageId);
+    if(command.command==='review-page')return {reviewHash:'a'.repeat(64),review:realPages.exports.assessPageDeletion(host.settings,page)};
+    await host.deleteWorkPage(page);return {applied:true};
+  };
   const app={vault:{adapter:{basePath:'/repo'}}},root=new Element();
   function field(modal,name,tag){return modal.contentEl.all().find(e=>e.name===name).all().find(e=>e.tag===tag);}
   function button(modal,text){const b=modal.contentEl.all().find(e=>e.tag==='button'&&e.text===text);assert.ok(b,text);return b;}
@@ -549,7 +554,7 @@ test('Delete page is confirmed from Overview and only removes the archived page 
   const remove=h.root.all().filter(e=>e.tag==='button'&&e.text==='Delete page');assert.equal(remove.length,1);
   remove[0].onclick();let modal=h.opened.at(-1);assert.ok(modal.contentEl.all().some(e=>/files, Git branches, tasks and workflows will stay unchanged/.test(e.text)));
   h.button(modal,'Cancel').onclick();assert.deepEqual(h.effects,[]);
-  remove[0].onclick();modal=h.opened.at(-1);await h.button(modal,'Delete page').onclick();
+  remove[0].onclick();modal=h.opened.at(-1);await tick();await h.button(modal,'Delete page').onclick();
   assert.deepEqual(h.effects,['p']);assert.deepEqual(selected,['general']);assert.equal(h.host.settings.workPages.length,1);
   h.root.empty();h.api.renderWorkPages(h.root,h.app,h.host,'general',()=>{},()=>{});
   assert.equal(h.root.all().some(e=>e.text==='Old attempt (archived)'),false);
@@ -560,12 +565,57 @@ test('Delete page permits completed history and removal, blocks pending evidence
   h.host.settings.workPages=[page];h.host.deleteWorkPage=async()=>{throw Error('save failed');};
   h.api.renderWorkPages(h.root,h.app,h.host,'general',()=>h.effects.push('navigate'),()=>{});
   const open=()=>{h.root.all().find(e=>e.tag==='button'&&e.text==='Delete page').onclick();return h.opened.at(-1);};
-  h.host.settings.pageRuns=[{pageId:'p'}];let modal=open();assert.equal(h.button(modal,'Delete page').disabled,true);
-  h.host.settings.pageRuns=[{pageId:'p',phase:'completed',uncertain:true}];modal=open();assert.equal(h.button(modal,'Delete page').disabled,true);
-  h.host.settings.pageRuns=[{pageId:'p',phase:'completed',uncertain:false}];page.worktreeRemoval={status:'removed'};modal=open();assert.equal(h.button(modal,'Delete page').disabled,false);
-  h.host.settings.pageRuns=[];page.worktreeRemoval={status:'pending'};modal=open();assert.equal(h.button(modal,'Delete page').disabled,true);
-  delete page.worktreeRemoval;modal=open();await h.button(modal,'Delete page').onclick();
+  h.host.settings.pageRuns=[{pageId:'p'}];let modal=open();await tick();assert.equal(h.button(modal,'Delete page').disabled,true);
+  h.host.settings.pageRuns=[{pageId:'p',phase:'completed',uncertain:true}];modal=open();await tick();assert.equal(h.button(modal,'Eliminar Page y conservar historial').disabled,true);
+  h.host.settings.pageRuns=[{pageId:'p',phase:'completed',uncertain:false}];page.worktreeRemoval={status:'removed'};modal=open();await tick();assert.equal(h.button(modal,'Delete page').disabled,false);
+  h.host.settings.pageRuns=[];page.worktreeRemoval={status:'pending'};modal=open();await tick();assert.equal(h.button(modal,'Delete page').disabled,true);
+  delete page.worktreeRemoval;modal=open();await tick();await h.button(modal,'Delete page').onclick();
   assert.ok(modal.contentEl.all().some(e=>/save failed/.test(e.text)));assert.deepEqual(h.effects,[]);assert.deepEqual(h.notices,[]);
+});
+test('exceptional delete UI reviews, explains retained uncertainty and requires a reason through the common command',async()=>{
+  const h=harness(),calls=[];
+  h.host.settings.workPages=[{id:'p',name:'Synthetic archive',directory:'/repo/retired',kind:'folder',archived:true}];
+  h.host.managePage=async command=>{
+    calls.push(command);
+    return command.command==='review-page'?{reviewHash:'b'.repeat(64),review:{mode:'exceptional-only',affectedCount:43,blockers:['uncertain history']}}:{applied:true};
+  };
+  h.api.renderWorkPages(h.root,h.app,h.host,'general',()=>{});
+  h.root.all().find(e=>e.tag==='button'&&e.text==='Delete page').onclick();
+  const modal=h.opened.at(-1);await tick();
+  assert.ok(modal.contentEl.all().some(e=>e.text==='La Page dejará de aparecer en el catálogo. Las ejecuciones con resultado incierto conservarán ese estado y podrás consultarlas en el historial'));
+  assert.ok(modal.contentEl.all().some(e=>e.text.includes('43')));
+  const button=h.button(modal,'Eliminar Page y conservar historial');
+  assert.equal(button.disabled,true);
+  const reason=modal.contentEl.all().find(e=>e.tag==='input');
+  reason.value='   ';reason.oninput();assert.equal(button.disabled,true);
+  reason.value='Retire synthetic archive';reason.oninput();assert.equal(button.disabled,false);
+  await button.onclick();await button.onclick();
+  assert.equal(calls.filter(c=>c.command==='page-action').length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1].request)),{pageId:'p',action:'delete',reviewHash:'b'.repeat(64),confirmDelete:true,force:true,reason:'Retire synthetic archive'});
+});
+test('delete review ignores late responses, fails closed on refresh and prevents stale or closed confirmation',async()=>{
+  const h=harness(),pending=[];let mutations=0;
+  h.host.settings.workPages=[{id:'p',name:'Synthetic',directory:'/repo/retired',archived:true}];
+  h.host.managePage=command=>{
+    if(command.command==='page-action'){mutations++;throw Error('Activity changed; obtain a new reviewHash');}
+    return new Promise((resolve,reject)=>pending.push({resolve,reject}));
+  };
+  h.api.renderWorkPages(h.root,h.app,h.host,'general',()=>{});
+  h.root.all().find(e=>e.tag==='button'&&e.text==='Delete page').onclick();const modal=h.opened.at(-1);
+  assert.equal(h.button(modal,'Delete page').disabled,true);
+  const newer=h.button(modal,'Refresh review').onclick();
+  pending[1].resolve({reviewHash:'b'.repeat(64),review:{mode:'prohibited',blockers:['Active execution'],affectedCount:0}});await newer;
+  pending[0].resolve({reviewHash:'a'.repeat(64),review:{mode:'normal',blockers:[],affectedCount:0}});await tick();
+  assert.equal(h.button(modal,'Delete page').disabled,true);
+  const fresh=h.button(modal,'Refresh review').onclick();
+  pending[2].resolve({reviewHash:'c'.repeat(64),review:{mode:'normal',blockers:[],affectedCount:0}});await fresh;
+  const old=h.button(modal,'Delete page');assert.equal(old.disabled,false);
+  await old.onclick();assert.equal(mutations,1);assert.equal(old.disabled,true);
+  const failed=h.button(modal,'Refresh review').onclick();pending[3].reject(Error('Review failed'));await failed;
+  await old.onclick();assert.equal(mutations,1);assert.equal(h.button(modal,'Delete page').disabled,true);
+  const closed=h.button(modal,'Refresh review').onclick();modal.close();
+  pending[4].resolve({reviewHash:'d'.repeat(64),review:{mode:'normal',blockers:[],affectedCount:0}});await closed;
+  assert.equal(modal.contentEl.children.length,0);await old.onclick();assert.equal(mutations,1);
 });
 
 test('deleted page history keeps logs available without workspace or execution controls',async()=>{

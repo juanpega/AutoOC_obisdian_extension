@@ -302,8 +302,30 @@ destructive action for independent worktrees: it deletes their files and local
 branch after its own explicit loss confirmation. It is not required to delete a
 card or safely remove a clean worktree folder.
 
-Unfinished or uncertain executions and pending removal evidence still block
-deletion, as do the existing owner, activity and session guards. If removal is
+Unfinished executions and pending removal evidence still block deletion, as do
+the existing owner, activity, session, reservation and evidence guards. Normal
+deletion still blocks uncertain outcomes. The development candidate adds only a
+reviewed historical exception: when the sole obstacle is terminal uncertainty,
+and inactivity is established, the dialog offers **Eliminar Page y conservar
+historial**. It shows the full affected count, requires a reason and explains:
+“La Page dejará de aparecer en el catálogo. Las ejecuciones con resultado incierto
+conservarán ese estado y podrás consultarlas en el historial”. A worktree Page
+requires confirmed completed retirement for this exception. Main, non-archived
+Pages, active work, pending/unobserved sessions or reservations, missing or
+inconsistent evidence remain prohibited; a terminal label alone is insufficient.
+
+The UI and CLI share `review-page`/`page-action`; a current review binds the Page,
+exact uncertain-attempt set and full evidence, including relevant activity and
+sessions, even when the displayed list is truncated. `force:true` plus a non-blank
+single-line reason (maximum 1000 characters) accepts only historical uncertainty,
+never current activity or pending retirement. It does not change run outcomes.
+The reason, verified owner token/PID, deletion date and exact affected IDs are
+saved atomically with catalog removal. Normal resolved-history deletion needs no
+extra reason. See [the exercised synthetic review/apply/history example and
+receipt recovery](../Docs/cli-page-management.md#exercised-synthetic-two-step-example).
+These candidate checks use isolated CLI/plugin/DOM fixtures, not a native GUI.
+
+If removal is
 interrupted or its final save fails, use **Check removal** and the existing
 explicit review/recovery path. Checking inspects the outcome without replaying
 deletion. Do not force removal or erase reservations/journals to bypass a blocker.

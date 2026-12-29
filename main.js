@@ -75,9 +75,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// ../../../node_modules/@lezer/javascript/dist/index.cjs
+// node_modules/@lezer/javascript/dist/index.cjs
 var require_dist = __commonJS({
-  "../../../node_modules/@lezer/javascript/dist/index.cjs"(exports) {
+  "node_modules/@lezer/javascript/dist/index.cjs"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     var lr = require("@lezer/lr");
@@ -296,9 +296,9 @@ var require_dist = __commonJS({
   }
 });
 
-// ../../../node_modules/@codemirror/lang-javascript/dist/index.cjs
+// node_modules/@codemirror/lang-javascript/dist/index.cjs
 var require_dist2 = __commonJS({
-  "../../../node_modules/@codemirror/lang-javascript/dist/index.cjs"(exports) {
+  "node_modules/@codemirror/lang-javascript/dist/index.cjs"(exports) {
     "use strict";
     var javascript$1 = require_dist();
     var language = require("@codemirror/language");
@@ -758,9 +758,9 @@ var require_dist2 = __commonJS({
   }
 });
 
-// ../../../node_modules/@xterm/xterm/lib/xterm.js
+// node_modules/@xterm/xterm/lib/xterm.js
 var require_xterm = __commonJS({
-  "../../../node_modules/@xterm/xterm/lib/xterm.js"(exports, module2) {
+  "node_modules/@xterm/xterm/lib/xterm.js"(exports, module2) {
     !function(e, t) {
       if ("object" == typeof exports && "object" == typeof module2) module2.exports = t();
       else if ("function" == typeof define && define.amd) define([], t);
@@ -6888,9 +6888,9 @@ WARNING: This link could potentially be dangerous`)) {
   }
 });
 
-// ../../../node_modules/@xterm/addon-fit/lib/addon-fit.js
+// node_modules/@xterm/addon-fit/lib/addon-fit.js
 var require_addon_fit = __commonJS({
-  "../../../node_modules/@xterm/addon-fit/lib/addon-fit.js"(exports, module2) {
+  "node_modules/@xterm/addon-fit/lib/addon-fit.js"(exports, module2) {
     !function(e, t) {
       "object" == typeof exports && "object" == typeof module2 ? module2.exports = t() : "function" == typeof define && define.amd ? define([], t) : "object" == typeof exports ? exports.FitAddon = t() : e.FitAddon = t();
     }(self, () => (() => {
@@ -6924,9 +6924,9 @@ var require_addon_fit = __commonJS({
   }
 });
 
-// ../../../node_modules/@xterm/xterm/css/xterm.css
+// node_modules/@xterm/xterm/css/xterm.css
 var require_xterm2 = __commonJS({
-  "../../../node_modules/@xterm/xterm/css/xterm.css"(exports, module2) {
+  "node_modules/@xterm/xterm/css/xterm.css"(exports, module2) {
     module2.exports = `/**
  * Copyright (c) 2014 The xterm.js authors. All rights reserved.
  * Copyright (c) 2012-2013, Christopher Jeffrey (MIT License)
@@ -8916,12 +8916,15 @@ function catalogAbsolutePath(directory3, archived) {
   return path10.isAbsolute(directory3) || archived && /^[a-zA-Z]:[\\/]/.test(directory3) && !directory3.includes("\0");
 }
 function validateWorkPages(settings) {
-  var _a, _b, _c, _d, _e, _f, _g;
+  var _a, _b, _c, _d, _e, _f, _g, _h;
   if (settings.worktreesEnabled !== void 0 && typeof settings.worktreesEnabled !== "boolean") throw new Error("Invalid worktree preference");
   if (settings.workPages !== void 0 && !Array.isArray(settings.workPages)) throw new Error("Invalid work pages; existing data has been preserved");
   if (settings.deletedWorkPages !== void 0 && !Array.isArray(settings.deletedWorkPages)) throw new Error("Invalid deleted page history; existing data has been preserved");
   for (const entry of settings.deletedWorkPages || []) {
     if (!entry || !entry.page || entry.page.archived !== true || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt)) || entry.page.worktreeRemoval && entry.page.worktreeRemoval.status !== "removed") throw new Error("Invalid deleted page evidence; existing data has been preserved");
+    const audit = entry.exceptionalDeletion;
+    if (audit !== void 0 && (!audit || typeof audit.reason !== "string" || !audit.reason.trim() || audit.reason.length > 1e3 || /[\0\r\n]/.test(audit.reason) || ((_a = audit.operator) == null ? void 0 : _a.host) !== "obsidian" || typeof audit.operator.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(audit.operator.ownerToken) || !Number.isSafeInteger(audit.operator.pid) || audit.operator.pid <= 0 || !Array.isArray(audit.affectedRunIds) || !audit.affectedRunIds.length || new Set(audit.affectedRunIds).size !== audit.affectedRunIds.length || audit.affectedRunIds.some((id2) => typeof id2 !== "string" || !/^[a-f0-9-]+$/.test(id2))))
+      throw new Error("Invalid exceptional deletion audit; existing data has been preserved");
   }
   const ids = /* @__PURE__ */ new Set();
   for (const page of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
@@ -8929,9 +8932,9 @@ function validateWorkPages(settings) {
       throw new Error("Invalid work page; existing data has been preserved");
     }
     ids.add(page.id);
-    if (page.requirementId !== void 0 && (typeof page.requirementId !== "string" || !page.requirementId.trim() || page.requirementId.length > 200) || page.requirementFile !== void 0 && (!page.requirementId || ((_a = page.requirementFile) == null ? void 0 : _a.path) !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test((_b = page.requirementFile) == null ? void 0 : _b.sha256))) throw new Error("Invalid page requirement metadata");
+    if (page.requirementId !== void 0 && (typeof page.requirementId !== "string" || !page.requirementId.trim() || page.requirementId.length > 200) || page.requirementFile !== void 0 && (!page.requirementId || ((_b = page.requirementFile) == null ? void 0 : _b.path) !== ".autooc/requirement.md" || !/^[a-f0-9]{64}$/.test((_c = page.requirementFile) == null ? void 0 : _c.sha256))) throw new Error("Invalid page requirement metadata");
     const removal = page.worktreeRemoval;
-    if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!((_c = removal.proof) == null ? void 0 : _c.discard) || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && ((_d = removal.proof) == null ? void 0 : _d.discard) !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
+    if (removal && (removal.mode !== void 0 && removal.mode !== "discard" || removal.mode === "discard" && (!((_d = removal.proof) == null ? void 0 : _d.discard) || !/^[a-f0-9]{64}$/.test(removal.proof.discard.treeHash) || !/^[a-f0-9]{40,64}$/.test(removal.proof.discard.comparisonBase)) || removal.mode !== "discard" && ((_e = removal.proof) == null ? void 0 : _e.discard) !== void 0)) throw new Error("Invalid discard evidence; existing data has been preserved");
     if (removal !== void 0 && (!removal || page.kind !== "worktree" || page.archived !== true || !["pending", "removed"].includes(removal.status) || typeof removal.token !== "string" || !/^[a-f0-9-]{36}$/.test(removal.token) || typeof removal.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(removal.ownerToken) || typeof removal.requestedAt !== "string" || !Number.isFinite(Date.parse(removal.requestedAt)) || removal.status === "removed" && (typeof removal.completedAt !== "string" || !Number.isFinite(Date.parse(removal.completedAt))) || !removal.proof || ["directory", "repository", "commonDirectory", "gitDirectory"].some((key) => typeof removal.proof[key] !== "string" || !catalogAbsolutePath(removal.proof[key], page.archived === true)) || ["branch", "head", "directoryIdentity", "gitIdentity"].some((key) => typeof removal.proof[key] !== "string" || !removal.proof[key]) || removal.proof.directory !== page.directory || removal.proof.repository !== page.repository || removal.proof.branch !== page.branch)) {
       throw new Error("Invalid worktree removal evidence; existing data has been preserved");
     }
@@ -8939,17 +8942,33 @@ function validateWorkPages(settings) {
   for (const key of ["pageRuns", "pageTerminalClaims", "worktreeNoticeDismissed"]) {
     if (settings[key] !== void 0 && !Array.isArray(settings[key])) throw new Error("Invalid " + key + "; existing data has been preserved");
   }
-  if ((_e = settings.worktreeNoticeDismissed) == null ? void 0 : _e.some((key) => typeof key !== "string" || !key)) throw new Error("Invalid worktree notice preferences");
-  if ((_f = settings.pageTerminalClaims) == null ? void 0 : _f.some((claim) => !claim || typeof claim.id !== "string" || !claim.id || typeof claim.pageId !== "string" || typeof claim.directory !== "string" || !path10.isAbsolute(claim.directory) || typeof claim.createdAt !== "string" || claim.exclusive !== void 0 && typeof claim.exclusive !== "boolean")) throw new Error("Invalid page terminal reservations; existing data has been preserved");
-  if ((_g = settings.pageRuns) == null ? void 0 : _g.some((run2) => !run2 || typeof run2.runId !== "string" || !/^[a-f0-9-]+$/.test(run2.runId) || typeof run2.pageId !== "string" || typeof run2.sourceId !== "string" || typeof run2.task !== "boolean" || typeof run2.workflowId !== "string" || typeof run2.name !== "string" || typeof run2.createdAt !== "string" || typeof run2.uncertain !== "boolean" || !Number.isSafeInteger(run2.revision) || run2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(run2.phase))) throw new Error("Invalid page history; existing data has been preserved");
+  if ((_f = settings.worktreeNoticeDismissed) == null ? void 0 : _f.some((key) => typeof key !== "string" || !key)) throw new Error("Invalid worktree notice preferences");
+  if ((_g = settings.pageTerminalClaims) == null ? void 0 : _g.some((claim) => !claim || typeof claim.id !== "string" || !claim.id || typeof claim.pageId !== "string" || typeof claim.directory !== "string" || !path10.isAbsolute(claim.directory) || typeof claim.createdAt !== "string" || claim.exclusive !== void 0 && typeof claim.exclusive !== "boolean")) throw new Error("Invalid page terminal reservations; existing data has been preserved");
+  if ((_h = settings.pageRuns) == null ? void 0 : _h.some((run2) => !run2 || typeof run2.runId !== "string" || !/^[a-f0-9-]+$/.test(run2.runId) || typeof run2.pageId !== "string" || typeof run2.sourceId !== "string" || typeof run2.task !== "boolean" || typeof run2.workflowId !== "string" || typeof run2.name !== "string" || typeof run2.createdAt !== "string" || typeof run2.uncertain !== "boolean" || !Number.isSafeInteger(run2.revision) || run2.revision < 0 || !["ready", "in_flight", "completed", "failed", "abandoned"].includes(run2.phase))) throw new Error("Invalid page history; existing data has been preserved");
 }
-function pageDeletionBlockers(settings, page) {
+function assessPageDeletion(settings, page, ownerReasons = []) {
   var _a;
-  return [
-    ...!page.archived ? ["Archive this page before deleting it."] : [],
-    ...page.worktreeRemoval && page.worktreeRemoval.status !== "removed" ? ["Worktree removal is pending. Check its outcome before deleting this page."] : [],
-    ...((_a = settings.pageRuns) == null ? void 0 : _a.some((run2) => run2.pageId === page.id && (run2.uncertain || !["completed", "failed", "abandoned"].includes(run2.phase)))) ? ["This page has unfinished or uncertain executions. Review them before deleting it."] : []
-  ];
+  const reasons2 = [...ownerReasons];
+  if (["main", "general"].includes(page.id)) reasons2.push({ code: "MAIN_PAGE", message: "Main cannot be deleted." });
+  if (!page.archived) reasons2.push({ code: "NOT_ARCHIVED", message: "Archive this page before deleting it." });
+  if (page.worktreeRemoval && page.worktreeRemoval.status !== "removed") reasons2.push({ code: "REMOVAL_PENDING", message: "Worktree removal is pending. Check its outcome before deleting this page." });
+  const affectedAttempts = [];
+  for (const run2 of (settings.pageRuns || []).filter((run3) => run3.pageId === page.id).sort((a, b) => a.runId.localeCompare(b.runId))) {
+    if (!["completed", "failed", "abandoned"].includes(run2.phase)) reasons2.push({ code: "UNFINISHED_EXECUTION", runId: run2.runId, phase: run2.phase, message: "This page has unfinished executions. Review them before deleting it." });
+    else if (run2.uncertain) {
+      affectedAttempts.push({ runId: run2.runId, phase: run2.phase, reason: "TERMINAL_UNCERTAINTY" });
+      reasons2.push({ code: "TERMINAL_UNCERTAINTY", runId: run2.runId, phase: run2.phase, message: "This page has terminal uncertain executions. A reviewed exceptional deletion with a reason is required." });
+    }
+  }
+  if (affectedAttempts.length && page.kind === "worktree" && ((_a = page.worktreeRemoval) == null ? void 0 : _a.status) !== "removed")
+    reasons2.push({ code: "RETIREMENT_UNCONFIRMED", message: "Exceptional deletion requires confirmed worktree retirement." });
+  return {
+    mode: reasons2.some((r) => r.code !== "TERMINAL_UNCERTAINTY") ? "prohibited" : affectedAttempts.length ? "exceptional-only" : "normal",
+    reasons: reasons2,
+    blockers: reasons2.map((r) => r.message),
+    affectedCount: affectedAttempts.length,
+    affectedAttempts
+  };
 }
 function selectWorkPage(settings, id2) {
   validateWorkPages(settings);
@@ -14192,9 +14211,22 @@ var DeletePageModal = class extends import_obsidian4.Modal {
     this.finished = finished;
     this.busy = false;
     this.closed = false;
+    this.reviewing = false;
+    this.blocked = true;
+    this.generation = 0;
+    this.reason = "";
   }
   onOpen() {
+    this.stopWatching = watchPageReview(this.host, () => this.refresh(), () => this.busy || this.reviewing, () => this.blocked);
+    void this.refresh();
+  }
+  async refresh() {
+    if (this.closed || this.busy) return;
+    const generation = ++this.generation;
+    this.reviewing = true;
+    this.blocked = true;
     const root = this.contentEl, page = this.page, host = this.host;
+    root.empty();
     this.modalEl.addClass("auto-oc-work-page-dialog");
     root.addClass("auto-oc-finish-modal");
     const header = root.createDiv("auto-oc-finish-header");
@@ -14204,35 +14236,75 @@ var DeletePageModal = class extends import_obsidian4.Modal {
     const body = root.createDiv("auto-oc-finish-body");
     body.createEl("p", { text: "Remove this archived page from AutoOC and Overview? Its folder, files, Git branches, tasks and workflows will stay unchanged." });
     body.createEl("p", { text: "The page leaves the workspace list. Its history and completed removal evidence stay available in Deleted page history. To use a remaining folder again, create a new page." });
-    const blocker = pageDeletionBlockers(host.settings, page).join("\n");
+    const status2 = body.createEl("p", { text: "Reviewing deletion eligibility\u2026" });
+    status2.setAttr("role", "status");
     const footer = root.createDiv("auto-oc-finish-footer");
-    footer.createEl("p", { text: blocker || "Only this archived page will be deleted. All files are kept.", cls: "auto-oc-finish-status" });
     const feedback = footer.createEl("p");
     feedback.setAttr("role", "alert");
     const buttons = footer.createDiv("auto-oc-page-actions");
     const accept = buttons.createEl("button", { text: "Delete page", cls: "mod-warning" });
-    accept.disabled = !!blocker;
+    accept.disabled = true;
+    buttons.createEl("button", { text: "Refresh review" }).onclick = () => this.refresh();
+    buttons.createEl("button", { text: "Cancel" }).onclick = () => {
+      if (!this.busy) this.close();
+    };
+    let result;
+    try {
+      result = await host.managePage({ command: "review-page", request: { pageId: page.id, kind: "delete" } });
+      if (this.closed || generation !== this.generation) return;
+      if (!result.reviewHash || !result.review || !["normal", "exceptional-only", "prohibited"].includes(result.review.mode))
+        throw new Error("Deletion review is unavailable. Reopen this dialog with a compatible owner.");
+    } catch (e) {
+      if (!this.closed && generation === this.generation) feedback.setText(errorText(host, e));
+      return;
+    } finally {
+      if (generation === this.generation) this.reviewing = false;
+    }
+    const review = result.review, exceptional = review.mode === "exceptional-only";
+    this.blocked = review.mode === "prohibited";
+    status2.setText(exceptional ? `${review.affectedCount} executions with uncertain outcomes will be retained.` : review.mode === "normal" ? "Only this archived page will be deleted. All files are kept." : (review.blockers || []).join("\n"));
+    if (exceptional) {
+      body.createEl("p", { text: "La Page dejar\xE1 de aparecer en el cat\xE1logo. Las ejecuciones con resultado incierto conservar\xE1n ese estado y podr\xE1s consultarlas en el historial" });
+      body.createEl("label", { text: "Reason for retaining uncertain history" }).setAttr("for", "autooc-delete-reason-" + page.id);
+      const input = body.createEl("input", { type: "text" });
+      input.id = "autooc-delete-reason-" + page.id;
+      input.maxLength = 1e3;
+      input.value = this.reason;
+      accept.setText("Eliminar Page y conservar historial");
+      input.oninput = () => {
+        this.reason = input.value;
+        accept.disabled = this.busy || this.blocked || !this.reason.trim() || this.reason.length > 1e3;
+      };
+    }
+    accept.disabled = this.blocked || exceptional && !this.reason.trim();
     accept.onclick = async () => {
-      if (this.busy || this.closed || accept.disabled || host.isLifecycleStopped()) return;
+      if (this.busy || this.closed || generation !== this.generation || accept.disabled || host.isLifecycleStopped()) return;
       this.busy = true;
       accept.disabled = true;
       try {
-        await host.deleteWorkPage(page);
+        await host.managePage({ command: "page-action", request: {
+          pageId: page.id,
+          action: "delete",
+          reviewHash: result.reviewHash,
+          confirmDelete: true,
+          ...exceptional ? { force: true, reason: this.reason.trim() } : {}
+        } });
         this.close();
         this.finished();
         new import_obsidian4.Notice("Page deleted. Folder, files and branches kept.");
       } catch (e) {
-        feedback.setText(errorText(host, e) + " Reopen Overview to check the page before trying again.");
+        this.blocked = true;
+        feedback.setText(errorText(host, e) + " Refresh the review before trying again.");
       } finally {
         this.busy = false;
       }
     };
-    buttons.createEl("button", { text: "Cancel" }).onclick = () => {
-      if (!this.busy) this.close();
-    };
   }
   onClose() {
+    var _a;
     this.closed = true;
+    ++this.generation;
+    (_a = this.stopWatching) == null ? void 0 : _a.call(this);
     this.contentEl.empty();
   }
 };
@@ -18413,6 +18485,10 @@ var ExecutionCoordinator = class {
   knows(runId) {
     return [...this.sessions].some((s) => s.runId === runId && s.advancing);
   }
+  /** Read-only: retained admissions remain reservations until their native release procedure. */
+  hasReservations() {
+    return this.sessions.size > 0;
+  }
   permitsPending(admission, checkpoint) {
     this.assertOwned(admission, this.lease);
     const known = [...this.sessions].find((s) => s.runId === checkpoint.runId && s.definition.workflow.id === checkpoint.workflowId && s.definition.hash === checkpoint.definitionHash);
@@ -19274,13 +19350,13 @@ function validPageManagementCommand(value2) {
   if (r.targetDirectory !== void 0 && (!text2(r.targetDirectory) || !path43.isAbsolute(r.targetDirectory))) return false;
   if (value2.command === "review-page") return kinds.includes(r.kind) && Object.keys(r).every((key) => ["pageId", "kind", ...r.kind === "merge" ? ["targetDirectory"] : []].includes(key));
   if (typeof r.action !== "string" || !Object.prototype.hasOwnProperty.call(actionKinds, r.action) || typeof r.reviewHash !== "string" || !/^[a-f0-9]{64}$/.test(r.reviewHash)) return false;
-  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete"] : [];
+  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete", "force", "reason"] : [];
   if (!Object.keys(r).every((key) => ["pageId", "action", "reviewHash", ...extra].includes(key))) return false;
-  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path43.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true);
+  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path43.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true && (r.force === void 0 && r.reason === void 0 || r.force === true && text2(r.reason, 1e3) && !!r.reason.trim()));
 }
 var PageManagementError = class extends Error {
 };
-async function managePage(host, command, blockers) {
+async function managePage(host, command) {
   var _a, _b, _c, _d, _e, _f, _g, _h;
   try {
     if (!validPageManagementCommand(command)) throw new Error("Invalid page management command");
@@ -19290,10 +19366,7 @@ async function managePage(host, command, blockers) {
     if ((matches == null ? void 0 : matches.length) !== 1) throw new Error("Page identity is missing or ambiguous; list pages again");
     const page = JSON.parse(JSON.stringify(matches[0]));
     const kind = command.command === "review-page" ? request2.kind : actionKinds[request2.action];
-    const review = kind === "merge" ? await host.reviewPageMerge(page.id, request2.targetDirectory) : kind === "finish" ? await host.reviewPageFinish(page.id) : kind === "discard" ? await host.reviewPageDiscard(page.id) : { hash: workPageRevision(page), blockers: [
-      ...blockers(page.id),
-      ...pageDeletionBlockers(host.settings, page)
-    ] };
+    const review = kind === "merge" ? await host.reviewPageMerge(page.id, request2.targetDirectory) : kind === "finish" ? await host.reviewPageFinish(page.id) : kind === "discard" ? await host.reviewPageDiscard(page.id) : host.reviewPageDeletion(page.id);
     if (host.isLifecycleStopped() || ((_b = host.settings.workPages) == null ? void 0 : _b.filter((p) => p.id === page.id).length) !== 1 || workPageRevision(host.settings.workPages.find((p) => p.id === page.id)) !== workPageRevision(page)) throw new Error("Page changed during review; review again");
     const sessions = host.pageBlockingSessions(kind === "merge" ? void 0 : page.id);
     const reviewHash2 = hash2([kind, workPageRevision(page), review.hash, kind === "merge" ? review.target : null, sessions]);
@@ -19316,7 +19389,7 @@ async function managePage(host, command, blockers) {
         targetFiles: r.targetFiles,
         targetFileCount: (_f = r.targetFiles) == null ? void 0 : _f.length,
         details: r.details
-      } : kind === "finish" ? { archiveBlockers: r.archiveBlockers, removalBlockers: r.removalBlockers, files: r.files, fileCount: (_g = r.files) == null ? void 0 : _g.length, changes: r.changes } : kind === "discard" ? { blockers: r.blockers, stage: r.stage, fileCount: r.fileCount, commitCount: r.commitCount, changes: r.changes, commits: r.commits } : { blockers: r.blockers };
+      } : kind === "finish" ? { archiveBlockers: r.archiveBlockers, removalBlockers: r.removalBlockers, files: r.files, fileCount: (_g = r.files) == null ? void 0 : _g.length, changes: r.changes } : kind === "discard" ? { blockers: r.blockers, stage: r.stage, fileCount: r.fileCount, commitCount: r.commitCount, changes: r.changes, commits: r.commits } : { mode: r.mode, blockers: r.blockers, reasons: r.reasons, affectedCount: r.affectedCount, affectedAttempts: r.affectedAttempts };
       return boundedResult(host, {
         command: command.command,
         pageId: page.id,
@@ -19336,8 +19409,9 @@ async function managePage(host, command, blockers) {
     } else if (kind === "finish") await host.finishWorkPage(page.id, review.hash, action2.action === "remove-worktree", action2.sessionsClosed === true);
     else if (kind === "discard") await host.discardWorkPage(page.id, review.hash, action2.branchName, action2.confirmLoss === true && action2.sessionsClosed === true);
     else {
-      if (review.blockers.length) throw new Error(review.blockers.join("\n"));
-      await host.deleteWorkPage(page);
+      const deletion = review;
+      if (deletion.mode === "prohibited" || deletion.mode === "exceptional-only" && action2.force !== true) throw new Error(deletion.blockers.join("\n"));
+      await host.deleteWorkPage(page, { reviewHash: deletion.hash, force: action2.force, reason: action2.reason });
     }
     return boundedResult(host, { command: command.command, pageId: page.id, action: action2.action, applied: true, output });
   } catch (error) {
@@ -23957,8 +24031,59 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       release2();
     }
   }
-  async deleteWorkPage(page) {
-    const operation = this.performPageDeletion(JSON.parse(JSON.stringify(page)));
+  managePage(command) {
+    return managePage(this, command);
+  }
+  reviewPageDeletion(pageId, reserved = false) {
+    var _a, _b, _c;
+    const matches = (_a = this.settings.workPages) == null ? void 0 : _a.filter((page2) => page2.id === pageId);
+    if ((matches == null ? void 0 : matches.length) !== 1) throw new Error("Page identity is missing or ambiguous; list pages again.");
+    const page = matches[0], reasons2 = [];
+    const add = (code, message) => reasons2.push({ code, message });
+    let checkpoints = /* @__PURE__ */ new Map();
+    try {
+      this.assertLifecycleOpen();
+      if (!this.pluginExecutionLease) throw new Error();
+      this.pluginExecutionLease.assertOwned();
+    } catch (e) {
+      add("OWNERSHIP_UNAVAILABLE", "This AutoOC instance must own execution before deleting pages.");
+    }
+    if (this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.sharedWorkflowExecutions.size || ((_b = this.definitionStarts) == null ? void 0 : _b.size) || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size || this.workflowDelayControllers.size) add("ACTIVE_WORK", "Wait for active work and catalog changes before deleting.");
+    if (this.pagePreparation && !reserved || this.settingsWriter.hasPendingWrites || this.pluginExecutionLease && executionCoordinator(this.pluginExecutionLease).hasReservations())
+      add("PENDING_RESERVATION", "A pending write or execution reservation prevents deletion.");
+    const sessions = this.pageBlockingSessions(pageId);
+    if (sessions.length) add("PENDING_SESSION", "Close the listed active terminals or confirm their unobserved sessions before continuing.");
+    try {
+      validateWorkPages(this.settings);
+      checkpoints = assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory);
+      assertIdleCatalog(this.settings, checkpoints);
+      const rows = (this.settings.pageRuns || []).filter((run2) => run2.pageId === pageId);
+      for (const row of rows) {
+        const checkpoint = checkpoints.get(row.runId);
+        if (!checkpoint || (this.settings.pageRuns || []).filter((run2) => run2.runId === row.runId).length !== 1 || row.workflowId !== pageExecutionId(pageId, row.sourceId, row.task) || checkpoint.workflowId !== row.workflowId || checkpoint.revision !== row.revision || checkpoint.phase !== row.phase || checkpointUncertainties(checkpoint).length > 0 !== row.uncertain)
+          reasons2.push({ code: "EVIDENCE_MISMATCH", message: "Page execution evidence is missing or changed; review it before deleting.", runId: row.runId, phase: row.phase });
+      }
+      for (const checkpoint of checkpoints.values()) if (checkpoint.workflowId.startsWith(`@page:${pageId}:`) && !rows.some((row) => row.runId === checkpoint.runId))
+        reasons2.push({ code: "EVIDENCE_MISMATCH", message: "Page journal has no matching history entry; review it before deleting.", runId: checkpoint.runId, phase: checkpoint.phase });
+    } catch (e) {
+      add("EVIDENCE_UNAVAILABLE", "Execution inactivity or evidence cannot be established. Review preserved history before deleting.");
+    }
+    const assessment = assessPageDeletion(this.settings, page, reasons2);
+    const hash3 = crypto2.createHash("sha256").update(JSON.stringify([
+      page,
+      assessment,
+      [...checkpoints].sort(([a], [b]) => a.localeCompare(b)),
+      this.settings.pageRuns,
+      this.settings.tasks,
+      this.settings.workflows,
+      this.settings.pageTerminalClaims,
+      sessions,
+      (_c = this.pluginExecutionLease) == null ? void 0 : _c.token
+    ])).digest("hex");
+    return { ...assessment, hash: hash3 };
+  }
+  async deleteWorkPage(page, confirmation) {
+    const operation = this.performPageDeletion(JSON.parse(JSON.stringify(page)), confirmation);
     this.sharedCompletions.add(operation);
     try {
       await operation;
@@ -23966,18 +24091,33 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
       this.sharedCompletions.delete(operation);
     }
   }
-  async performPageDeletion(expected) {
-    const release2 = this.reservePageFinish(expected.id);
+  async performPageDeletion(expected, confirmation) {
+    this.beginExecutionEffects();
+    const first = this.reviewPageDeletion(expected.id);
+    if (first.mode === "prohibited") throw new Error(first.blockers.join("\n"));
+    this.pagePreparation = true;
+    const release2 = () => {
+      this.pagePreparation = false;
+    };
     try {
       const current = selectWorkPage(this.settings, expected.id);
       if (workPageRevision(current) !== workPageRevision(expected)) throw new Error("Page changed after confirmation was opened. Review it again.");
-      const deletionBlockers = pageDeletionBlockers(this.settings, current);
-      if (deletionBlockers.length) throw new Error(deletionBlockers.join("\n"));
-      const blockers = this.pageFinishBlockers(current.id);
-      if (blockers.length) throw new Error(blockers.join("\n"));
+      const review = this.reviewPageDeletion(current.id, true);
+      if (confirmation && confirmation.reviewHash !== review.hash) throw new Error("Page or execution evidence changed after review; obtain a new reviewHash.");
+      if (review.mode === "prohibited" || review.mode === "exceptional-only" && (confirmation == null ? void 0 : confirmation.force) !== true) throw new Error(review.blockers.join("\n"));
+      if ((confirmation == null ? void 0 : confirmation.force) !== void 0 && (confirmation.force !== true || typeof confirmation.reason !== "string" || !confirmation.reason.trim() || confirmation.reason.length > 1e3 || /[\0\r\n]/.test(confirmation.reason)))
+        throw new Error("Exceptional deletion requires a current review and a non-empty reason.");
       const previous = this.settings.workPages, updated = previous.filter((page) => page.id !== current.id);
       const previousDeleted = this.settings.deletedWorkPages;
-      const deleted = [...previousDeleted || [], { page: JSON.parse(JSON.stringify(current)), deletedAt: (/* @__PURE__ */ new Date()).toISOString() }];
+      const deleted = [...previousDeleted || [], {
+        page: JSON.parse(JSON.stringify(current)),
+        deletedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        ...(confirmation == null ? void 0 : confirmation.force) === true && review.affectedCount ? { exceptionalDeletion: {
+          reason: this.redactSecrets(confirmation.reason.trim()),
+          operator: { host: "obsidian", ownerToken: this.pluginExecutionLease.token, pid: process.pid },
+          affectedRunIds: review.affectedAttempts.map((row) => row.runId)
+        } } : {}
+      }];
       this.settings.workPages = updated;
       this.settings.deletedWorkPages = deleted;
       try {
@@ -25190,7 +25330,7 @@ var AutoOCPlugin = class extends import_obsidian13.Plugin {
     }, () => this.settings, { sharing: (request2) => this.sharingService().execute(request2), pageSelection: true, pages, managePage: async (command) => {
       this.assertLifecycleOpen();
       this.pluginExecutionLease.assertOwned();
-      return managePage(this, command, (pageId) => this.pageFinishBlockers(pageId));
+      return this.managePage(command);
     }, editTask: async (request2) => {
       const assertIdle = () => {
         this.assertLifecycleOpen();

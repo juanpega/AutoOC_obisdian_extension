@@ -104,6 +104,8 @@ export class ExecutionCoordinator {
     if(lease!==this.lease || !this.sessions.has(session) || !session.advancing)throw new Error('Execution admission is not owned');
   }
   knows(runId:string):boolean {return [...this.sessions].some(s=>s.runId===runId && s.advancing);}
+  /** Read-only: retained admissions remain reservations until their native release procedure. */
+  hasReservations():boolean {return this.sessions.size>0;}
   permitsPending(admission:ExecutionAdmission,checkpoint:RunCheckpoint):boolean {
     this.assertOwned(admission,this.lease);
     const known=[...this.sessions].find(s=>s.runId===checkpoint.runId && s.definition.workflow.id===checkpoint.workflowId && s.definition.hash===checkpoint.definitionHash);

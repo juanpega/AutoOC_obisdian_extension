@@ -1936,6 +1936,10 @@ var ExecutionCoordinator = class {
   knows(runId) {
     return [...this.sessions].some((s) => s.runId === runId && s.advancing);
   }
+  /** Read-only: retained admissions remain reservations until their native release procedure. */
+  hasReservations() {
+    return this.sessions.size > 0;
+  }
   permitsPending(admission, checkpoint) {
     this.assertOwned(admission, this.lease);
     const known = [...this.sessions].find((s) => s.runId === checkpoint.runId && s.definition.workflow.id === checkpoint.workflowId && s.definition.hash === checkpoint.definitionHash);
@@ -2031,6 +2035,9 @@ function validateWorkPages(settings) {
   if (settings.deletedWorkPages !== void 0 && !Array.isArray(settings.deletedWorkPages)) throw new Error("Invalid deleted page history; existing data has been preserved");
   for (const entry of settings.deletedWorkPages || []) {
     if (!entry || !entry.page || entry.page.archived !== true || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt)) || entry.page.worktreeRemoval && entry.page.worktreeRemoval.status !== "removed") throw new Error("Invalid deleted page evidence; existing data has been preserved");
+    const audit = entry.exceptionalDeletion;
+    if (audit !== void 0 && (!audit || typeof audit.reason !== "string" || !audit.reason.trim() || audit.reason.length > 1e3 || /[\0\r\n]/.test(audit.reason) || audit.operator?.host !== "obsidian" || typeof audit.operator.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(audit.operator.ownerToken) || !Number.isSafeInteger(audit.operator.pid) || audit.operator.pid <= 0 || !Array.isArray(audit.affectedRunIds) || !audit.affectedRunIds.length || new Set(audit.affectedRunIds).size !== audit.affectedRunIds.length || audit.affectedRunIds.some((id) => typeof id !== "string" || !/^[a-f0-9-]+$/.test(id))))
+      throw new Error("Invalid exceptional deletion audit; existing data has been preserved");
   }
   const ids = /* @__PURE__ */ new Set();
   for (const page of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
@@ -2783,16 +2790,16 @@ function validPageManagementCommand(value) {
   if (r.targetDirectory !== void 0 && (!text2(r.targetDirectory) || !path12.isAbsolute(r.targetDirectory))) return false;
   if (value.command === "review-page") return kinds.includes(r.kind) && Object.keys(r).every((key) => ["pageId", "kind", ...r.kind === "merge" ? ["targetDirectory"] : []].includes(key));
   if (typeof r.action !== "string" || !Object.prototype.hasOwnProperty.call(actionKinds, r.action) || typeof r.reviewHash !== "string" || !/^[a-f0-9]{64}$/.test(r.reviewHash)) return false;
-  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete"] : [];
+  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete", "force", "reason"] : [];
   if (!Object.keys(r).every((key) => ["pageId", "action", "reviewHash", ...extra].includes(key))) return false;
-  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path12.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true);
+  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path12.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true && (r.force === void 0 && r.reason === void 0 || r.force === true && text2(r.reason, 1e3) && !!r.reason.trim()));
 }
 var pageManagementHelp = {
   capability: "pageManagement:1 on the CLI and loaded Obsidian owner; no standalone fallback",
   review: "review-page --vault ROOT --page PAGE_ID --kind merge|finish|discard|delete [--target ABSOLUTE_DIRECTORY (merge only)]",
   action: "page-action --vault ROOT --request ABSOLUTE_JSON_FILE",
-  request: "{pageId, action, reviewHash}; actions: merge-start, merge-complete, merge-abort, archive, remove-worktree, discard, delete. Merge actions require targetDirectory from the review; merge-abort requires confirmLoss:true; remove-worktree requires sessionsClosed:true; discard requires branchName, confirmLoss:true and sessionsClosed:true; delete requires confirmDelete:true. No force or terminal bypass.",
-  recovery: "Keep the returned mailbox requestId. On timeout or failure, inspect-request/follow --vault ROOT --request-id ID --include-output true, then review current state; never resubmit an uncertain mutation. Review hashes bind the Page, Git state, target and observed sessions. Read-only reviews can run during active work; mutations retain the UI guards."
+  request: "{pageId, action, reviewHash}; actions: merge-start, merge-complete, merge-abort, archive, remove-worktree, discard, delete. Merge actions require targetDirectory from the review; merge-abort requires confirmLoss:true; remove-worktree requires sessionsClosed:true; discard requires branchName, confirmLoss:true and sessionsClosed:true; delete requires confirmDelete:true. Delete review.mode is normal, exceptional-only or prohibited; affectedCount and affectedAttempts identify terminal uncertainty without task content. Exceptional delete additionally requires force:true and a non-blank single-line reason (at most 1000 characters). No --force flag, standalone deletion or activity/session/retirement bypass.",
+  recovery: "Keep the returned mailbox requestId. On timeout or failure, inspect-request/follow --vault ROOT --request-id ID --include-output true, then review current state; never resubmit an uncertain mutation. Delete hashes bind complete Page, uncertain-attempt/journal evidence, activity, reservations and sessions before display truncation; changed evidence requires a new review. Uncertain history/logs and the exceptional audit remain in Deleted page history. Read-only reviews can run during active work; mutations retain the UI guards."
 };
 function parsePageManagementArgs(command, args) {
   const allowed = command === "review-page" ? ["--vault", "--page", "--kind", "--target"] : ["--vault", "--request"];

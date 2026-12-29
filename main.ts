@@ -16,7 +16,7 @@ import { reviewPageMerge, executePageMerge, type MergeReview, type MergeCommand 
 import { assertNoPageTerminal, selectWorkPage, pageExecutionId, validateWorkPages, verifyWorkPageEnvironment, type WorkPageSettings, type PageRun, type WorkPage } from "./work-pages";
 import { reviewWorkPage, workPageRevision, removeReviewedWorktree, inspectRemovalOutcome, assertRemovalScope, type FinishWorkReview } from "./finish-work";
 import {independentGitWorkspaces} from "./workspace-conflicts";
-import {directoriesOverlap, pageDeletionBlockers} from "./work-pages";
+import {directoriesOverlap, assessPageDeletion, type PageDeletionReason, type PageDeletionReview} from "./work-pages";
 import {reviewWorkPageDiscard, removeDiscardedWorktree, deleteDiscardedBranch, inspectDiscardOutcome, type DiscardWorkReview} from "./discard-work";
 import { prepareCliTask, launchExternalCliTask, getCliTaskValidationError as getInteractiveCliTaskValidationError } from "./interactive-cli-task";
 import { IntegratedTerminals } from "./integrated-terminal";
@@ -41,7 +41,7 @@ import { LegacyCredentialNoticeModal } from "./legacy-credential-notice";
 import { samePhysicalPath } from "./path-identity";
 import {recoverInterruptedSettingsWrite} from "./settings-write-recovery";
 import {createPluginRequestHost, startPluginRequestPump} from "./cli-plugin-requests";
-import {managePage} from "./page-management";
+import {managePage,type PageManagementCommand,type PageDeletionConfirmation} from "./page-management";
 import type { TimingContext } from "./execution-timing";
 import {withFailureStage} from "./execution-failure";
 import {applyWorkflowEdit} from "./workflow-edit";
@@ -1825,22 +1825,76 @@ export default class AutoOCPlugin extends Plugin {
     try{return await executePageMerge(page,targetDirectory,reviewHash,action,assertCurrent,abortConfirmed);}
     finally{release();}
   }
-  async deleteWorkPage(page:WorkPage):Promise<void> {
-    const operation=this.performPageDeletion(JSON.parse(JSON.stringify(page)));
+  managePage(command:PageManagementCommand) {
+    return managePage(this,command);
+  }
+  reviewPageDeletion(pageId:string,reserved=false):PageDeletionReview {
+    const matches=this.settings.workPages?.filter(page=>page.id===pageId);
+    if(matches?.length!==1)throw new Error("Page identity is missing or ambiguous; list pages again.");
+    const page=matches[0],reasons:PageDeletionReason[]=[];
+    const add=(code:PageDeletionReason["code"],message:string)=>reasons.push({code,message});
+    let checkpoints:Map<string,RunCheckpoint>=new Map();
+    try {this.assertLifecycleOpen();if(!this.pluginExecutionLease)throw new Error();this.pluginExecutionLease.assertOwned();}
+    catch {add("OWNERSHIP_UNAVAILABLE","This AutoOC instance must own execution before deleting pages.");}
+    if(this.updateInProgress || this.bulkCatalogMutationInProgress || this.workflowEditPending || this.sharedWorkflowExecutions.size ||
+      this.definitionStarts?.size || this.runningProcesses.size || this.runningCodexClients.size || this.legacyAttempts.size ||
+      this.workflowDelayControllers.size)add("ACTIVE_WORK","Wait for active work and catalog changes before deleting.");
+    if(this.pagePreparation&&!reserved || this.settingsWriter.hasPendingWrites ||
+      this.pluginExecutionLease && executionCoordinator(this.pluginExecutionLease).hasReservations())
+      add("PENDING_RESERVATION","A pending write or execution reservation prevents deletion.");
+    const sessions=this.pageBlockingSessions(pageId);
+    if(sessions.length)add("PENDING_SESSION","Close the listed active terminals or confirm their unobserved sessions before continuing.");
+    try {
+      validateWorkPages(this.settings);
+      checkpoints=assertIdleJournals(this.selectedExecutionLocation().runtimeDirectory);
+      assertIdleCatalog(this.settings,checkpoints);
+      const rows=(this.settings.pageRuns || []).filter(run=>run.pageId===pageId);
+      for(const row of rows) {
+        const checkpoint=checkpoints.get(row.runId);
+        if(!checkpoint || (this.settings.pageRuns || []).filter(run=>run.runId===row.runId).length!==1 ||
+          row.workflowId!==pageExecutionId(pageId,row.sourceId,row.task) || checkpoint.workflowId!==row.workflowId ||
+          checkpoint.revision!==row.revision || checkpoint.phase!==row.phase ||
+          (checkpointUncertainties(checkpoint).length>0)!==row.uncertain)
+          reasons.push({code:"EVIDENCE_MISMATCH",message:"Page execution evidence is missing or changed; review it before deleting.",runId:row.runId,phase:row.phase});
+      }
+      for(const checkpoint of checkpoints.values())if(checkpoint.workflowId.startsWith(`@page:${pageId}:`) &&
+        !rows.some(row=>row.runId===checkpoint.runId))
+        reasons.push({code:"EVIDENCE_MISMATCH",message:"Page journal has no matching history entry; review it before deleting.",runId:checkpoint.runId,phase:checkpoint.phase});
+    } catch {add("EVIDENCE_UNAVAILABLE","Execution inactivity or evidence cannot be established. Review preserved history before deleting.");}
+    const assessment=assessPageDeletion(this.settings,page,reasons);
+    // Hash complete evidence before transport bounding. Private journal/task text never leaves this digest.
+    const hash=crypto.createHash("sha256").update(JSON.stringify([page,assessment,
+      [...checkpoints].sort(([a],[b])=>a.localeCompare(b)),this.settings.pageRuns,this.settings.tasks,this.settings.workflows,
+      this.settings.pageTerminalClaims,sessions,this.pluginExecutionLease?.token])).digest("hex");
+    return {...assessment,hash};
+  }
+  async deleteWorkPage(page:WorkPage,confirmation?:PageDeletionConfirmation):Promise<void> {
+    const operation=this.performPageDeletion(JSON.parse(JSON.stringify(page)),confirmation);
     this.sharedCompletions.add(operation);
     try{await operation;}finally{this.sharedCompletions.delete(operation);}
   }
-  private async performPageDeletion(expected:WorkPage):Promise<void> {
-    const release=this.reservePageFinish(expected.id);
+  private async performPageDeletion(expected:WorkPage,confirmation?:PageDeletionConfirmation):Promise<void> {
+    this.beginExecutionEffects();
+    const first=this.reviewPageDeletion(expected.id);
+    if(first.mode==="prohibited")throw new Error(first.blockers.join("\n"));
+    this.pagePreparation=true;
+    const release=()=>{this.pagePreparation=false;};
     try{
       const current=selectWorkPage(this.settings,expected.id);
       if(workPageRevision(current)!==workPageRevision(expected))throw new Error("Page changed after confirmation was opened. Review it again.");
-      const deletionBlockers=pageDeletionBlockers(this.settings,current);
-      if(deletionBlockers.length)throw new Error(deletionBlockers.join("\n"));
-      const blockers=this.pageFinishBlockers(current.id);if(blockers.length)throw new Error(blockers.join("\n"));
+      const review=this.reviewPageDeletion(current.id,true);
+      if(confirmation && confirmation.reviewHash!==review.hash)throw new Error("Page or execution evidence changed after review; obtain a new reviewHash.");
+      if(review.mode==="prohibited" || review.mode==="exceptional-only" && confirmation?.force!==true)throw new Error(review.blockers.join("\n"));
+      if(confirmation?.force!==undefined && (confirmation.force!==true || typeof confirmation.reason!=="string" ||
+        !confirmation.reason.trim() || confirmation.reason.length>1000 || /[\0\r\n]/.test(confirmation.reason)))
+        throw new Error("Exceptional deletion requires a current review and a non-empty reason.");
       const previous=this.settings.workPages!,updated=previous.filter(page=>page.id!==current.id);
       const previousDeleted=this.settings.deletedWorkPages;
-      const deleted=[...(previousDeleted || []),{page:JSON.parse(JSON.stringify(current)) as WorkPage,deletedAt:new Date().toISOString()}];
+      const deleted=[...(previousDeleted || []),{page:JSON.parse(JSON.stringify(current)) as WorkPage,deletedAt:new Date().toISOString(),
+        ...(confirmation?.force===true&&review.affectedCount?{exceptionalDeletion:{
+          reason:this.redactSecrets(confirmation.reason!.trim()),
+          operator:{host:"obsidian" as const,ownerToken:this.pluginExecutionLease!.token,pid:process.pid},
+          affectedRunIds:review.affectedAttempts.map(row=>row.runId)}}:{})}];
       this.settings.workPages=updated;
       this.settings.deletedWorkPages=deleted;
       try{await this.saveSettings();}
@@ -3001,7 +3055,7 @@ export default class AutoOCPlugin extends Plugin {
       } finally {this.workflowEditPending=false;}
     },()=>this.settings,{sharing:request=>this.sharingService().execute(request),pageSelection:true,pages,managePage:async command=>{
       this.assertLifecycleOpen();this.pluginExecutionLease!.assertOwned();
-      return managePage(this,command,pageId=>this.pageFinishBlockers(pageId));
+      return this.managePage(command);
     },editTask:async (request:TaskEditCommand)=>{
       const assertIdle=()=>{
         this.assertLifecycleOpen();this.pluginExecutionLease!.assertOwned();
