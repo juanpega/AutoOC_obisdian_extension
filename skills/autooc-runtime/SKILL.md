@@ -752,10 +752,15 @@ Leer `page`, `review`, `sessions`, `reviewHash` y `requestId` de la respuesta JS
 En merge, elegir `review.target.directory` o revisar de nuevo con una de las
 carpetas de `review.targets`; no asumir que Main workspace utiliza la rama `main`.
 En finish, distinguir `archiveBlockers` de `removalBlockers`.
-For delete, read `blockers`: an archived Page may be deleted with resolved,
-non-uncertain history (`completed`, `failed` or `abandoned`) and completed removal
-evidence (`removed`). Unfinished or uncertain executions and pending removal
-still block deletion; owner, activity and session guards remain enforced.
+For delete, read `review.mode`: `normal`, `exceptional-only`, or `prohibited`,
+structured `reasons`, full `affectedCount` and bounded `affectedAttempts`
+(run IDs/phases/reasons, never private task content). Normal deletion accepts
+resolved non-uncertain completed/failed/abandoned history without a reason.
+Exceptional-only accepts terminal historical uncertainty with proven inactivity;
+worktree Pages require confirmed completed retirement. Main, non-archived Pages,
+unfinished/live work, pending sessions/reservations/removal, unknown inactivity or
+missing/inconsistent evidence remain prohibited. A terminal label alone is not
+proof that processes ended; no recovery, admission or retirement guard is relaxed.
 `truncated:true` indica que se acortaron listas o detalles para el transporte;
 consultar los recuentos completos y revisar los archivos en su carpeta si hace
 falta. La truncación nunca reduce las comprobaciones que vincula el hash.
@@ -778,7 +783,7 @@ revisión correspondiente; no inventarlo ni reutilizarlo tras cambios.
 | `archive` | `finish` | Ninguno; conserva carpeta, rama e historial. |
 | `remove-worktree` | `finish` | `sessionsClosed:true`; Page ya archivada, carpeta limpia y procesos externos cerrados. Conserva rama e historial. |
 | `discard` | `discard` | `branchName` exacto, `confirmLoss:true`, `sessionsClosed:true`; autorización explícita de pérdida de archivos y rama. |
-| `delete` | `delete` | `confirmDelete:true`; removes only the archived Page from the workspace list, retaining identity, surviving resolved history/logs and completed removal evidence in Deleted page history. Older eligible runs follow the separate execution-history policy above. Leaves its folder, worktree registration, branches and shared definitions unchanged. |
+| `delete` | `delete` | `confirmDelete:true`; exceptional-only additionally requires `force:true` and a non-blank single-line `reason` (at most 1000 characters). Removes only the archived catalog entry; keeps original uncertainty/phases, logs and retirement evidence in Deleted page history. No folder, branch, closure record or other Page is removed. Older eligible resolved runs follow the separate history policy. |
 
 Ejemplo de archivo de acción (sustituir valores por la revisión real):
 
@@ -792,7 +797,11 @@ Ejemplo de archivo de acción (sustituir valores por la revisión real):
 ```
 
 Una acción vuelve a revisar Page, Git, destino y sesiones; si cambian, obtener
-otra revisión. No existe `force`, cierre automático de terminales ni exclusión
+otra revisión. Only the delete JSON accepts `force:true` with a reason for the
+historical exception above; there is no CLI `--force` flag or standalone route.
+Delete hashes cover the complete attempt/journal and relevant activity/session/
+reservation evidence before presentation truncation. No automatic terminal closure or
+requester exemption is provided. No hay cierre automático de terminales ni exclusión
 del agente solicitante. Una terminal del agente puede bloquear su propio merge
 o la retirada de su carpeta: entregar el diagnóstico al operador o continuar
 desde un contexto autorizado que no ocupe esa carpeta. No detener el workflow
@@ -1001,9 +1010,29 @@ en la misma transacción de guardado, y conserva pageRuns y sus logs. Overview o
 Deleted page history como consulta de solo lectura. No ofrece Restore page;
 puede crearse una página nueva, con otra identidad, para la carpeta conservada.
 
-Se admite historial completado, fallido o abandonado con resultado conocido y
-worktreeRemoval confirmado como removed. Una retirada pendiente, ejecución sin
-terminar o resultado incierto sigue bloqueando. Los registros eliminados no son
+Resolved non-uncertain completed/failed/abandoned history keeps its normal path
+without force or a reason. The development candidate's reviewed `exceptional-only`
+mode accepts terminal historical uncertainty without changing its outcome.
+For a worktree Page, completed `worktreeRemoval` evidence is required.
+`force:true` never bypasses ownership, inactivity, sessions, retained reservations,
+unconfirmed retirement or missing/inconsistent evidence. The UI offers
+“Eliminar Page y conservar historial” only when eligible, shows the full affected
+count and requires the reason. It explains: “La Page dejará de aparecer en el
+catálogo. Las ejecuciones con resultado incierto conservarán ese estado y podrás
+consultarlas en el historial”.
+
+The existing deletion entry atomically retains `deletedAt` and exceptional audit:
+reason, trusted Obsidian owner token/PID and all affected run IDs. Legacy retained
+entries remain readable. The exercised isolated CLI/plugin example is in
+`Docs/cli-page-management.md` (repository guide), test name `synthetic CLI example`
+in `tests/finish-work.test.cjs`: review delete → ordinary rejection → reviewed
+exceptional apply → original receipt inspection → absence from pages →
+`inspect-request --run RUN_ID --include-output true` remains unknown/abandoned
+(exit 2). In Overview → Deleted page history → Logs, the original journal remains
+readable after reload. Tests use an Obsidian VM/DOM double, not a native GUI
+observation. Never use AUT2-005, AUT2-006 or the paused Page as fixtures.
+On a lost response inspect/follow the original requestId, not a new deletion.
+Los registros eliminados no son
 workspaces ejecutables, no aparecen en pages y sus IDs no pueden reutilizarse.
 Main no se puede eliminar. Se vuelven a comprobar identidad de página, propietario,
 inactividad, sesiones y guardados; un fallo de persistencia no autoriza repetir ni

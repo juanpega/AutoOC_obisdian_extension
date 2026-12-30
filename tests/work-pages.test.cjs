@@ -11,6 +11,35 @@ const linuxHelper={exports:{}};
 new Function('require','module','exports',build.outputFiles[0].text)(
   name=>name==='path'||name==='node:path'?path.posix:require(name),linuxHelper,linuxHelper.exports);
 const linuxPages=linuxHelper.exports,archivedPage=require('./helpers/archived-pages.cjs');
+test('structured deletion assessment separates terminal uncertainty from hard safety blockers',()=>{
+  const page={...archivedPage(true)},row={runId:'aabb',pageId:page.id,phase:'abandoned',uncertain:true};
+  const assess=(runs=[row],p=page)=>pages.assessPageDeletion({pageRuns:runs},p);
+  assert.equal(assess().mode,'exceptional-only');
+  assert.deepEqual(assess().affectedAttempts,[{runId:'aabb',phase:'abandoned',reason:'TERMINAL_UNCERTAINTY'}]);
+  assert.equal(assess().affectedCount,1);
+  assert.equal(assess().reasons[0].code,'TERMINAL_UNCERTAINTY');
+  for(const phase of ['completed','failed','abandoned'])assert.equal(assess([{...row,phase,uncertain:false}]).mode,'normal');
+  for(const phase of ['ready','in_flight']) {
+    const r=assess([{...row,phase}]);assert.equal(r.mode,'prohibited');assert.ok(r.reasons.some(r=>r.code==='UNFINISHED_EXECUTION'));
+  }
+  for(const p of [{...page,id:'main'},{...page,archived:false},{...page,worktreeRemoval:undefined},
+    {...page,worktreeRemoval:{...page.worktreeRemoval,status:'pending'}}])assert.equal(assess([row],p).mode,'prohibited');
+  assert.equal(assess([],{...page,worktreeRemoval:undefined}).mode,'normal','ordinary deletion semantics are unchanged');
+  assert.equal(pages.assessPageDeletion({pageRuns:[row]},page,[{code:'EVIDENCE_UNAVAILABLE',message:'Cannot establish inactivity'}]).mode,'prohibited');
+  assert.match(pages.pageDeletionBlockers({pageRuns:[row]},page).join(),/uncertain/);
+});
+test('exceptional deletion audits round trip while legacy entries remain valid and malformed audits fail closed',()=>{
+  const page=archivedPage(true),entry={page,deletedAt:'2026-12-29T00:00:00.000Z'};
+  const audit={reason:'Synthetic retained uncertainty',operator:{host:'obsidian',ownerToken:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',pid:123},
+    affectedRunIds:['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']};
+  for(const exceptionalDeletion of [undefined,audit]) {
+    const config={workPages:[],deletedWorkPages:[{...entry,...(exceptionalDeletion?{exceptionalDeletion}:{})}]};
+    const text=JSON.stringify(config);linuxPages.validateWorkPages(JSON.parse(text));assert.equal(JSON.stringify(config),text);
+  }
+  for(const bad of [{...audit,reason:' '},{...audit,affectedRunIds:[]},{...audit,affectedRunIds:['bad','bad']},
+    {...audit,operator:{...audit.operator,pid:0}},{...audit,operator:{...audit.operator,ownerToken:'untrusted'}}])
+    assert.throws(()=>linuxPages.validateWorkPages({deletedWorkPages:[{...entry,exceptionalDeletion:bad}]}),/Invalid exceptional deletion audit/);
+});
 test('Linux checkpoint re-read rejects changed Page identity before access or progress publication',async()=>{
   await require('./helpers/page-identity-boundaries.cjs')({only:'checkpoint'});
 });

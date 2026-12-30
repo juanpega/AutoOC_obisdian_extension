@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),Modu
 const cache=new Map();
 function load(name){const file=path.resolve(__dirname,'..',name+'.ts');if(cache.has(file))return cache.get(file).exports;const mod=new Module(file,module);cache.set(file,mod);mod.filename=file;mod.paths=module.paths;mod.require=n=>n.startsWith('.')?load(path.relative(path.resolve(__dirname,'..'),path.resolve(path.dirname(file),n))):require(n);mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);return mod.exports;}
 const {managePage,validPageManagementCommand,parsePageManagementArgs}=load('page-management');
+const {assessPageDeletion}=load('work-pages');
 const {createPluginRequestHost,requestPluginPageManagement,inspectPluginRequest,requestPluginExecution}=load('cli-plugin-requests');
 const {acquireExecutionLease}=load('execution-lease');
 const digest='a'.repeat(64),dir=path.resolve(os.tmpdir(),'autooc-page-target');
@@ -15,7 +16,8 @@ function fixture(){
     reviewPageDiscard:async()=>({pageId:page.id,hash:digest,blockers:[],changes:'',commits:'',fileCount:0,commitCount:1,stage:'worktree'}),
     executePageMerge:async(...args)=>{effects.push(args);return {review:merge,output:'done'};},
     finishWorkPage:async(...args)=>{effects.push(args);page.archived=true;},
-    discardWorkPage:async(...args)=>{effects.push(args);},deleteWorkPage:async value=>{effects.push(value);host.settings.workPages=[];}};
+    discardWorkPage:async(...args)=>{effects.push(args);},deleteWorkPage:async value=>{effects.push(value);host.settings.workPages=[];},
+    reviewPageDeletion:()=>({...assessPageDeletion(host.settings,page),hash:require('node:crypto').createHash('sha256').update(JSON.stringify(host.settings.pageRuns)).digest('hex')})};
   const command=async(command,request)=>managePage(host,{command,request},()=>[]);
   return {page,host,effects,command,review:kind=>command('review-page',{pageId:'p',kind}),setMerge:value=>{merge={...merge,...value};},setSessions:value=>{sessions=value;}};
 }
@@ -28,6 +30,22 @@ test('page management rejects ambiguous options, malformed actions, Main and imp
   assert.throws(()=>parsePageManagementArgs('review-page',['--vault',dir,'--page','p','--kind','merge','--page','q']),/Invalid/);
   assert.throws(()=>parsePageManagementArgs('review-page',['--vault','relative','--page','p','--kind','merge']),/absolute/);
   assert.deepEqual(parsePageManagementArgs('review-page',['--kind','merge','--page','p','--vault',dir,'--target',dir]).command.request,{pageId:'p',kind:'merge',targetDirectory:dir});
+});
+test('exceptional delete uses the same reviewed command, requires a reason and binds every attempt',async()=>{
+  const request={pageId:'p',action:'delete',reviewHash:digest,confirmDelete:true,force:true,reason:'Retire synthetic history'};
+  assert.equal(validPageManagementCommand({command:'page-action',request}),true);
+  for(const extra of [{reason:''},{reason:'   '},{reason:'x'.repeat(1001)},{force:'true'},{force:false},{confirmDelete:false}])
+    assert.equal(validPageManagementCommand({command:'page-action',request:{...request,...extra}}),false);
+  assert.equal(validPageManagementCommand({command:'page-action',request:{...request,action:'archive'}}),false);
+  const f=fixture();f.page.kind='folder';f.page.archived=true;
+  f.host.settings.pageRuns=Array.from({length:81},(_,i)=>({pageId:'p',runId:'aa'+i,phase:'abandoned',uncertain:true,name:'private-secret task content'}));
+  const r=await f.review('delete');assert.equal(r.review.mode,'exceptional-only');assert.equal(r.review.affectedCount,81);
+  assert.equal(r.review.affectedAttempts.length,40);assert.equal(r.truncated,true);assert.ok(!JSON.stringify(r).includes('task content'));
+  await assert.rejects(f.command('page-action',{...request,reviewHash:r.reviewHash,force:undefined,reason:undefined}),/uncertain/);
+  f.host.settings.pageRuns[80].runId='bb80';
+  await assert.rejects(f.command('page-action',{...request,reviewHash:r.reviewHash}),/changed after review/);
+  const fresh=await f.review('delete');await f.command('page-action',{...request,reviewHash:fresh.reviewHash});
+  assert.equal(f.effects.length,1);assert.deepEqual(f.host.settings.workPages,[]);
 });
 test('review reports current blockers and sessions without running any mutation',async()=>{
   const f=fixture();f.setMerge({blockers:['Active writer'],state:'blocked'});f.setSessions([{id:'terminal:1',pageId:'main',pageName:'Main',label:'CLI',directory:dir,state:'tracked'}]);
@@ -116,4 +134,21 @@ test('interrupting the CLI wait does not cancel or replay an accepted page mutat
     assert.equal(inspectPluginRequest(runtime,{requestId:submitted}).receiptStatus,'accepted');
   }finally{finish();await pump.drain();}
   assert.equal(inspectPluginRequest(runtime,{requestId:submitted}).pageManagement.applied,true);await pump.poll();assert.deepEqual(f.effects,['start']);
+});
+test('lost exceptional deletion response is recovered from the original receipt without replay',async t=>{
+  const f=fixture();f.page.kind='folder';f.page.archived=true;
+  f.host.settings.pageRuns=[{pageId:'p',runId:'aabb',phase:'abandoned',uncertain:true}];
+  let finish;const gate=new Promise(r=>{finish=r;});
+  f.host.deleteWorkPage=async(page,confirmation)=>{f.effects.push(confirmation);f.host.settings.workPages=[];await gate;};
+  const {runtime,pump}=mailbox(t,f),review=await f.review('delete'),controller=new AbortController();let submitted;
+  const pending=requestPluginPageManagement(runtime,{command:'page-action',request:{pageId:'p',action:'delete',confirmDelete:true,
+    force:true,reason:'Synthetic retained uncertainty',reviewHash:review.reviewHash}},id=>{submitted=id;},controller.signal);
+  const rejected=assert.rejects(pending,/may continue/);
+  try {await pump.poll();await new Promise(r=>setImmediate(r));controller.abort();await rejected;
+    assert.equal(inspectPluginRequest(runtime,{requestId:submitted}).receiptStatus,'accepted');
+  }finally{finish();await pump.drain();}
+  for(let i=0;i<2;i++){
+    assert.equal(inspectPluginRequest(runtime,{requestId:submitted,includeOutput:true}).pageManagement.applied,true);await pump.poll();
+  }
+  assert.equal(f.effects.length,1);assert.equal(f.host.settings.pageRuns[0].uncertain,true);
 });

@@ -5,9 +5,10 @@ import {PageHistoryError} from "./page-creation";
 import type { FinishWorkReview, BlockingPageSession } from "./finish-work";
 import type { WorktreeFile } from "./worktree-changes";
 import type { DiscardWorkReview } from "./discard-work";
+import type {PageManagementCommand,PageManagementResult} from "./page-management";
 import type { DashboardItem } from "./dashboard-areas";
 import { mergeEditorUri, type MergeReview, type MergeCommand } from "./merge-review";
-import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, assertPageBranchAvailable, pageDeletionBlockers, PageDirectoryError, type PagePreparationScope,
+import { createPageWorktree, describePageFolder, inspectWorktreePreparation, prepareWorktreeIgnore, pageChanges, selectWorkPage, readWorkspaceGitState, registerWorkPage, assertPageDirectoryAvailable, assertPageBranchAvailable, PageDirectoryError, type PagePreparationScope,
   type WorkPage, type WorkPageSettings, type WorktreePreparation, type PageRun } from "./work-pages";
 
 export interface WorkPagesHost {
@@ -34,7 +35,7 @@ export interface WorkPagesHost {
   finishWorkPage(pageId: string, reviewHash: string, removeWorktree: boolean, sessionsClosed: boolean): Promise<void>;
   reviewPageDiscard(pageId:string):Promise<DiscardWorkReview>;
   discardWorkPage(pageId:string,reviewHash:string,branchName:string,confirmed:boolean):Promise<void>;
-  deleteWorkPage(page:WorkPage):Promise<void>;
+  managePage(command:PageManagementCommand):Promise<PageManagementResult>;
   redactSecrets(text: string): string;
 }
 
@@ -488,9 +489,22 @@ class ChangesModal extends Modal {
 class DeletePageModal extends Modal {
   private busy=false;
   private closed=false;
+  private reviewing=false;
+  private blocked=true;
+  private generation=0;
+  private reason="";
+  private stopWatching?:()=>void;
   constructor(app:App,private host:WorkPagesHost,private page:WorkPage,private finished:()=>void){super(app);}
   onOpen(){
+    this.stopWatching=watchPageReview(this.host,()=>this.refresh(),()=>this.busy||this.reviewing,()=>this.blocked);
+    void this.refresh();
+  }
+  private async refresh(){
+    if(this.closed||this.busy)return;
+    const generation=++this.generation;
+    this.reviewing=true;this.blocked=true;
     const root=this.contentEl,page=this.page,host=this.host;
+    root.empty();
     this.modalEl.addClass("auto-oc-work-page-dialog");root.addClass("auto-oc-finish-modal");
     const header=root.createDiv("auto-oc-finish-header");header.createEl("h3",{text:"Delete page"});
     header.createEl("p",{text:page.name,cls:"auto-oc-finish-context"});
@@ -498,22 +512,49 @@ class DeletePageModal extends Modal {
     const body=root.createDiv("auto-oc-finish-body");
     body.createEl("p",{text:"Remove this archived page from AutoOC and Overview? Its folder, files, Git branches, tasks and workflows will stay unchanged."});
     body.createEl("p",{text:"The page leaves the workspace list. Its history and completed removal evidence stay available in Deleted page history. To use a remaining folder again, create a new page."});
-    const blocker=pageDeletionBlockers(host.settings,page).join("\n");
+    const status=body.createEl("p",{text:"Reviewing deletion eligibility…"});status.setAttr("role","status");
     const footer=root.createDiv("auto-oc-finish-footer");
-    footer.createEl("p",{text:blocker || "Only this archived page will be deleted. All files are kept.",cls:"auto-oc-finish-status"});
     const feedback=footer.createEl("p");feedback.setAttr("role","alert");
     const buttons=footer.createDiv("auto-oc-page-actions");
-    const accept=buttons.createEl("button",{text:"Delete page",cls:"mod-warning"});accept.disabled=!!blocker;
+    const accept=buttons.createEl("button",{text:"Delete page",cls:"mod-warning"});accept.disabled=true;
+    buttons.createEl("button",{text:"Refresh review"}).onclick=()=>this.refresh();
+    buttons.createEl("button",{text:"Cancel"}).onclick=()=>{if(!this.busy)this.close();};
+    let result:PageManagementResult;
+    try {
+      result=await host.managePage({command:"review-page",request:{pageId:page.id,kind:"delete"}});
+      if(this.closed||generation!==this.generation)return;
+      if(!result.reviewHash || !result.review || !["normal","exceptional-only","prohibited"].includes(result.review.mode))
+        throw new Error("Deletion review is unavailable. Reopen this dialog with a compatible owner.");
+    }catch(e){
+      if(!this.closed&&generation===this.generation)feedback.setText(errorText(host,e));
+      return;
+    }finally{if(generation===this.generation)this.reviewing=false;}
+    const review=result.review!,exceptional=review.mode==="exceptional-only";
+    this.blocked=review.mode==="prohibited";
+    status.setText(exceptional?`${review.affectedCount} executions with uncertain outcomes will be retained.`:
+      review.mode==="normal"?"Only this archived page will be deleted. All files are kept.":(review.blockers || []).join("\n"));
+    if(exceptional){
+      body.createEl("p",{text:"La Page dejará de aparecer en el catálogo. Las ejecuciones con resultado incierto conservarán ese estado y podrás consultarlas en el historial"});
+      body.createEl("label",{text:"Reason for retaining uncertain history"}).setAttr("for","autooc-delete-reason-"+page.id);
+      const input=body.createEl("input",{type:"text"});input.id="autooc-delete-reason-"+page.id;
+      input.maxLength=1000;input.value=this.reason;
+      accept.setText("Eliminar Page y conservar historial");
+      input.oninput=()=>{this.reason=input.value;accept.disabled=this.busy||this.blocked||!this.reason.trim()||this.reason.length>1000;};
+    }
+    accept.disabled=this.blocked || exceptional&&!this.reason.trim();
     accept.onclick=async()=>{
-      if(this.busy || this.closed || accept.disabled || host.isLifecycleStopped())return;
+      if(this.busy || this.closed || generation!==this.generation || accept.disabled || host.isLifecycleStopped())return;
       this.busy=true;accept.disabled=true;
-      try{await host.deleteWorkPage(page);this.close();this.finished();new Notice("Page deleted. Folder, files and branches kept.");}
-      catch(e){feedback.setText(errorText(host,e)+" Reopen Overview to check the page before trying again.");}
+      try{
+        await host.managePage({command:"page-action",request:{pageId:page.id,action:"delete",reviewHash:result.reviewHash!,confirmDelete:true,
+          ...(exceptional?{force:true as const,reason:this.reason.trim()}:{})}});
+        this.close();this.finished();new Notice("Page deleted. Folder, files and branches kept.");
+      }
+      catch(e){this.blocked=true;feedback.setText(errorText(host,e)+" Refresh the review before trying again.");}
       finally{this.busy=false;}
     };
-    buttons.createEl("button",{text:"Cancel"}).onclick=()=>{if(!this.busy)this.close();};
   }
-  onClose(){this.closed=true;this.contentEl.empty();}
+  onClose(){this.closed=true;++this.generation;this.stopWatching?.();this.contentEl.empty();}
 }
 
 class DiscardWorkModal extends Modal {

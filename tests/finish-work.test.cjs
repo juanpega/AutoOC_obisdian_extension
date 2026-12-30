@@ -71,6 +71,103 @@ async function fixture(t,platform=process.platform){
 async function archive(f){const review=await f.review();await f.p.finishWorkPage('page',review.hash,false,false);return f;}
 async function archivedFixture(t){return archive(await fixture(t));}
 
+async function uncertainRetiredFixture(t){
+  const f=await archivedFixture(t),removal=await f.review();
+  await f.p.finishWorkPage('page',removal.hash,true,true);
+  const built=require('esbuild').buildSync({entryPoints:[path.join(__dirname,'../execution-journal.ts')],bundle:true,platform:'node',format:'cjs',write:false});
+  const m={exports:{}};new Function('require','module','exports',built.outputFiles[0].text)(require,m,m.exports);
+  const journal=await m.exports.ExecutionJournal.create(f.p.pluginExecutionLease,'@page:page:workflow:w','a'.repeat(64),'write');
+  await journal.begin('write');await journal.abandon(journal.snapshot().revision,'Synthetic abandoned result; not success',true);
+  const s=journal.snapshot();
+  f.p.settings.pageRuns=[{pageId:'page',sourceId:'w',task:false,runId:s.runId,workflowId:s.workflowId,
+    name:'Synthetic uncertain history',phase:s.phase,revision:s.revision,createdAt:s.createdAt,uncertain:true}];
+  await f.p.saveSettings();
+  return {...f,state:s};
+}
+
+test('reviewed exceptional deletion retains original uncertain journals, audit and logs across reload',async t=>{
+  const f=await uncertainRetiredFixture(t),before=f.read(),row=before.pageRuns[0];
+  const files=[row.runId+'.json',f.state.abandonment.snapshot].map(n=>path.join(f.dir,'runtime',n));
+  const bytes=files.map(n=>fs.readFileSync(n)),output=f.p.pageRunOutput(row),branch=git(f.repo,'rev-parse','refs/heads/feat/finish');
+  const review=await f.p.managePage({command:'review-page',request:{pageId:'page',kind:'delete'}});
+  assert.equal(review.review.mode,'exceptional-only');assert.equal(review.review.affectedCount,1);
+  const action={pageId:'page',action:'delete',reviewHash:review.reviewHash,confirmDelete:true};
+  await assert.rejects(f.p.managePage({command:'page-action',request:action}),/uncertain/);
+  await assert.rejects(f.p.managePage({command:'page-action',request:{...action,force:true,reason:' '}}),/Invalid/);
+  assert.equal((await f.p.managePage({command:'page-action',request:{...action,force:true,reason:'Retire synthetic catalog entry'}})).applied,true);
+  const after=f.read();assert.equal(after.workPages.length,0);assert.equal(after.deletedWorkPages.length,1);
+  assert.deepEqual(after.pageRuns,before.pageRuns);assert.deepEqual(after.deletedWorkPages[0].page,before.workPages[0]);
+  const audit=after.deletedWorkPages[0].exceptionalDeletion;
+  assert.equal(audit.reason,'Retire synthetic catalog entry');assert.deepEqual(audit.affectedRunIds,[row.runId]);
+  assert.equal(audit.operator.ownerToken,f.p.pluginExecutionLease.token);assert.equal(audit.operator.pid,process.pid);
+  assert.ok(Number.isFinite(Date.parse(after.deletedWorkPages[0].deletedAt)));
+  await f.p.loadSettings();assert.equal(f.p.settings.pageRuns[0].uncertain,true);assert.equal(f.p.settings.pageRuns[0].phase,'abandoned');
+  assert.equal(f.p.pageRunOutput(row),output);assert.deepEqual(files.map(n=>fs.readFileSync(n)),bytes);
+  assert.equal(git(f.repo,'rev-parse','refs/heads/feat/finish'),branch);
+});
+
+test('forced deletion fails closed on changed evidence, sessions, reservations, ownership and failed persistence',async t=>{
+  const f=await uncertainRetiredFixture(t),before=f.read(),removal=f.p.settings.workPages[0].worktreeRemoval;
+  const review=()=>f.p.managePage({command:'review-page',request:{pageId:'page',kind:'delete'}});
+  const action=async r=>f.p.managePage({command:'page-action',request:{pageId:'page',action:'delete',reviewHash:r.reviewHash,confirmDelete:true,force:true,reason:'Synthetic retirement'}});
+  const original=await review();
+  for(const [change,restore] of [
+    [()=>{f.p.settings.pageRuns[0].revision++;},()=>{f.p.settings.pageRuns[0].revision--;}],
+    [()=>{f.p.settings.pageTerminalClaims=[{id:'pending',pageId:'page',directory:f.worktree,createdAt:new Date().toISOString()}];},()=>{f.p.settings.pageTerminalClaims=[];}],
+    [()=>{f.p.pagePreparation=true;},()=>{f.p.pagePreparation=false;}],
+    [()=>{f.p.workflowDelayControllers.set('pending',{});},()=>{f.p.workflowDelayControllers.clear();}],
+    [()=>{f.p.settings.workPages[0].archived=false;delete f.p.settings.workPages[0].worktreeRemoval;},
+      ()=>{f.p.settings.workPages[0].archived=true;f.p.settings.workPages[0].worktreeRemoval=removal;}],
+    [()=>{f.p.settings.workPages[0].worktreeRemoval.status='pending';},()=>{f.p.settings.workPages[0].worktreeRemoval.status='removed';}]
+  ]) {
+    change();assert.equal((await review()).review.mode,'prohibited');await assert.rejects(action(original));restore();
+    assert.equal(f.p.settings.workPages.length,1);assert.equal(f.p.settings.deletedWorkPages,undefined);
+  }
+  const journal=path.join(f.dir,'runtime',f.state.runId+'.json'),bytes=fs.readFileSync(journal);
+  const changed=JSON.parse(bytes);changed.steps[0].startedAt='2026-01-01T00:00:00.000Z';
+  fs.writeFileSync(journal,JSON.stringify(changed));
+  assert.equal((await review()).review.mode,'prohibited');await assert.rejects(action(original));fs.writeFileSync(journal,bytes);
+  const owned=f.p.pluginExecutionLease.assertOwned;f.p.pluginExecutionLease.assertOwned=()=>{throw Error('ownership lost');};
+  try {assert.equal((await review()).review.mode,'prohibited');await assert.rejects(action(original));}finally{f.p.pluginExecutionLease.assertOwned=owned;}
+  const fresh=await review(),save=f.p.saveSettings.bind(f.p);
+  f.p.saveSettings=async()=>{throw Error('injected save failed');};
+  await assert.rejects(action(fresh),/injected save failed/);assert.deepEqual(f.read(),before);
+  assert.equal(f.p.settings.workPages.length,1);assert.equal(f.p.settings.deletedWorkPages,undefined);
+  f.p.saveSettings=save;await action(await review());assert.equal(f.read().deletedWorkPages.length,1);
+});
+
+test('synthetic CLI example reviews, exceptionally deletes and inspects retained uncertain history and receipt',async t=>{
+  const f=await uncertainRetiredFixture(t),cli=path.resolve(__dirname,'../autooc-cli.cjs'),row=f.read().pageRuns[0];
+  const original=f.p.pageRunOutput(row);f.p.startCliRequests();const pump=f.p.cliRequestHost;
+  const timer=setInterval(()=>{void pump.poll();},50);
+  const call=(...args)=>new Promise((resolve,reject)=>{
+    require('node:child_process').execFile(process.execPath,[cli,...args,'--vault',f.vault],{encoding:'utf8',windowsHide:true,timeout:90000},(error,stdout,stderr)=>{
+      try {resolve({code:error?.code || 0,data:stdout?JSON.parse(stdout):undefined,stderr});}catch(e){reject(e);}
+    });
+  });
+  const act=async request=>{const file=path.join(f.vault,'synthetic-delete.json');fs.writeFileSync(file,JSON.stringify(request));return call('page-action','--request',file);};
+  try {
+    const r=await call('review-page','--page','page','--kind','delete');assert.equal(r.code,0);
+    const review=r.data;assert.equal(review.review.mode,'exceptional-only');assert.equal(review.review.affectedCount,1);
+    assert.equal(review.review.affectedAttempts[0].runId,row.runId);
+    const request={pageId:'page',action:'delete',reviewHash:review.reviewHash,confirmDelete:true};
+    assert.notEqual((await act(request)).code,0);assert.equal(f.read().workPages.length,1);
+    const result=await act({...request,force:true,reason:'Synthetic retained-history example'});
+    assert.equal(result.code,0);assert.equal(result.data.applied,true);const requestId=result.data.requestId;
+    const receipt=await call('inspect-request','--request-id',requestId,'--include-output','true');
+    assert.equal(receipt.code,0);assert.equal(receipt.data.pageManagement.applied,true);
+    const listed=await call('pages');assert.equal(listed.code,0);assert.equal(listed.data.pages.some(p=>p.id==='page'),false);
+    const retained=await call('inspect-request','--run',row.runId,'--include-output','true');
+    assert.equal(retained.code,2);assert.equal(retained.data.state,'unknown');assert.equal(retained.data.checkpoint.phase,'abandoned');
+    assert.equal(retained.data.resultAvailable,false,'uncertain effects are not reported as a successful output');
+    await f.p.loadSettings();assert.equal(f.p.settings.deletedWorkPages[0].page.id,'page');
+    assert.equal(f.p.pageRunOutput(f.p.settings.pageRuns[0]),original);
+    assert.equal(f.p.settings.pageRuns[0].uncertain,true);assert.equal(f.read().deletedWorkPages.length,1);
+    t.diagnostic('Synthetic Page page: delete review exceptional-only/1; ordinary action rejected; force/reason applied once; receipt finished; pages absent; inspect-request --run unknown/abandoned; Deleted page history provider readable after reload. Obsidian host is a VM double.');
+    t.diagnostic(JSON.stringify({syntheticPageId:'page',reviewHash:review.reviewHash,runId:row.runId,requestId}));
+  }finally{clearInterval(timer);pump.close();await pump.drain();}
+});
+
 test('installed CLI reviews and closes a Page through the actual plugin owner while keeping an independent Main claim',async t=>{
   const f=await fixture(t),cli=path.resolve(__dirname,'../autooc-cli.cjs');
   f.p.settings.workflows[0].steps[0].code='output="retained CLI output";';await f.p.saveSettings();

@@ -29,9 +29,12 @@ export interface PageRun {
   name: string; phase: string; revision: number; createdAt: string; uncertain: boolean;
 }
 export interface PageTerminalClaim { id: string; pageId: string; directory: string; createdAt: string; exclusive?: boolean; }
+export interface ExceptionalPageDeletion {
+  reason:string;operator:{host:"obsidian";ownerToken:string;pid:number};affectedRunIds:string[];
+}
 export interface WorkPageSettings {
   worktreesEnabled?: boolean; workPages?: WorkPage[]; pageRuns?: PageRun[];
-  deletedWorkPages?: {page:WorkPage;deletedAt:string}[];
+  deletedWorkPages?: {page:WorkPage;deletedAt:string;exceptionalDeletion?:ExceptionalPageDeletion}[];
   pageTerminalClaims?: PageTerminalClaim[]; worktreeNoticeDismissed?: string[];
 }
 
@@ -46,6 +49,15 @@ export function validateWorkPages(settings: WorkPageSettings): void {
   for(const entry of settings.deletedWorkPages || []) {
     if(!entry || !entry.page || entry.page.archived!==true || typeof entry.deletedAt!=="string" || !Number.isFinite(Date.parse(entry.deletedAt)) ||
         entry.page.worktreeRemoval && entry.page.worktreeRemoval.status!=="removed")throw new Error("Invalid deleted page evidence; existing data has been preserved");
+    const audit=entry.exceptionalDeletion;
+    if(audit!==undefined && (!audit || typeof audit.reason!=="string" || !audit.reason.trim() || audit.reason.length>1000 ||
+      /[\0\r\n]/.test(audit.reason) || audit.operator?.host!=="obsidian" ||
+      typeof audit.operator.ownerToken!=="string" || !/^[a-f0-9-]{36}$/.test(audit.operator.ownerToken) ||
+      !Number.isSafeInteger(audit.operator.pid) || audit.operator.pid<=0 ||
+      !Array.isArray(audit.affectedRunIds) || !audit.affectedRunIds.length ||
+      new Set(audit.affectedRunIds).size!==audit.affectedRunIds.length ||
+      audit.affectedRunIds.some(id=>typeof id!=="string" || !/^[a-f0-9-]+$/.test(id))))
+      throw new Error("Invalid exceptional deletion audit; existing data has been preserved");
   }
   const ids = new Set<string>();
   for (const page of [...(settings.workPages || []),...(settings.deletedWorkPages || []).map(entry=>entry.page)]) {
@@ -85,14 +97,37 @@ export function validateWorkPages(settings: WorkPageSettings): void {
       typeof run.workflowId!=="string" || typeof run.name!=="string" || typeof run.createdAt!=="string" || typeof run.uncertain!=="boolean" ||
       !Number.isSafeInteger(run.revision) || run.revision<0 || !["ready","in_flight","completed","failed","abandoned"].includes(run.phase))) throw new Error("Invalid page history; existing data has been preserved");
 }
-/** Shared UI/CLI guard. Completed history is retained, not a reason to block deletion. */
+export type PageDeletionCode="MAIN_PAGE"|"NOT_ARCHIVED"|"REMOVAL_PENDING"|"RETIREMENT_UNCONFIRMED"|
+  "UNFINISHED_EXECUTION"|"TERMINAL_UNCERTAINTY"|"OWNERSHIP_UNAVAILABLE"|"ACTIVE_WORK"|
+  "PENDING_SESSION"|"PENDING_RESERVATION"|"EVIDENCE_UNAVAILABLE"|"EVIDENCE_MISMATCH";
+export interface PageDeletionReason {code:PageDeletionCode;message:string;runId?:string;phase?:string;}
+export interface PageDeletionAssessment {
+  mode:"normal"|"exceptional-only"|"prohibited";reasons:PageDeletionReason[];blockers:string[];
+  affectedCount:number;affectedAttempts:{runId:string;phase:string;reason:"TERMINAL_UNCERTAINTY"}[];
+}
+export interface PageDeletionReview extends PageDeletionAssessment {hash:string;}
+/** Catalog classification only. The owner must additionally prove inactivity and evidence identity. */
+export function assessPageDeletion(settings:WorkPageSettings,page:WorkPage,ownerReasons:PageDeletionReason[]=[]):PageDeletionAssessment {
+  const reasons:PageDeletionReason[]=[...ownerReasons];
+  if(["main","general"].includes(page.id))reasons.push({code:"MAIN_PAGE",message:"Main cannot be deleted."});
+  if(!page.archived)reasons.push({code:"NOT_ARCHIVED",message:"Archive this page before deleting it."});
+  if(page.worktreeRemoval && page.worktreeRemoval.status!=="removed")reasons.push({code:"REMOVAL_PENDING",message:"Worktree removal is pending. Check its outcome before deleting this page."});
+  const affectedAttempts:PageDeletionAssessment["affectedAttempts"]=[];
+  for(const run of (settings.pageRuns || []).filter(run=>run.pageId===page.id).sort((a,b)=>a.runId.localeCompare(b.runId))) {
+    if(!["completed","failed","abandoned"].includes(run.phase))reasons.push({code:"UNFINISHED_EXECUTION",runId:run.runId,phase:run.phase,message:"This page has unfinished executions. Review them before deleting it."});
+    else if(run.uncertain) {
+      affectedAttempts.push({runId:run.runId,phase:run.phase,reason:"TERMINAL_UNCERTAINTY"});
+      reasons.push({code:"TERMINAL_UNCERTAINTY",runId:run.runId,phase:run.phase,message:"This page has terminal uncertain executions. A reviewed exceptional deletion with a reason is required."});
+    }
+  }
+  if(affectedAttempts.length && page.kind==="worktree" && page.worktreeRemoval?.status!=="removed")
+    reasons.push({code:"RETIREMENT_UNCONFIRMED",message:"Exceptional deletion requires confirmed worktree retirement."});
+  return {mode:reasons.some(r=>r.code!=="TERMINAL_UNCERTAINTY")?"prohibited":affectedAttempts.length?"exceptional-only":"normal",
+    reasons,blockers:reasons.map(r=>r.message),affectedCount:affectedAttempts.length,affectedAttempts};
+}
+/** Compatibility adapter: normal deletion still blocks all uncertain history. */
 export function pageDeletionBlockers(settings:WorkPageSettings,page:WorkPage):string[] {
-  return [
-    ...(!page.archived?["Archive this page before deleting it."]:[]),
-    ...(page.worktreeRemoval && page.worktreeRemoval.status!=="removed"?["Worktree removal is pending. Check its outcome before deleting this page."]:[]),
-    ...(settings.pageRuns?.some(run=>run.pageId===page.id && (run.uncertain || !["completed","failed","abandoned"].includes(run.phase)))
-      ?["This page has unfinished or uncertain executions. Review them before deleting it."]:[])
-  ];
+  return assessPageDeletion(settings,page).blockers;
 }
 export function selectWorkPage(settings: WorkPageSettings, id: string): WorkPage {
   validateWorkPages(settings);

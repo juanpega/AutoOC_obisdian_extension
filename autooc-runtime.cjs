@@ -2010,6 +2010,10 @@ var ExecutionCoordinator = class {
   knows(runId) {
     return [...this.sessions].some((s) => s.runId === runId && s.advancing);
   }
+  /** Read-only: retained admissions remain reservations until their native release procedure. */
+  hasReservations() {
+    return this.sessions.size > 0;
+  }
   permitsPending(admission, checkpoint) {
     this.assertOwned(admission, this.lease);
     const known = [...this.sessions].find((s) => s.runId === checkpoint.runId && s.definition.workflow.id === checkpoint.workflowId && s.definition.hash === checkpoint.definitionHash);
@@ -3480,6 +3484,9 @@ function validateWorkPages(settings) {
   if (settings.deletedWorkPages !== void 0 && !Array.isArray(settings.deletedWorkPages)) throw new Error("Invalid deleted page history; existing data has been preserved");
   for (const entry of settings.deletedWorkPages || []) {
     if (!entry || !entry.page || entry.page.archived !== true || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt)) || entry.page.worktreeRemoval && entry.page.worktreeRemoval.status !== "removed") throw new Error("Invalid deleted page evidence; existing data has been preserved");
+    const audit = entry.exceptionalDeletion;
+    if (audit !== void 0 && (!audit || typeof audit.reason !== "string" || !audit.reason.trim() || audit.reason.length > 1e3 || /[\0\r\n]/.test(audit.reason) || audit.operator?.host !== "obsidian" || typeof audit.operator.ownerToken !== "string" || !/^[a-f0-9-]{36}$/.test(audit.operator.ownerToken) || !Number.isSafeInteger(audit.operator.pid) || audit.operator.pid <= 0 || !Array.isArray(audit.affectedRunIds) || !audit.affectedRunIds.length || new Set(audit.affectedRunIds).size !== audit.affectedRunIds.length || audit.affectedRunIds.some((id) => typeof id !== "string" || !/^[a-f0-9-]+$/.test(id))))
+      throw new Error("Invalid exceptional deletion audit; existing data has been preserved");
   }
   const ids = /* @__PURE__ */ new Set();
   for (const page2 of [...settings.workPages || [], ...(settings.deletedWorkPages || []).map((entry) => entry.page)]) {
@@ -7562,9 +7569,9 @@ function validPageManagementCommand(value) {
   if (r.targetDirectory !== void 0 && (!text2(r.targetDirectory) || !path36.isAbsolute(r.targetDirectory))) return false;
   if (value.command === "review-page") return kinds.includes(r.kind) && Object.keys(r).every((key) => ["pageId", "kind", ...r.kind === "merge" ? ["targetDirectory"] : []].includes(key));
   if (typeof r.action !== "string" || !Object.prototype.hasOwnProperty.call(actionKinds, r.action) || typeof r.reviewHash !== "string" || !/^[a-f0-9]{64}$/.test(r.reviewHash)) return false;
-  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete"] : [];
+  const extra = r.action.startsWith("merge-") ? ["targetDirectory", ...r.action === "merge-abort" ? ["confirmLoss"] : []] : r.action === "remove-worktree" ? ["sessionsClosed"] : r.action === "discard" ? ["sessionsClosed", "confirmLoss", "branchName"] : r.action === "delete" ? ["confirmDelete", "force", "reason"] : [];
   if (!Object.keys(r).every((key) => ["pageId", "action", "reviewHash", ...extra].includes(key))) return false;
-  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path36.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true);
+  return (!r.action.startsWith("merge-") || text2(r.targetDirectory) && path36.isAbsolute(r.targetDirectory)) && (r.action !== "merge-abort" && r.action !== "discard" || r.confirmLoss === true) && (r.action !== "remove-worktree" && r.action !== "discard" || r.sessionsClosed === true) && (r.action !== "discard" || text2(r.branchName, 1024)) && (r.action !== "delete" || r.confirmDelete === true && (r.force === void 0 && r.reason === void 0 || r.force === true && text2(r.reason, 1e3) && !!r.reason.trim()));
 }
 var PageManagementError = class extends Error {
 };

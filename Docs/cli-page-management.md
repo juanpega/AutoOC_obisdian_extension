@@ -27,14 +27,16 @@ los campos de su acción:
 | `archive` | finish | Ninguno |
 | `remove-worktree` | finish | `sessionsClosed:true` |
 | `discard` | discard | `branchName`, `sessionsClosed:true`, `confirmLoss:true` |
-| `delete` | delete | `confirmDelete:true` |
+| `delete` | delete | `confirmDelete:true`; exceptional-only additionally requires `force:true` and a non-blank `reason` |
 
-Cada acción utiliza las mismas operaciones del plugin que la interfaz. Se
-revalida Page, estado Git, destino y sesiones; un hash antiguo se rechaza antes
-de delegar. El motor vuelve a comprobar Git bajo su reserva justo antes de
-mutar. No se añaden campos a los JSON de tareas/workflows. No se cierran
-terminales ni se ignora la sesión del solicitante. Las consultas se permiten
-durante ejecución; las mutaciones conservan exclusión, actividad y sesiones.
+Each action uses the same plugin operations as the UI. A stale review hash is
+rejected before applying the action. Git operations recheck their relevant Git
+state and target under the owner's reservation. Catalog deletion instead
+rechecks Page identity, execution evidence, inactivity, sessions and reservations;
+it does not require the retired worktree to exist or run Git to remove it again.
+No fields are added to task/workflow JSON. Terminals are not automatically closed
+and the requester's session is not exempt. Reviews may run during execution;
+mutations retain exclusivity, activity and session guards.
 
 La propia terminal de un agente puede impedir el merge o la retirada de su
 carpeta. Debe entregar ese diagnóstico o continuar desde un contexto autorizado
@@ -74,4 +76,88 @@ Guía de operación distribuida: `skills/autooc-runtime/SKILL.md`. Las capacidad
 y hashes del paquete concreto prevalecen sobre compartir el número 1.7.29.
 
 
-Delete page admite Pages archivadas con ejecuciones resueltas y retirada de worktree confirmada como `removed`. La entrada sale del listado y conserva identidad/evidencia en `deletedWorkPages`, junto al historial existente. Overview permite consultar los logs en **Deleted page history**, sin reactivar la Page. Las retiradas pendientes y ejecuciones inciertas siguen bloqueando; se mantienen revisión/hash, confirmación, propietario y sesiones.
+## Delete review and the historical-uncertainty exception (development candidate)
+
+Verify the selected package's help, not just its version number. Delete review
+returns `review.mode`: `normal`, `exceptional-only`, or `prohibited`, plus
+structured `reasons` (`code`, optional `runId`/`phase`), `affectedCount` and
+`affectedAttempts` (`runId`, `phase`, `reason`). It never includes task prompts or
+outputs. Lists can be shortened with `truncated:true`; the count and hash still
+cover the complete evidence.
+
+Normal deletion of archived Pages with resolved, non-uncertain completed, failed
+or abandoned history needs only `confirmDelete:true`, without a reason or force.
+Only terminal historical uncertainty may be accepted exceptionally. A worktree
+Page must additionally have consistent, completed retirement evidence. Main,
+non-archived Pages, live/unfinished work, pending/unobserved sessions, retained
+execution reservations, pending writes/removal and unverifiable or inconsistent
+evidence remain prohibited. `force` neither proves inactivity nor resolves a run.
+Archive, recovery, removal and discard rules are unchanged.
+
+Both interfaces use the same reviewed command. Exceptional confirmation retains
+`pageId`, `action:"delete"`, `reviewHash` and `confirmDelete:true`, adding
+`force:true` and a non-whitespace, single-line `reason` of at most 1000 characters.
+There is no `--force` flag or second deletion route. Revalidation under the
+owner's reservation binds the Page, exact attempt set, full journals and relevant
+catalog/activity/session/reservation evidence before presentation truncation.
+A change requires a fresh review, not reuse of an old hash.
+
+Deletion removes only the active catalog entry. Original phases, uncertainty,
+journals/logs, completed retirement/closure evidence and other Pages remain
+unchanged. The retained entry atomically records `deletedAt` and
+`exceptionalDeletion` with reason, trusted Obsidian owner token/PID and all
+affected run IDs. Legacy entries without this audit remain readable.
+
+## Exercised synthetic two-step example
+
+`tests/finish-work.test.cjs` contains **synthetic CLI example reviews,
+exceptionally deletes and inspects retained uncertain history and receipt**.
+It creates an isolated temporary vault and retired worktree Page named `page`,
+with one abandoned uncertain run; it uses the built CLI and actual plugin code
+inside an Obsidian VM double. Run from the repository root:
+
+```text
+node --test --test-name-pattern="synthetic CLI example" tests/finish-work.test.cjs
+```
+
+The exercised command sequence is below. `CLI`, `ROOT`, `ACTION_JSON`, the hash
+and IDs are values returned by that isolated fixture, not real Pages to clean.
+The test writes valid JSON using the returned 64-character hash.
+
+```text
+node CLI review-page --vault ROOT --page page --kind delete
+```
+
+Observed: `mode:"exceptional-only"`, `affectedCount:1`, original run ID and
+`phase:"abandoned"`. Ordinary delete with the same hash is rejected. The second
+step writes this action (replace the placeholder with the review's top-level hash):
+
+```json
+{
+  "pageId": "page",
+  "action": "delete",
+  "reviewHash": "<returned reviewHash>",
+  "confirmDelete": true,
+  "force": true,
+  "reason": "Synthetic retained-history example"
+}
+```
+
+```text
+node CLI page-action --vault ROOT --request ACTION_JSON
+node CLI inspect-request --vault ROOT --request-id REQUEST_ID --include-output true
+node CLI pages --vault ROOT
+node CLI inspect-request --vault ROOT --run RUN_ID --include-output true
+```
+
+Observed: one applied deletion, a finished receipt and absence from `pages`.
+Run inspection correctly remains `unknown`/`abandoned` (exit 2), not successful;
+uncertain output is not presented as an observed result. After settings reload,
+**Overview → Deleted page history → the Page → Logs** uses the retained history
+provider to read the unchanged original journal. The fixture verifies that
+provider; DOM tests verify the read-only history controls. These are automated
+synthetic checks, not native Obsidian GUI observations.
+
+On timeout, inspect/follow the **original mutation requestId** before any further
+action. Do not blindly replay a deletion, rewrite outcomes, erase logs, remove
+branches/folders, or use AUT2-005, AUT2-006 or the paused Page as test data.
